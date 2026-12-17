@@ -2,10 +2,39 @@
 
 ## Reporting
 
-Email `security@wpay.example` with steps to reproduce, affected component and
-impact. Do not open a public issue. We aim to acknowledge within 72 hours. This
-is a template address for a project that has not been published; replace it
-before publishing.
+Do not open a public issue for a suspected vulnerability or post exploit
+details publicly. Report it privately through GitHub private vulnerability
+reporting / Security Advisories:
+
+<https://github.com/Win-Pay/W-Pay/security/advisories/new>
+
+This is the repository's private security channel once a maintainer has enabled
+**Settings → Security → Private vulnerability reporting**. If the form is not
+available, open a public issue that contains no vulnerability details and ask a
+maintainer to enable private reporting or provide a private channel.
+
+Include in the report:
+
+- the affected component and the version, commit or deployment;
+- the impact and a realistic attack scenario;
+- minimal steps to reproduce, or a proof of concept;
+- relevant logs, error codes or transaction hashes with secrets and personal
+  data removed;
+- your preferred contact for follow-up.
+
+We aim to acknowledge a report within 72 hours and to give an initial triage
+assessment within 7 days. Please use Testnet data where possible. Do not send
+private keys, seed phrases, API tokens, database URLs, refresh cookies or real
+customer data, and do not access or move real funds.
+
+## Coordinated disclosure and safe harbour
+
+We ask reporters to give us a reasonable opportunity to fix and deploy a fix
+before public disclosure. We will credit reporters who want credit. We will not
+pursue legal action against researchers who report in good faith, avoid privacy
+violations and service disruption, and do not access or exfiltrate funds or
+customer data. This safe harbour applies only to research that follows this
+policy.
 
 ## Scope
 
