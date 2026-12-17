@@ -164,6 +164,10 @@ Unhandled errors log a stack trace and return `500` with
 No endpoint currently returns `422`; business-rule failures use `400`, `409`, or
 `503` as documented per endpoint.
 
+> **Deployment note:** the repository contains 9 migrations. The hosted deployment was last migrated at 7 migrations; `0008_settlement_automation` and `0009_payment_links` are pending until applied and the API is redeployed. The current code expects both.
+
+> Cursor round-tripping and invalid-cursor validation complete the fix tracked in [Win-Pay/W-Pay#14](https://github.com/Win-Pay/W-Pay/issues/14).
+
 ## Pagination
 
 Paginated list endpoints return the shared `Page<T>` envelope:
@@ -181,23 +185,28 @@ Paginated list endpoints return the shared `Page<T>` envelope:
   values.
 - Ordering: lists are ordered by `createdAt` descending unless noted. The query
   fetches `limit + 1` rows; `nextCursor` is non-null only when more rows exist.
-- **Cursor contract (current implementation):** `nextCursor` is produced by
+- **Cursor contract:** `nextCursor` is produced by
   [`encodeCursor`](../packages/shared/src/index.ts) as the **base64url encoding
-  of the last item's record `id`** (no padding). Cursors are not signed and are
-  not `(createdAt, id)` tuples; treat them as opaque. List handlers pass the
-  supplied `cursor` string as Prisma's `cursor: { id: cursor }, skip: 1`.
-  Because `nextCursor` is encoded but handlers do not currently decode it
-  before querying, round-tripping the returned cursor is being fixed in
-  [Win-Pay/W-Pay#14](https://github.com/Win-Pay/W-Pay/issues/14); this section
-  will be updated to the resolved behavior when that fix lands.
-- Endpoints that are **not** cursor paginated return
-  `{ "items": [...], "nextCursor": null }` with a documented fixed cap:
-  webhooks (`GET /webhooks`, deliveries), API keys, notifications (50),
-  subscription plans (100), admin audit logs (default 50, max 200), admin
-  indexer failures (default 50, max 200), admin merchants (100), and admin
-  settlement automation (default 50, max 200).
-  `GET /admin/indexer/status` and `GET /admin/settlements/reconciliation` return
-  dedicated report objects rather than `Page<T>`.
+  of the last returned item's record `id`** (no padding). Treat cursors as
+  opaque. On the next request the API decodes the cursor, resolves that anchor
+  row by primary key, and applies a stable `(createdAt, id)` keyset condition
+  (`createdAt < anchor.createdAt OR (createdAt = anchor.createdAt AND id < anchor.id)`)
+  ordered by `createdAt DESC, id DESC`. This never duplicates or skips rows
+  when timestamps collide.
+- Malformed cursors and cursors whose anchor row does not exist return
+  `400 VALIDATION_FAILED` with `{"statusCode":400,"code":"VALIDATION_FAILED","message":"invalid cursor"}`
+  before the list query runs. Filters (`merchantId`, `status`, `action`,
+  `subscriber`, `unreadOnly`, etc.) are preserved on every page and ownership
+  scoping still applies.
+- All list endpoints below are cursor paginated and accept `limit` (1–100,
+  default 20) and optional `cursor`, including: payments, invoices, payment
+  links, merchants, escrows, refunds, subscription plans, subscriptions,
+  settlements, webhooks, webhook deliveries, API keys, notifications, admin
+  audit logs, admin indexer failures, and admin merchants. Some background/admin
+  automation internals still use fixed caps.
+  `GET /admin/indexer/status`, `GET /admin/indexer/consistency` and
+  `GET /admin/settlements/reconciliation` return dedicated report objects rather
+  than `Page<T>`.
 
 ## Idempotency
 
@@ -401,7 +410,7 @@ curl -s -X POST "$API/v1/merchants" \
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Body:** [`UpdateMerchantSchema`](../packages/types/src/index.ts) — all fields optional: `name` (1–64 chars), `settlementAddress` (`StellarAddressSchema`), `website` (`http` or `https` URL, max 200 chars, or `null` to clear), `description` (max 500 chars, or `null` to clear). There is **no `webhookUrl` field** and `feeBps` cannot be changed here. An empty object is accepted as a no-op.
-- **Success:** `200` — updated `MerchantRecord`. If the merchant already has an on-chain `registryId`, changing `settlementAddress` is rejected because settlement address is contract state.
+- **Success:** `200` — updated `MerchantRecord`. Profile fields (`name`, `website`, `description`) can always be edited by an authorized merchant user. If the merchant already has an on-chain `registryId`, changing `settlementAddress` here is rejected because settlement address is contract state; use `POST /v1/merchants/:id/settlement-intent`. A merchant without a `registryId` may update `settlementAddress` directly (off-chain setting) until it is registered.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN` (`merchant access denied`), `404 NOT_FOUND`, `409 CONFLICT` (`settlement address is controlled on chain; use the settlement intent route`).
 - **SDK:** [`api.merchants.update`](../packages/sdk/src/api.ts).
 
@@ -579,7 +588,7 @@ curl -s -X POST "$API/v1/payments" \
 #### `POST /v1/payment-links`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
-- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/`).
+- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^[a-z0-9][a-z0-9-]*[a-z0-9]$/` or a single alphanumeric character).
 - **Success:** `201` — `PaymentLinkRecord`. When `slug` is omitted a `pay-<12 hex>` slug is generated (up to 5 attempts). `active` starts `true`, `uses` starts `0`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`token must be a Stellar Asset Contract id (C...); use the native XLM SAC address for XLM`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`expiresAt must be in the future`, `slug is already in use`, slug allocation retry exhausted).
 - **SDK:** [`api.paymentLinks.create`](../packages/sdk/src/api.ts).
@@ -678,15 +687,15 @@ curl -s "$API/v1/assets?code=USDC"
 
 #### `GET /v1/escrows`
 
-- **Auth:** Required; merchant-scoped.
-- **Query:** `merchantId` (optional), `status` (optional, `CREATED`/`FUNDED`/`RELEASED`/`REFUNDED`/`DISPUTED`/`RESOLVED`), `limit` (1–100), `cursor`.
-- **Success:** `200` — `Page<EscrowRecord>` newest first.
-- **Errors:** `401 UNAUTHORIZED`.
+- **Auth:** Required. Staff see all; scoped API keys see their merchant; other users see escrows for merchants they own and escrows where their linked `stellarAddress` is payer, payee or arbiter.
+- **Query:** `merchantId` (optional), `status` (optional, `CREATED`/`FUNDED`/`RELEASED`/`REFUNDED`/`DISPUTED`/`RESOLVED`), `limit` (1–100, default 20), `cursor`. Filters never widen the caller's ownership scope.
+- **Success:** `200` — `Page<EscrowRecord>` newest first, stable `(createdAt, id)` keyset pagination.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `401 UNAUTHORIZED`.
 - **SDK:** [`api.escrows.list`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/escrows/:id`
 
-- **Auth:** Required; caller must have merchant access.
+- **Auth:** Required; caller must be staff, have access to the escrow's merchant, or be a participant (payer, payee or arbiter) matching their linked `stellarAddress`.
 - **Body:** none.
 - **Success:** `200` — `EscrowRecord`.
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`escrow not found`).
@@ -694,34 +703,34 @@ curl -s "$API/v1/assets?code=USDC"
 
 #### `POST /v1/escrows/:id/release`
 
-- **Auth:** Required; caller must have merchant access.
+- **Auth:** Required; participant or merchant access. Allowed while `FUNDED` for the payer or arbiter anytime, and for the payee once `releaseAt` has passed. Staff may act with a fallback participant wallet when their linked wallet is not a party.
 - **Body:** none.
-- **Success:** `201` — `TransactionIntent` to release the escrow to the payee. Uses the caller's linked wallet address, falling back to the escrow payer address.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `unable to build escrow transaction`).
+- **Success:** `201` — `TransactionIntent` to release the escrow to the payee.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not funded`, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "release")`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/refund`
 
-- **Auth:** Required; caller must have merchant access.
+- **Auth:** Required; participant or merchant access. Allowed while `FUNDED` for the payer before `releaseAt`, or the arbiter anytime.
 - **Body:** none.
 - **Success:** `201` — `TransactionIntent` to refund the escrow to the payer.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `unable to build escrow transaction`).
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not funded`, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "refund")`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/dispute`
 
-- **Auth:** Required; caller must have merchant access.
+- **Auth:** Required; participant or merchant access. Allowed while `FUNDED` for the payer or payee (staff may use a fallback participant wallet).
 - **Body:** none.
 - **Success:** `201` — `TransactionIntent` to open a dispute.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `unable to build escrow transaction`).
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not funded`, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "dispute")`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/resolve`
 
-- **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
-- **Body:** local body schema (not in `@wpay/types`) — `{ "releaseToPayee"?: boolean }`, optional; defaults to `true`. No Zod validation is applied to this body.
+- **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks). The escrow must be `DISPUTED`.
+- **Body:** `{ "releaseToPayee"?: boolean, "resolveToPayee"?: boolean }`; either field is accepted, defaults to `true`. No Zod validation is applied to this body.
 - **Success:** `201` — `TransactionIntent` resolving the escrow to the payee (`true`) or payer (`false`).
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `unable to build escrow transaction`).
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not disputed`, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "resolve", releaseToPayee)`](../packages/sdk/src/api.ts).
 
 ### Refunds
@@ -784,13 +793,23 @@ curl -s "$API/v1/assets?code=USDC"
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`merchant is not active`).
 - **SDK:** [`api.subscriptions.createPlan`](../packages/sdk/src/api.ts).
 
+The subscribe endpoint rejects duplicate active subscriptions per plan/subscriber with `409 CONFLICT` (`already subscribed to this plan`). The subscriber-facing app validates plan availability, shows merchant branding, asset identity, per-cycle amount, interval, prepaid cycles total and terms before signing, connects Freighter with a network check, signs the returned intent, posts to `/v1/transactions/submit`, and only reports success after `SUCCESS`; subscribers can list only their own subscriptions and initiate cancellation with the same wallet transaction flow.
+
 #### `GET /v1/subscriptions/plans`
 
 - **Auth:** Required (JWT bearer or API key).
-- **Query:** `merchantId` (required; missing returns `400 BAD_REQUEST` `merchantId is required`).
-- **Success:** `200` — `{ "items": SubscriptionPlanRecord[], "nextCursor": null }`, newest first, fixed cap 100. No cursor/limit parameters; no merchant-ownership filter is applied to plan listing.
-- **Errors:** `400 BAD_REQUEST`.
+- **Query:** `merchantId` (required; missing returns `400 BAD_REQUEST` `merchantId is required`), `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<SubscriptionPlanRecord>`, newest first, filtered to the merchant.
+- **Errors:** `400 BAD_REQUEST` (`merchantId is required`), `400 VALIDATION_FAILED` (invalid cursor).
 - **SDK:** [`api.subscriptions.listPlans`](../packages/sdk/src/api.ts).
+
+#### `GET /v1/subscriptions/plans/public/:id`
+
+- **Auth:** Public. Used by the shareable subscriber checkout URL (`/subscribe/:id` or `/?plan=:id`).
+- **Params:** `id` — subscription plan id.
+- **Success:** `200` — `PublicSubscriptionPlanRecord`: plan terms (`id`, `merchantId`, `token`, `amount`, `intervalSecs`, `active`, `planIdOnChain`, `createdAt`), merchant branding (`merchantName`, `merchantWebsite`, `merchantDescription`), resolved `asset` identity (including verified status), and `redeemable` (`plan.active && merchant.status === "ACTIVE"`). Clients must validate `redeemable` before accepting a subscription.
+- **Errors:** `404 NOT_FOUND` (`plan not found`).
+- **SDK:** [`api.subscriptions.publicPlan`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/subscriptions`
 
@@ -804,8 +823,8 @@ curl -s "$API/v1/assets?code=USDC"
 
 - **Auth:** Required (JWT bearer or API key); ownership scope applies even when `merchantId` is supplied.
 - **Query:** `merchantId` (optional), `subscriber` (optional, exact address), `limit` (1–100), `cursor`.
-- **Success:** `200` — `Page<SubscriptionRecord>` newest first. Staff see all; a scoped API key is limited to its `scopedMerchantId`; other users see only subscriptions for plans of merchants they own.
-- **Errors:** `401 UNAUTHORIZED`.
+- **Success:** `200` — `Page<SubscriptionRecord>` newest first. Staff see all; a scoped API key is limited to its `scopedMerchantId`; other users see only subscriptions for plans of merchants they own plus subscriptions where `subscriber` equals their linked `stellarAddress`. A `merchantId` filter is combined with (never replaces) this ownership scope.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `401 UNAUTHORIZED`.
 - **SDK:** [`api.subscriptions.list`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/subscriptions/:id/cancel`
@@ -848,9 +867,9 @@ curl -s -X POST "$API/v1/webhooks" \
 #### `GET /v1/webhooks`
 
 - **Auth:** Required; caller must have merchant access to the requested merchant.
-- **Query:** `merchantId` (required in normal use; a missing value fails merchant lookup with `404 NOT_FOUND`). No pagination parameters.
-- **Success:** `200` — `{ "items": WebhookRecord[] }` (without `secret`, newest first), `nextCursor: null`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`).
+- **Query:** `merchantId` (required; missing fails merchant lookup with `404 NOT_FOUND`), `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<WebhookRecord>` (without `secret`, newest first), stable `(createdAt, id)` keyset pagination.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`).
 - **SDK:** [`api.webhooks.list`](../packages/sdk/src/api.ts).
 
 #### `DELETE /v1/webhooks/:id`
@@ -864,9 +883,9 @@ curl -s -X POST "$API/v1/webhooks" \
 #### `GET /v1/webhooks/:id/deliveries`
 
 - **Auth:** Required; caller must have merchant access via the endpoint's merchant.
-- **Body:** none.
-- **Success:** `200` — `{ "items": WebhookDeliveryRecord[], "nextCursor": null }`, newest first, fixed cap 50. Record fields: `id`, `endpointId`, `event`, `status`, `attempts`, `responseStatus`, `lastError`, `nextAttemptAt`, `createdAt`, `deliveredAt`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
+- **Query:** `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<WebhookDeliveryRecord>`, newest first, stable keyset pagination. Record fields: `id`, `endpointId`, `event`, `status`, `attempts`, `responseStatus`, `lastError`, `nextAttemptAt`, `createdAt`, `deliveredAt`.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
 - **SDK:** [`api.webhooks.deliveries`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/webhooks/deliveries/:deliveryId/retry`
@@ -1043,9 +1062,9 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 #### `GET /v1/api-keys`
 
 - **Auth:** Required (JWT bearer or API key).
-- **Body:** none.
-- **Success:** `200` — `{ "items": ApiKeyRecord[], "nextCursor": null }` for keys owned by the authenticated user, newest first (no fixed cap/cursor; `key` is never included). Fields: `id`, `name`, `prefix`, `merchantId`, `createdAt`, `lastUsedAt`, `revokedAt`.
-- **Errors:** `401 UNAUTHORIZED`.
+- **Query:** `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<ApiKeyRecord>` for keys owned by the authenticated user, newest first, stable keyset pagination (`key` is never included). Fields: `id`, `name`, `prefix`, `merchantId`, `createdAt`, `lastUsedAt`, `revokedAt`.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `401 UNAUTHORIZED`.
 - **SDK:** [`api.apiKeys.list`](../packages/sdk/src/api.ts).
 
 #### `DELETE /v1/api-keys/:id`
@@ -1059,9 +1078,9 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 #### `GET /v1/notifications`
 
 - **Auth:** Required (JWT bearer or API key). With `merchantId`, caller must have merchant access; without it, staff see all, scoped API keys see their merchant, and other users see their own notifications plus notifications for owned merchants.
-- **Query:** `merchantId` (optional), `unreadOnly` (optional; only literal `"true"` enables the unread filter).
-- **Success:** `200` — `{ "items": Notification[], "nextCursor": null }`, newest first, fixed cap 50. Notification fields include `id`, `userId`, `merchantId`, `channel`, `title`, `body`, `readAt`, `createdAt`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found).
+- **Query:** `merchantId` (optional), `unreadOnly` (optional; `"true"` or `"1"` enables the unread filter), `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<Notification>`, newest first, stable `(createdAt, id)` keyset pagination with ownership scoping preserved. Notification fields include `id`, `userId`, `merchantId`, `channel`, `title`, `body`, `readAt`, `createdAt`.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found).
 - **SDK:** [`api.notifications.list`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/notifications/:id/read`
@@ -1091,8 +1110,9 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 #### `GET /v1/admin/audit-logs`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
-- **Query:** `limit` (optional; clamped 1–200, default 50), `action` (optional exact audit action), `entity` (optional exact entity type).
-- **Success:** `200` — `{ "items": AuditLog[], "nextCursor": null }`, newest first. Fields: `id`, `actorId`, `actorAddress`, `action`, `entity`, `entityId`, `metadata`, `ip`, `createdAt`.
+- **Query:** `limit` (1–100, default 20), `cursor`, `action` (optional exact audit action), `entity` (optional exact entity type).
+- **Success:** `200` — `Page<AuditLog>`, newest first, filtered and stable `(createdAt, id)` keyset pagination. Fields: `id`, `actorId`, `actorAddress`, `action`, `entity`, `entityId`, `metadata`, `ip`, `createdAt`.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `403 FORBIDDEN`.
 - **Request context:** rows written while serving a request carry the client `ip` (resolved under `TRUST_PROXY`) and `metadata.requestId`, matching the `x-request-id` response header. System entries have a null `ip` and no `requestId`.
 - **Auth events:** `auth.register`, `auth.login.success`, `auth.login.failure`, `auth.login.locked`, `auth.wallet.success`, `auth.wallet.failure`, `auth.refresh.reuse_detected`, `auth.logout`, `auth.logout_all`, `auth.admin_promoted`. Passwords, tokens, nonces and signatures are never recorded.
 - **Errors:** `403 FORBIDDEN`.
@@ -1109,9 +1129,9 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 #### `GET /v1/admin/indexer/failures`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
-- **Query:** `limit` (optional; clamped 1–200, default 50).
-- **Success:** `200` — `{ "items": IndexerFailure[], "nextCursor": null }`, unresolved failures newest first. Fields: `id`, `contractId`, `eventIndex`, `txHash`, `ledger`, `kind`, `reason`, `attempts`, `createdAt`.
-- **Errors:** `403 FORBIDDEN`.
+- **Query:** `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<IndexerFailure>`, unresolved failures newest first with stable `(createdAt, id)` keyset pagination. Fields: `id`, `contractId`, `eventIndex`, `txHash`, `ledger`, `kind`, `reason`, `attempts`, `createdAt`.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `403 FORBIDDEN`.
 - **SDK:** no typed method; use Swagger `/v1/docs`.
 
 #### `POST /v1/admin/indexer/failures/:id/resolve`
@@ -1141,8 +1161,8 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 #### `GET /v1/admin/merchants`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
-- **Query:** `status` (optional merchant status filter).
-- **Success:** `200` — `{ "items": [...], "nextCursor": null }`, newest first, fixed cap 100. Each item: `id`, `name`, `ownerAddress`, `settlementAddress`, `status`, `feeBps`, `registryId`, `createdAt` (no `website`/`description`).
+- **Query:** `status` (optional merchant status filter), `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<AdminMerchant>`, newest first with stable `(createdAt, id)` keyset pagination. Each item: `id`, `name`, `ownerAddress`, `settlementAddress`, `status`, `feeBps`, `registryId`, `createdAt` (no `website`/`description`).
 - **Errors:** `403 FORBIDDEN`.
 - **SDK:** no typed method; use Swagger `/v1/docs` or `api.raw`.
 

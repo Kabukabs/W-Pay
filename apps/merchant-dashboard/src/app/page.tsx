@@ -1,83 +1,73 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AnalyticsOverview,
-  ApiKeyRecord,
-  WPayApi,
-  WebhookRecord,
-} from "@wpay/sdk";
-import type {
-  InvoiceRecord,
-  MerchantRecord,
-  PaymentLinkRecord,
-  PaymentRecord,
-  RefundRecord,
-  SubscriptionPlanRecord,
-  SubscriptionRecord,
-  TransactionIntent,
-  WebhookEvent,
-} from "@wpay/types";
+import type { MerchantRecord } from "@wpay/types";
 import {
   Alert,
-  AssetSummary,
   Badge,
   Brand,
   Button,
   Card,
   PageHeader,
-  PaginationControls,
   Select,
   Spinner,
-  Stat,
   Tabs,
   statusTone,
 } from "@wpay/ui";
-import {
-  MIXED_ASSET_NOTICE,
-  formatAmount,
-  formatAssetAmount,
-  freighterAddress,
-  signMessageWithFreighter,
-  signWithFreighter,
-  useAssetCatalogue,
-  useSession,
-  type AssetCatalogue,
-  type SessionUser,
-} from "@wpay/hooks";
+import { useAssetCatalogue } from "@wpay/hooks/assets";
+import { useSession, type SessionUser } from "@wpay/hooks/session";
+import { clearPanelState } from "@wpay/hooks/tabs";
+import { LazyPanel, PanelLoading } from "../components/LazyPanel";
+import Login from "../features/login";
+import Onboarding from "../features/onboarding";
+import { MERCHANT_TABS, type Tab } from "../lib/tabs";
 
-type Tab =
-  | "overview"
-  | "payments"
-  | "invoices"
-  | "links"
-  | "refunds"
-  | "settlements"
-  | "subscriptions"
-  | "developers";
+const OverviewPanel = dynamic(() => import("../features/overview"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Overview" />,
+});
+const PaymentsPanel = dynamic(() => import("../features/payments"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Payments" />,
+});
+const InvoicesPanel = dynamic(() => import("../features/invoices"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Invoices" />,
+});
+const PaymentLinksPanel = dynamic(() => import("../features/payment-links"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Payment links" />,
+});
+const RefundsPanel = dynamic(() => import("../features/refunds"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Refunds" />,
+});
+const SettlementsPanel = dynamic(() => import("../features/settlements"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Settlements" />,
+});
+const SubscriptionsPanel = dynamic(() => import("../features/subscriptions"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Subscriptions" />,
+});
+const EscrowsPanel = dynamic(() => import("../features/escrows"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Escrows" />,
+});
+const SettingsPanel = dynamic(() => import("../features/settings"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Settings" />,
+});
+const DevelopersPanel = dynamic(() => import("../features/developers"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Developers" />,
+});
 
-const MERCHANT_TABS: Array<{ id: Tab; label: string }> = [
-  { id: "overview", label: "Overview" },
-  { id: "payments", label: "Payments" },
-  { id: "invoices", label: "Invoices" },
-  { id: "links", label: "Links" },
-  { id: "refunds", label: "Refunds" },
-  { id: "settlements", label: "Settlements" },
-  { id: "subscriptions", label: "Subscriptions" },
-  { id: "developers", label: "Developers" },
-];
-
-function checkoutBase(): string {
-  const configured = process.env.NEXT_PUBLIC_CHECKOUT_URL?.replace(/\/+$/, "");
-  if (configured) return configured;
-  if (
-    typeof window !== "undefined" &&
-    ["localhost", "127.0.0.1"].includes(window.location.hostname)
-  ) {
-    return "http://localhost:3000";
-  }
-  return "https://wpay-web.vercel.app";
-}
+const TAB_OPTIONS = MERCHANT_TABS.map((id) => ({
+  id,
+  label: id[0]!.toUpperCase() + id.slice(1),
+}));
 
 export default function MerchantDashboard(): React.ReactElement {
   const session = useSession();
@@ -87,7 +77,7 @@ export default function MerchantDashboard(): React.ReactElement {
   const [tab, setTab] = useState<Tab>("overview");
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const merchantsRequest = useRef(0);
+  const requestId = useRef(0);
 
   const merchant = useMemo(
     () => merchants.find((entry) => entry.id === merchantId) ?? null,
@@ -96,37 +86,20 @@ export default function MerchantDashboard(): React.ReactElement {
 
   const loadMerchants = useCallback(async () => {
     if (!session.token) return;
-    const requestId = ++merchantsRequest.current;
+    const id = ++requestId.current;
     setError(null);
     try {
       const user = await session.api.auth.me();
       session.setUser(user as SessionUser);
-      const collected: MerchantRecord[] = [];
-      const seenIds = new Set<string>();
-      const seenCursors = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        const page = await session.api.merchants.list({
-          limit: 50,
-          ...(cursor ? { cursor } : {}),
-        });
-        for (const entry of page.items) {
-          if (seenIds.has(entry.id)) continue;
-          seenIds.add(entry.id);
-          collected.push(entry);
-        }
-        cursor = page.nextCursor ?? undefined;
-        if (cursor && seenCursors.has(cursor)) break;
-        if (cursor) seenCursors.add(cursor);
-      } while (cursor);
-      if (requestId !== merchantsRequest.current) return;
-      setMerchants(collected);
-      setMerchantId((current) => current || collected[0]?.id || "");
+      const page = await session.api.merchants.list({ limit: 100 });
+      if (id !== requestId.current) return;
+      setMerchants(page.items);
+      setMerchantId((current) => current || page.items[0]?.id || "");
     } catch (cause) {
-      if (requestId !== merchantsRequest.current) return;
+      if (id !== requestId.current) return;
       setError(cause instanceof Error ? cause.message : "failed to load merchants");
     } finally {
-      if (requestId === merchantsRequest.current) setLoaded(true);
+      if (id === requestId.current) setLoaded(true);
     }
   }, [session.api, session.token]);
 
@@ -169,10 +142,14 @@ export default function MerchantDashboard(): React.ReactElement {
           <Brand />
           <div className="wp-row">
             <span className="wp-muted">{session.user?.email ?? "merchant"}</span>
-            <Button variant="secondary" small onClick={() => {
-              clearPanelState();
-              session.logout();
-            }}>
+            <Button
+              variant="secondary"
+              small
+              onClick={() => {
+                clearPanelState();
+                session.logout();
+              }}
+            >
               Sign out
             </Button>
           </div>
@@ -225,1516 +202,81 @@ export default function MerchantDashboard(): React.ReactElement {
               </Alert>
             ) : null}
 
-            <div className="dash-tabs" role="tablist" aria-label="Merchant sections">
-              {MERCHANT_TABS.map((entry) => (
-                <button
-                  key={entry}
-                  role="tab"
-                  aria-selected={tab === entry}
-                  className="dash-tab"
-                  data-active={tab === entry}
-                  onClick={() => setTab(entry)}
-                >
-                  {entry[0]!.toUpperCase() + entry.slice(1)}
-                </button>
-              ))}
-            </div>
-
-            {tab === "overview" ? (
-              <Overview key={merchant.id} api={session.api} merchantId={merchant.id} />
-            ) : null}
-            {tab === "payments" ? (
-              <Payments api={session.api} merchantId={merchant.id} assets={assets} />
-            ) : null}
-            {tab === "invoices" ? (
-              <Invoices api={session.api} merchant={merchant} assets={assets} />
-            ) : null}
-            {tab === "links" ? (
-              <PaymentLinks api={session.api} merchant={merchant} assets={assets} />
-            ) : null}
-            {tab === "refunds" ? (
-              <Refunds api={session.api} merchantId={merchant.id} assets={assets} />
-            ) : null}
-            {tab === "settlements" ? (
-              <Settlements api={session.api} merchantId={merchant.id} assets={assets} />
-            ) : null}
-            {tab === "subscriptions" ? (
-              <Subscriptions api={session.api} merchant={merchant} assets={assets} />
-            ) : null}
-            {tab === "developers" ? (
-              <Developers key={merchant.id} api={session.api} merchantId={merchant.id} />
-            ) : null}
+            <Tabs
+              label="Merchant sections"
+              tabs={TAB_OPTIONS}
+              value={tab}
+              onChange={setTab}
+              idPrefix="merchant"
+              className="dash-tabs"
+              tabClassName="dash-tab"
+            >
+              {tab === "overview" ? (
+                <LazyPanel>
+                  <OverviewPanel api={session.api} merchantId={merchant.id} />
+                </LazyPanel>
+              ) : null}
+              {tab === "payments" ? (
+                <LazyPanel>
+                  <PaymentsPanel api={session.api} merchantId={merchant.id} assets={assets} />
+                </LazyPanel>
+              ) : null}
+              {tab === "invoices" ? (
+                <LazyPanel>
+                  <InvoicesPanel api={session.api} merchant={merchant} assets={assets} />
+                </LazyPanel>
+              ) : null}
+              {tab === "links" ? (
+                <LazyPanel>
+                  <PaymentLinksPanel api={session.api} merchant={merchant} assets={assets} />
+                </LazyPanel>
+              ) : null}
+              {tab === "refunds" ? (
+                <LazyPanel>
+                  <RefundsPanel api={session.api} merchantId={merchant.id} assets={assets} />
+                </LazyPanel>
+              ) : null}
+              {tab === "settlements" ? (
+                <LazyPanel>
+                  <SettlementsPanel api={session.api} merchantId={merchant.id} assets={assets} />
+                </LazyPanel>
+              ) : null}
+              {tab === "subscriptions" ? (
+                <LazyPanel>
+                  <SubscriptionsPanel api={session.api} merchant={merchant} assets={assets} />
+                </LazyPanel>
+              ) : null}
+              {tab === "escrows" ? (
+                <LazyPanel>
+                  <EscrowsPanel
+                    api={session.api}
+                    merchant={merchant}
+                    assets={assets}
+                    session={session}
+                  />
+                </LazyPanel>
+              ) : null}
+              {tab === "settings" ? (
+                <LazyPanel>
+                  <SettingsPanel
+                    api={session.api}
+                    merchant={merchant}
+                    session={session}
+                    onMerchantChanged={loadMerchants}
+                  />
+                </LazyPanel>
+              ) : null}
+              {tab === "developers" ? (
+                <LazyPanel>
+                  <DevelopersPanel api={session.api} merchantId={merchant.id} />
+                </LazyPanel>
+              ) : null}
+            </Tabs>
           </>
         ) : (
           <Onboarding session={session} onCreated={loadMerchants} />
         )}
       </main>
     </>
-  );
-}
-
-function Login({ session }: { session: ReturnType<typeof useSession> }): React.ReactElement {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function submit(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const auth = await session.api.auth.login({ email, password });
-      session.setSession(auth);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "login failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <main className="dash-login">
-      <h1 className="wp-sr-only">Merchant sign in</h1>
-      <div style={{ marginBottom: 20 }}>
-        <Brand />
-      </div>
-      <Card title="Merchant sign in" description="Use your email account or onboard a wallet below.">
-        <form onSubmit={submit} className="wp-stack">
-          <Field label="Email">
-            <Input value={email} onChange={setEmail} type="email" required />
-          </Field>
-          <Field label="Password" error={error ?? undefined}>
-            <Input value={password} onChange={setPassword} type="password" required />
-          </Field>
-          <Button type="submit" loading={busy}>
-            Sign in
-          </Button>
-        </form>
-        <div style={{ marginTop: 20 }}>
-          <WalletSignIn session={session} label="Sign in with a Stellar wallet instead" />
-        </div>
-      </Card>
-    </main>
-  );
-}
-
-function WalletSignIn({
-  session,
-  label,
-}: {
-  session: ReturnType<typeof useSession>;
-  label: string;
-}): React.ReactElement {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function signIn(): Promise<void> {
-    setBusy(true);
-    setError(null);
-    try {
-      const address = await freighterAddress();
-      const challenge = await session.api.auth.walletChallenge(address);
-      const signature = await signMessageWithFreighter(challenge.message, address);
-      const auth = await session.api.auth.walletVerify({
-        address,
-        nonce: challenge.nonce,
-        signature,
-      });
-      session.setSession(auth);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "wallet sign-in failed");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="wp-stack">
-      {error ? <Alert tone="error">{error}</Alert> : null}
-      <Button variant="secondary" onClick={() => void signIn()} loading={busy}>
-        {label}
-      </Button>
-    </div>
-  );
-}
-
-function Onboarding({
-  session,
-  onCreated,
-}: {
-  session: ReturnType<typeof useSession>;
-  onCreated: () => Promise<void>;
-}): React.ReactElement {
-  const [name, setName] = useState("");
-  const [settlement, setSettlement] = useState("");
-  const [website, setWebsite] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  async function create(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const address = await freighterAddress();
-      const challenge = await session.api.auth.walletChallenge(address);
-      const signature = await signMessageWithFreighter(challenge.message, address);
-      const auth = await session.api.auth.walletVerify({
-        address,
-        nonce: challenge.nonce,
-        signature,
-      });
-      session.setSession(auth);
-      const merchant = await session.api.merchants.create({
-        name,
-        ownerAddress: address,
-        settlementAddress: settlement.trim() || address,
-        feeBps: 250,
-        website: website.trim() || undefined,
-      });
-      setNotice(
-        `Merchant ${merchant.name} registered with status ${merchant.status}. An operator must approve it before payments can settle.`,
-      );
-      await onCreated();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not register merchant");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <div className="wp-stack">
-      <Card
-        title="Register a merchant"
-        description="The wallet you sign with becomes the merchant owner. Registration is pending until a platform operator approves it."
-      >
-        <form onSubmit={create} className="wp-stack">
-          <Field label="Business name">
-            <Input value={name} onChange={setName} placeholder="Acme Store" required />
-          </Field>
-          <Field
-            label="Settlement address"
-            hint="Leave blank to settle to the same wallet you sign in with."
-          >
-            <Input
-              value={settlement}
-              onChange={setSettlement}
-              placeholder="G… (optional)"
-            />
-          </Field>
-          <Field label="Website" hint="Optional">
-            <Input value={website} onChange={setWebsite} placeholder="https://example.com" />
-          </Field>
-          {error ? <Alert tone="error">{error}</Alert> : null}
-          {notice ? <Alert tone="success">{notice}</Alert> : null}
-          <Button type="submit" loading={busy}>
-            Connect wallet and register
-          </Button>
-        </form>
-      </Card>
-      <Card title="Already registered?" description="Sign in with the wallet that owns the merchant.">
-        <WalletSignIn session={session} label="Sign in with merchant wallet" />
-      </Card>
-    </div>
-  );
-}
-
-function Overview({ api, merchantId }: { api: WPayApi; merchantId: string }): React.ReactElement {
-  const [data, setData] = useState<AnalyticsOverview | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.analytics
-      .overview(merchantId)
-      .then(setData)
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "failed"));
-  }, [api, merchantId]);
-
-  if (error) return <Alert tone="error">{error}</Alert>;
-  if (!data) {
-    return (
-      <Card title="Loading analytics…">
-        <p className="wp-muted" role="status">
-          Fetching the last 30 days.
-        </p>
-      </Card>
-    );
-  }
-
-  return (
-    <div className="wp-stack">
-      <Alert tone="info">{MIXED_ASSET_NOTICE}</Alert>
-      <div className="dash-grid">
-        <Stat label="Gross volume (30d)" value={formatAmount(data.grossVolume)} />
-        <Stat label="Fees paid" value={formatAmount(data.feesPaid)} />
-        <Stat label="Refunded" value={formatAmount(data.refundedVolume)} />
-        <Stat label="Payments" value={data.paymentCount} hint={`${data.settledCount} settled`} />
-        <Stat label="Average payment" value={formatAmount(data.averagePayment)} />
-        <Stat label="Pending refunds" value={data.pendingRefunds} />
-      </div>
-      <Card
-        title="Daily volume"
-        description="Settled payments in the last 30 days, aggregated across all assets."
-      >
-        {data.daily.length === 0 ? (
-          <EmptyState title="No settled payments yet" />
-        ) : (
-          <table className="wp-table">
-  <caption className="wp-sr-only">Daily volume ({data.daily.length} rows)</caption>
-            <thead>
-              <tr>
-                <th scope="col">Date</th>
-                <th scope="col">Volume</th>
-                <th scope="col">Payments</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.daily.map((entry) => (
-                <tr key={entry.date}>
-                  <td>{entry.date}</td>
-                  <td>{formatAmount(entry.volume)}</td>
-                  <td>{entry.count}</td>
-                </tr>
-              </thead>
-              <tbody>
-                {data.daily.map((entry) => (
-                  <tr key={entry.date}>
-                    <td>{entry.date}</td>
-                    <td>{formatAmount(entry.volume)}</td>
-                    <td>{entry.count}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
-    </div>
-  );
-}
-
-function Payments({
-  api,
-  merchantId,
-  assets,
-}: {
-  api: WPayApi;
-  merchantId: string;
-  assets: AssetCatalogue;
-}): React.ReactElement {
-  const list = usePagination<PaymentRecord>(
-    (query) => api.payments.list({ merchantId, ...query }),
-    [merchantId],
-    { limit: 25 },
-  );
-
-  return (
-    <Card title="Payments">
-      {items.length === 0 ? (
-        <EmptyState title="No payments yet" description="Payments appear here as soon as they are created." />
-      ) : (
-        <table className="wp-table">
-  <caption className="wp-sr-only">Payments ({items.length} rows)</caption>
-          <thead>
-            <tr>
-              <th>Created</th>
-              <th>Amount</th>
-              <th>Asset</th>
-              <th>Fee</th>
-              <th>Refunded</th>
-              <th>Status</th>
-              <th>Payer</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((payment) => {
-              const asset = assets.resolve(payment.token);
-              return (
-                <tr key={payment.id}>
-                  <td>{new Date(payment.createdAt).toLocaleString()}</td>
-                  <td>{formatAssetAmount(payment.amount, asset)}</td>
-                  <td>
-                    <AssetSummary asset={asset} />
-                  </td>
-                  <td>{formatAssetAmount(payment.fee, asset)}</td>
-                  <td>{formatAssetAmount(payment.refunded, asset)}</td>
-                  <td>
-                    <Badge tone={statusTone(payment.status)}>{payment.status}</Badge>
-                  </td>
-                  <td className="wp-mono">{payment.payerAddress.slice(0, 8)}…</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-    </Card>
-  );
-}
-
-function Invoices({
-  api,
-  merchant,
-  assets,
-}: {
-  api: WPayApi;
-  merchant: MerchantRecord;
-  assets: AssetCatalogue;
-}): React.ReactElement {
-  const [amount, setAmount] = useState("");
-  const [memo, setMemo] = useState("");
-  const [token, setToken] = useState("");
-  const [days, setDays] = useState("7");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [created, setCreated] = useState<InvoiceRecord | null>(null);
-
-  const list = usePagination<InvoiceRecord>(
-    (query) => api.invoices.list({ merchantId: merchant.id, ...query }),
-    [merchant.id],
-    { limit: 25 },
-  );
-
-  async function create(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      const invoice = await api.invoices.create({
-        merchantId: merchant.id,
-        token,
-        amount,
-        memo: memo || undefined,
-        dueAt: new Date(Date.now() + Number(days) * 86_400_000),
-      });
-      setCreated(invoice);
-      setAmount("");
-      setMemo("");
-      await list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not create invoice");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function cancel(id: string): Promise<void> {
-    if (!window.confirm("Cancel this invoice? The payment link will stop accepting payments.")) {
-      return;
-    }
-    try {
-      await api.invoices.cancel(id);
-      await list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not cancel invoice");
-    }
-  }
-
-  const checkoutUrl = created
-    ? `${checkoutBase()}/?invoice=${encodeURIComponent(created.number)}`
-    : null;
-
-  return (
-    <div className="wp-stack">
-      <Card title="Create invoice">
-        <form onSubmit={create} className="wp-stack">
-          <div className="wp-grid">
-            <Field label="Amount (stroops)">
-              <Input value={amount} onChange={setAmount} placeholder="10000000" required />
-            </Field>
-            <Field label="Asset contract">
-              <Input
-                value={token}
-                onChange={setToken}
-                placeholder="C… token contract id"
-                required
-              />
-            </Field>
-            <Field label="Due in (days)">
-              <Input value={days} onChange={setDays} type="number" min="1" max="365" />
-            </Field>
-          </div>
-          <Field label="Memo">
-            <Input value={memo} onChange={setMemo} placeholder="PO number or description" />
-          </Field>
-          {error ? <Alert tone="error">{error}</Alert> : null}
-          {created ? (
-            <Alert tone="success">
-              Invoice {created.number} created.{" "}
-              {checkoutUrl ? <a href={checkoutUrl}>Open checkout</a> : null}
-            </Alert>
-          ) : null}
-          <Button type="submit" loading={busy}>
-            Create invoice
-          </Button>
-        </form>
-      </Card>
-
-      <Card title="Invoices">
-        {list.items.length === 0 && list.loading ? (
-          <div className="wp-row">
-            <Spinner />
-            <span className="wp-muted">Loading invoices…</span>
-          </div>
-        ) : null}
-        {list.items.length === 0 && !list.loading && list.error ? (
-          <PaginationControls
-            itemCount={0}
-            hasMore={false}
-            error={list.error}
-            onLoadMore={list.loadMore}
-            onRetry={list.retry}
-            onRefresh={list.refresh}
-          />
-        ) : null}
-        {list.items.length === 0 && !list.loading && !list.error ? (
-          <EmptyState title="No invoices yet" />
-        ) : (
-          <table className="wp-table">
-  <caption className="wp-sr-only">Invoices ({items.length} rows)</caption>
-            <thead>
-              <tr>
-                <th>Number</th>
-                <th>Amount</th>
-                <th>Asset</th>
-                <th>Due</th>
-                <th>Status</th>
-                <th>Transaction</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((invoice) => {
-                const asset = assets.resolve(invoice.token);
-                return (
-                  <tr key={invoice.id}>
-                    <td className="wp-mono">{invoice.number}</td>
-                    <td>{formatAssetAmount(invoice.amount, asset)}</td>
-                    <td>
-                      <AssetSummary asset={asset} />
-                    </td>
-                    <td>{new Date(invoice.dueAt).toLocaleDateString()}</td>
-                    <td>
-                      <Badge tone={statusTone(invoice.status)}>{invoice.status}</Badge>
-                    </td>
-                    <td className="wp-mono">
-                      {invoice.txHash ? `${invoice.txHash.slice(0, 10)}…` : "—"}
-                    </td>
-                    <td>
-                      {invoice.status === "OPEN" ? (
-                        <Button small variant="secondary" onClick={() => void cancel(invoice.id)}>
-                          Cancel
-                        </Button>
-                      ) : null}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Card>
-    </div>
-  );
-}
-
-function PaymentLinks({
-  api,
-  merchant,
-  assets,
-}: {
-  api: WPayApi;
-  merchant: MerchantRecord;
-  assets: AssetCatalogue;
-}): React.ReactElement {
-  const [amount, setAmount] = useState("");
-  const [token, setToken] = useState("");
-  const [description, setDescription] = useState("");
-  const [days, setDays] = useState("");
-  const [maxUses, setMaxUses] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const list = usePagination<PaymentLinkRecord>(
-    (query) => api.paymentLinks.list({ merchantId: merchant.id, ...query }),
-    [merchant.id],
-    { limit: 25 },
-  );
-
-  function linkUrl(slug: string): string {
-    return `${checkoutBase()}/?link=${encodeURIComponent(slug)}`;
-  }
-
-  async function create(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const created = await api.paymentLinks.create({
-        merchantId: merchant.id,
-        token,
-        amount,
-        description: description || undefined,
-        expiresAt: days ? new Date(Date.now() + Number(days) * 86_400_000) : undefined,
-        maxUses: maxUses ? Number(maxUses) : undefined,
-      });
-      setNotice(`Payment link created: ${linkUrl(created.slug)}`);
-      setAmount("");
-      setDescription("");
-      setDays("");
-      setMaxUses("");
-      await list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not create payment link");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function toggle(link: PaymentLinkRecord): Promise<void> {
-    setError(null);
-    try {
-      await api.paymentLinks.update(link.id, { active: !link.active });
-      await list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not update payment link");
-    }
-  }
-
-  async function copy(slug: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(linkUrl(slug));
-      setNotice("Checkout link copied to the clipboard.");
-    } catch {
-      setError("Could not copy the link; select it manually.");
-    }
-  }
-
-  function status(link: PaymentLinkRecord): string {
-    if (!link.active) return "PAUSED";
-    if (link.expiresAt && new Date(link.expiresAt).getTime() <= Date.now()) return "EXPIRED";
-    if (link.maxUses !== null && link.uses >= link.maxUses) return "EXHAUSTED";
-    return "ACTIVE";
-  }
-
-  return (
-    <div className="wp-stack">
-      <Card
-        title="Create payment link"
-        description="A reusable checkout URL. Every payer gets their own invoice and signs their own Stellar transaction."
-      >
-        <form onSubmit={create} className="wp-stack">
-          <div className="wp-grid">
-            <Field label="Amount (stroops)">
-              <Input value={amount} onChange={setAmount} placeholder="10000000" required />
-            </Field>
-            <Field label="Asset contract">
-              <Input
-                value={token}
-                onChange={setToken}
-                placeholder="C… token contract id"
-                required
-              />
-            </Field>
-            <Field label="Expires in (days)" hint="Optional">
-              <Input value={days} onChange={setDays} type="number" min="1" max="365" />
-            </Field>
-            <Field label="Maximum payments" hint="Optional">
-              <Input value={maxUses} onChange={setMaxUses} type="number" min="1" />
-            </Field>
-          </div>
-          <Field label="Description" hint="Shown on the checkout page">
-            <Input
-              value={description}
-              onChange={setDescription}
-              placeholder="Coffee subscription"
-            />
-          </Field>
-          {error ? <Alert tone="error">{error}</Alert> : null}
-          {notice ? <Alert tone="success">{notice}</Alert> : null}
-          <Button type="submit" loading={busy}>
-            Create payment link
-          </Button>
-        </form>
-      </Card>
-
-      <Card title="Payment links">
-        {list.items.length === 0 && list.loading ? (
-          <div className="wp-row">
-            <Spinner />
-            <span className="wp-muted">Loading payment links…</span>
-          </div>
-        ) : null}
-        {list.items.length === 0 && !list.loading && list.error ? (
-          <PaginationControls
-            itemCount={0}
-            hasMore={false}
-            error={list.error}
-            onLoadMore={list.loadMore}
-            onRetry={list.retry}
-            onRefresh={list.refresh}
-          />
-        ) : null}
-        {list.items.length === 0 && !list.loading && !list.error ? (
-          <EmptyState title="No payment links yet" />
-        ) : (
-          <table className="wp-table">
-  <caption className="wp-sr-only">Payment links ({items.length} rows)</caption>
-            <thead>
-              <tr>
-                <th>Link</th>
-                <th>Amount</th>
-                <th>Asset</th>
-                <th>Uses</th>
-                <th>Expires</th>
-                <th>Status</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((link) => {
-                const asset = assets.resolve(link.token);
-                return (
-                  <tr key={link.id}>
-                    <td className="wp-mono">{link.slug}</td>
-                    <td>{formatAssetAmount(link.amount, asset)}</td>
-                    <td>
-                      <AssetSummary asset={asset} />
-                    </td>
-                    <td>
-                      {link.uses}
-                    {link.maxUses !== null ? ` / ${link.maxUses}` : ""}
-                  </td>
-                  <td>
-                    {link.expiresAt
-                      ? new Date(link.expiresAt).toLocaleDateString()
-                      : "—"}
-                  </td>
-                  <td>
-                    <Badge tone={status(link) === "ACTIVE" ? "success" : "neutral"}>
-                      {status(link)}
-                    </Badge>
-                  </td>
-                    <td>
-                      <div className="wp-row">
-                        <Button small variant="secondary" onClick={() => void copy(link.slug)}>
-                          Copy link
-                        </Button>
-                        <a href={linkUrl(link.slug)} target="_blank" rel="noreferrer noopener">
-                          Open
-                        </a>
-                        <Button small variant="secondary" onClick={() => void toggle(link)}>
-                          {link.active ? "Pause" : "Activate"}
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Card>
-    </div>
-  );
-}
-
-function Refunds({
-  api,
-  merchantId,
-  assets,
-}: {
-  api: WPayApi;
-  merchantId: string;
-  assets: AssetCatalogue;
-}): React.ReactElement {
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [wallet, setWallet] = useState<string | null>(null);
-  const [approval, setApproval] = useState<{
-    xdr: string;
-    networkPassphrase: string;
-    refundId?: string;
-  } | null>(null);
-  const [submitted, setSubmitted] = useState<string[]>([]);
-  const [signing, setSigning] = useState(false);
-
-  const list = usePagination<RefundRecord>(
-    (query) => api.refunds.list({ merchantId, ...query }),
-    [merchantId],
-    { limit: 25 },
-  );
-
-  async function signApproval(next: {
-    xdr: string;
-    networkPassphrase: string;
-    refundId?: string;
-  }): Promise<void> {
-    setSigning(true);
-    setError(null);
-    try {
-      const address = wallet ?? (await freighterAddress());
-      setWallet(address);
-      const signedXdr = await signWithFreighter(next.xdr, next.networkPassphrase, address);
-      const submitted = await api.raw<{ hash: string; status: string }>(
-        "POST",
-        "/v1/transactions/submit",
-        { xdr: signedXdr },
-      );
-      if (submitted.status !== "SUCCESS") {
-        throw new Error(`transaction ${submitted.status.toLowerCase()} (${submitted.hash})`);
-      }
-      const refundId = next.refundId;
-      if (refundId) {
-        setSubmitted((previous) =>
-          previous.includes(refundId) ? previous : [...previous, refundId],
-        );
-      }
-      setNotice(`Refund approval confirmed on chain: ${submitted.hash}`);
-      setApproval(null);
-      await list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not sign the approval");
-    } finally {
-      setSigning(false);
-    }
-  }
-
-  async function approve(id: string): Promise<void> {
-    try {
-      const response = await api.refunds.approveIntent(id);
-      await list.refresh();
-      if (!response.transaction) {
-        setNotice(
-          "Approval recorded. The on-chain refund id is not indexed yet, so no transaction can be signed.",
-        );
-        return;
-      }
-      const next = {
-        xdr: response.transaction.xdr,
-        networkPassphrase: response.transaction.networkPassphrase,
-        refundId: id,
-      };
-      setApproval(next);
-      if (wallet) {
-        await signApproval(next);
-      } else {
-        setNotice(
-          "Approval recorded. Connect the settlement wallet, then sign the approval transaction.",
-        );
-      }
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not approve refund");
-    }
-  }
-
-  async function signRefundApproval(id: string): Promise<void> {
-    setError(null);
-    try {
-      const response = await api.refunds.approveTransaction(id);
-      const next = {
-        xdr: response.transaction.xdr,
-        networkPassphrase: response.transaction.networkPassphrase,
-        refundId: id,
-      };
-      setApproval(next);
-      if (wallet) {
-        await signApproval(next);
-      } else {
-        setNotice(
-          "Connect the settlement wallet, then sign the approval transaction.",
-        );
-      }
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "could not build the approval transaction",
-      );
-    }
-  }
-
-  async function reject(id: string): Promise<void> {
-    if (!window.confirm("Reject this refund request? This cannot be undone.")) {
-      return;
-    }
-    try {
-      await api.refunds.reject(id, "declined by merchant");
-      await list.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not reject refund");
-    }
-  }
-
-  async function connect(): Promise<void> {
-    try {
-      setWallet(await freighterAddress());
-      setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not connect wallet");
-    }
-  }
-
-  return (
-    <Card title="Refund requests">
-      {error ? <Alert tone="error">{error}</Alert> : null}
-      {notice ? <Alert tone="success">{notice}</Alert> : null}
-      <div className="wp-row" style={{ marginBottom: 12 }}>
-        {wallet ? (
-          <span className="wp-mono">
-            Settlement wallet {wallet.slice(0, 8)}…{wallet.slice(-6)}
-          </span>
-        ) : (
-          <Button small variant="secondary" onClick={() => void connect()}>
-            Connect settlement wallet
-          </Button>
-        )}
-        {approval ? (
-          <Button small loading={signing} onClick={() => void signApproval(approval)}>
-            Sign approval transaction
-          </Button>
-        ) : null}
-      </div>
-      {list.items.length === 0 && list.loading ? (
-        <div className="wp-row">
-          <Spinner />
-          <span className="wp-muted">Loading refund requests…</span>
-        </div>
-      ) : null}
-      {list.items.length === 0 && !list.loading && list.error ? (
-        <PaginationControls
-          itemCount={0}
-          hasMore={false}
-          error={list.error}
-          onLoadMore={list.loadMore}
-          onRetry={list.retry}
-          onRefresh={list.refresh}
-        />
-      ) : null}
-      {list.items.length === 0 && !list.loading && !list.error ? (
-        <EmptyState title="No refund requests" />
-      ) : (
-        <table className="wp-table">
-  <caption className="wp-sr-only">Refund requests ({items.length} rows)</caption>
-          <thead>
-            <tr>
-              <th>Amount</th>
-              <th>Asset</th>
-              <th>Reason</th>
-              <th>Status</th>
-              <th>Requested</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((refund) => {
-              const asset = assets.resolve(refund.token);
-              return (
-              <tr key={refund.id}>
-                <td>{formatAssetAmount(refund.amount, asset)}</td>
-                <td>
-                  <AssetSummary asset={asset} />
-                </td>
-                <td>{refund.reason}</td>
-                <td>
-                  <Badge tone={statusTone(refund.status)}>{refund.status}</Badge>
-                </td>
-                <td>{new Date(refund.createdAt).toLocaleDateString()}</td>
-                <td className="wp-row">
-                  {refund.status === "PENDING" ? (
-                    <>
-                      <Button small onClick={() => void approve(refund.id)}>
-                        Approve
-                      </Button>
-                      <Button small variant="secondary" onClick={() => void reject(refund.id)}>
-                        Reject
-                      </Button>
-                    </>
-                  ) : null}
-                  {refund.status === "APPROVED" &&
-                  refund.contractRefundId &&
-                  !submitted.includes(refund.id) ? (
-                    <Button
-                      small
-                      variant="secondary"
-                      onClick={() => void signRefundApproval(refund.id)}
-                    >
-                      Sign approval
-                    </Button>
-                  ) : null}
-                </td>
-              </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-    </Card>
-  );
-}
-
-function Settlements({
-  api,
-  merchantId,
-  assets,
-}: {
-  api: WPayApi;
-  merchantId: string;
-  assets: AssetCatalogue;
-}): React.ReactElement {
-  const list = usePagination<{
-    id: string;
-    token: string;
-    periodStart: string;
-    periodEnd: string;
-    status: string;
-    total: string;
-  }>((query) => api.settlements.list({ merchantId, ...query }), [merchantId], { limit: 25 });
-
-  return (
-    <Card
-      title="Settlement batches"
-      description="On-chain settlement windows that include this merchant. Operators open, close and execute them."
-    >
-      {list.items.length === 0 && list.loading ? (
-        <div className="wp-row">
-          <Spinner />
-          <span className="wp-muted">Loading settlement batches…</span>
-        </div>
-      ) : null}
-      {list.items.length === 0 && !list.loading && list.error ? (
-        <PaginationControls
-          itemCount={0}
-          hasMore={false}
-          error={list.error}
-          onLoadMore={list.loadMore}
-          onRetry={list.retry}
-          onRefresh={list.refresh}
-        />
-      ) : null}
-      {list.items.length === 0 && !list.loading && !list.error ? (
-        <EmptyState
-          title="No settlement batches"
-          description="Batches created by the platform operator appear here."
-        />
-      ) : (
-        <table className="wp-table">
-  <caption className="wp-sr-only">Settlement batches ({items.length} rows)</caption>
-          <thead>
-            <tr>
-              <th>Asset</th>
-              <th>Period</th>
-              <th>Total</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map((entry) => {
-              const asset = assets.resolve(entry.token);
-              return (
-                <tr key={entry.id}>
-                  <td>
-                    <AssetSummary asset={asset} />
-                  </td>
-                  <td>
-                    {new Date(entry.periodStart).toLocaleDateString()} –{" "}
-                    {new Date(entry.periodEnd).toLocaleDateString()}
-                  </td>
-                  <td>{formatAssetAmount(entry.total, asset)}</td>
-                  <td>
-                    <Badge tone={statusTone(entry.status)}>{entry.status}</Badge>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      )}
-    </Card>
-  );
-}
-
-function Subscriptions({
-  api,
-  merchant,
-  assets,
-}: {
-  api: WPayApi;
-  merchant: MerchantRecord;
-  assets: AssetCatalogue;
-}): React.ReactElement {
-  const [token, setToken] = useState("");
-  const [amount, setAmount] = useState("");
-  const [intervalSecs, setIntervalSecs] = useState("2592000");
-  const [busy, setBusy] = useState(false);
-  const [signing, setSigning] = useState(false);
-  const [intent, setIntent] = useState<TransactionIntent | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const planList = usePagination<SubscriptionPlanRecord>(
-    (query) => api.subscriptions.listPlans(merchant.id, query),
-    [merchant.id],
-    { limit: 25 },
-  );
-  const subscriptionList = usePagination<SubscriptionRecord>(
-    (query) => api.subscriptions.list({ merchantId: merchant.id, ...query }),
-    [merchant.id],
-    { limit: 25 },
-  );
-
-  const planTokenById = useMemo(
-    () => new Map(plans.map((plan) => [plan.id, plan.token])),
-    [plans],
-  );
-
-  async function createPlan(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const plan = await api.subscriptions.createPlan({
-        merchantId: merchant.id,
-        token,
-        amount,
-        intervalSecs: Number(intervalSecs),
-      });
-      setIntent(plan.transaction);
-      setNotice(
-        plan.transaction
-          ? "Plan saved. Sign the transaction to create it on chain; the indexer will link the on-chain plan id."
-          : "Plan saved. Configure CONTRACT_SUBSCRIPTION_MANAGER_ID and a merchant registry id to create it on chain.",
-      );
-      setAmount("");
-      planList.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not create plan");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function signPlan(): Promise<void> {
-    if (!intent) return;
-    setSigning(true);
-    setError(null);
-    try {
-      const address = await freighterAddress();
-      const signedXdr = await signWithFreighter(intent.xdr, intent.networkPassphrase, address);
-      const submitted = await api.raw<{ hash: string; status: string }>(
-        "POST",
-        "/v1/transactions/submit",
-        { xdr: signedXdr },
-      );
-      if (submitted.status !== "SUCCESS") {
-        throw new Error(`transaction ${submitted.status.toLowerCase()} (${submitted.hash})`);
-      }
-      setNotice(`Plan created on chain: ${submitted.hash}`);
-      setIntent(null);
-      planList.refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not sign plan transaction");
-    } finally {
-      setSigning(false);
-    }
-  }
-
-  return (
-    <div className="wp-stack">
-      <Card title="Create subscription plan">
-        <form onSubmit={createPlan} className="wp-stack">
-          <div className="wp-grid">
-            <Field label="Asset contract">
-              <Input value={token} onChange={setToken} placeholder="C… token contract" required />
-            </Field>
-            <Field label="Amount per cycle (stroops)">
-              <Input value={amount} onChange={setAmount} placeholder="5000000" required />
-            </Field>
-            <Field label="Interval (seconds)">
-              <Input
-                value={intervalSecs}
-                onChange={setIntervalSecs}
-                type="number"
-                min="60"
-                required
-              />
-            </Field>
-          </div>
-          {error ? <Alert tone="error">{error}</Alert> : null}
-          {notice ? <Alert tone="success">{notice}</Alert> : null}
-          <div className="wp-row">
-            <Button type="submit" loading={busy}>
-              Save plan
-            </Button>
-            {intent ? (
-              <Button variant="secondary" loading={signing} onClick={() => void signPlan()}>
-                Sign plan transaction
-              </Button>
-            ) : null}
-          </div>
-        </form>
-      </Card>
-
-      <Card title="Plans">
-        {planList.items.length === 0 && planList.loading ? (
-          <div className="wp-row">
-            <Spinner />
-            <span className="wp-muted">Loading plans…</span>
-          </div>
-        ) : null}
-        {planList.items.length === 0 && !planList.loading && planList.error ? (
-          <PaginationControls
-            itemCount={0}
-            hasMore={false}
-            error={planList.error}
-            onLoadMore={planList.loadMore}
-            onRetry={planList.retry}
-            onRefresh={planList.refresh}
-          />
-        ) : null}
-        {planList.items.length === 0 && !planList.loading && !planList.error ? (
-          <EmptyState title="No plans yet" />
-        ) : (
-          <table className="wp-table">
-  <caption className="wp-sr-only">Subscription plans ({plans.length} rows)</caption>
-            <thead>
-              <tr>
-                <th>Amount</th>
-                <th>Asset</th>
-                <th>Interval</th>
-                <th>On-chain id</th>
-                <th>Active</th>
-              </tr>
-            </thead>
-            <tbody>
-              {plans.map((plan) => {
-                const asset = assets.resolve(plan.token);
-                return (
-                  <tr key={plan.id}>
-                    <td>{formatAssetAmount(plan.amount, asset)}</td>
-                    <td>
-                      <AssetSummary asset={asset} />
-                    </td>
-                    <td>{Math.round(plan.intervalSecs / 86_400)} days</td>
-                    <td className="wp-mono">{plan.planIdOnChain ?? "pending indexer"}</td>
-                    <td>
-                      <Badge tone={plan.active ? "success" : "danger"}>
-                        {plan.active ? "ACTIVE" : "INACTIVE"}
-                      </Badge>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Card>
-
-      <Card title="Subscriptions">
-        {subscriptionList.items.length === 0 && subscriptionList.loading ? (
-          <div className="wp-row">
-            <Spinner />
-            <span className="wp-muted">Loading subscriptions…</span>
-          </div>
-        ) : null}
-        {subscriptionList.items.length === 0 && !subscriptionList.loading && subscriptionList.error ? (
-          <PaginationControls
-            itemCount={0}
-            hasMore={false}
-            error={subscriptionList.error}
-            onLoadMore={subscriptionList.loadMore}
-            onRetry={subscriptionList.retry}
-            onRefresh={subscriptionList.refresh}
-          />
-        ) : null}
-        {subscriptionList.items.length === 0 && !subscriptionList.loading && !subscriptionList.error ? (
-          <EmptyState title="No subscribers yet" />
-        ) : (
-          <table className="wp-table">
-  <caption className="wp-sr-only">Subscriptions ({subscriptions.length} rows)</caption>
-            <thead>
-              <tr>
-                <th>Subscriber</th>
-                <th>Prepaid</th>
-                <th>Asset</th>
-                <th>Next due</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {subscriptions.map((subscription) => {
-                const token = planTokenById.get(subscription.planId);
-                const asset = token ? assets.resolve(token) : null;
-                return (
-                  <tr key={subscription.id}>
-                    <td className="wp-mono">{subscription.subscriber.slice(0, 10)}…</td>
-                    <td>{formatAssetAmount(subscription.prepaid, asset)}</td>
-                    <td>
-                      {asset ? (
-                        <AssetSummary asset={asset} />
-                      ) : (
-                        <Badge tone="danger">Unverified asset</Badge>
-                      )}
-                    </td>
-                    <td>{new Date(subscription.nextDueAt).toLocaleDateString()}</td>
-                    <td>
-                      <Badge tone={statusTone(subscription.status)}>{subscription.status}</Badge>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </Card>
-    </div>
-  );
-}
-
-function Developers({
-  api,
-  merchantId,
-}: {
-  api: WPayApi;
-  merchantId: string;
-}): React.ReactElement {
-  const [endpoints, setEndpoints] = useState<WebhookRecord[]>([]);
-  const [keys, setKeys] = useState<ApiKeyRecord[]>([]);
-  const [url, setUrl] = useState("");
-  const [events, setEvents] = useState(
-    "payment.settled,invoice.paid,refund.requested,refund.approved",
-  );
-  const [keyName, setKeyName] = useState("server key");
-  const [secret, setSecret] = useState<string | null>(null);
-  const [createdKey, setCreatedKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const reload = useCallback(async () => {
-    try {
-      const [endpointPage, keyPage] = await Promise.all([
-        api.webhooks.list(merchantId),
-        api.apiKeys.list(),
-      ]);
-      setEndpoints(endpointPage.items);
-      setKeys(keyPage.items.filter((entry) => entry.merchantId === merchantId));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "failed to load developer settings");
-    }
-  }, [api, merchantId]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  async function createEndpoint(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setError(null);
-    setNotice(null);
-    try {
-      const parsed = events
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter(Boolean) as WebhookEvent[];
-      const endpoint = await api.webhooks.create({ merchantId, url, events: parsed });
-      setSecret(endpoint.secret ?? null);
-      setUrl("");
-      setNotice("Webhook registered. Copy the signing secret now; it is shown once.");
-      await reload();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not create webhook");
-    }
-  }
-
-  async function removeEndpoint(id: string): Promise<void> {
-    if (!window.confirm("Remove this webhook endpoint? Deliveries to it will stop.")) {
-      return;
-    }
-    try {
-      await api.webhooks.remove(id);
-      await reload();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not remove webhook");
-    }
-  }
-
-  async function createKey(event: React.FormEvent): Promise<void> {
-    event.preventDefault();
-    setError(null);
-    setNotice(null);
-    try {
-      const created = await api.apiKeys.create({ name: keyName, merchantId });
-      setCreatedKey(created.key ?? null);
-      setNotice("API key created. Copy it now; it is shown once.");
-      await reload();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not create API key");
-    }
-  }
-
-  async function revokeKey(id: string): Promise<void> {
-    if (!window.confirm("Revoke this API key? Integrations using it will fail immediately.")) {
-      return;
-    }
-    try {
-      await api.apiKeys.revoke(id);
-      await reload();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "could not revoke API key");
-    }
-  }
-
-  return (
-    <div className="wp-stack">
-      <Card
-        title="Webhooks"
-        description="Signed with HMAC-SHA256 in the x-wpay-signature header. Failed deliveries retry with backoff."
-      >
-        <form onSubmit={createEndpoint} className="wp-stack">
-          <Field label="Endpoint URL" hint="HTTPS is required in production.">
-            <Input value={url} onChange={setUrl} placeholder="https://example.com/wpay" required />
-          </Field>
-          <Field label="Events" hint="Comma-separated event names.">
-            <Input value={events} onChange={setEvents} required />
-          </Field>
-          {error ? <Alert tone="error">{error}</Alert> : null}
-          {notice ? <Alert tone="success">{notice}</Alert> : null}
-          {secret ? (
-            <Alert tone="success">
-              Signing secret: <span className="wp-mono">{secret}</span>
-            </Alert>
-          ) : null}
-          <Button type="submit">Register webhook</Button>
-        </form>
-        <div style={{ marginTop: 20 }}>
-          {endpoints.length === 0 ? (
-            <EmptyState title="No webhook endpoints" />
-          ) : (
-            <table className="wp-table">
-  <caption className="wp-sr-only">Webhook endpoints ({endpoints.length} rows)</caption>
-              <thead>
-                <tr>
-                  <th scope="col">URL</th>
-                  <th scope="col">Events</th>
-                  <th scope="col">Active</th>
-                  <th scope="col"><span className="wp-sr-only">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {endpoints.map((endpoint) => (
-                  <tr key={endpoint.id}>
-                    <td className="wp-mono">{endpoint.url}</td>
-                    <td>{endpoint.events.join(", ")}</td>
-                    <td>
-                      <Badge tone={endpoint.active ? "success" : "danger"}>
-                        {endpoint.active ? "ACTIVE" : "DISABLED"}
-                      </Badge>
-                    </td>
-                    <td>
-                      <Button
-                        small
-                        variant="secondary"
-                        onClick={() => void removeEndpoint(endpoint.id)}
-                      >
-                        Delete
-                      </Button>
-                    </td>
-                  </tr>
-                </thead>
-                <tbody>
-                  {endpoints.map((endpoint) => (
-                    <tr key={endpoint.id}>
-                      <td className="wp-mono">{endpoint.url}</td>
-                      <td>{endpoint.events.join(", ")}</td>
-                      <td>
-                        <Badge tone={endpoint.active ? "success" : "danger"}>
-                          {endpoint.active ? "ACTIVE" : "DISABLED"}
-                        </Badge>
-                      </td>
-                      <td>
-                        <Button
-                          small
-                          variant="secondary"
-                          onClick={() => void removeEndpoint(endpoint.id)}
-                        >
-                          Delete
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </Card>
-
-      <Card
-        title="API keys"
-        description="Use x-api-key for server-to-server calls. A merchant-scoped key cannot read other merchants."
-      >
-        <form onSubmit={createKey} className="wp-stack">
-          <Field label="Key name">
-            <Input value={keyName} onChange={setKeyName} required />
-          </Field>
-          {createdKey ? (
-            <Alert tone="success">
-              API key: <span className="wp-mono">{createdKey}</span>
-            </Alert>
-          ) : null}
-          <Button type="submit">Create key</Button>
-        </form>
-        <div style={{ marginTop: 20 }}>
-          {keys.length === 0 ? (
-            <EmptyState title="No active API keys" />
-          ) : (
-            <table className="wp-table">
-  <caption className="wp-sr-only">API keys ({keys.length} rows)</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Prefix</th>
-                  <th scope="col">Last used</th>
-                  <th scope="col"><span className="wp-sr-only">Actions</span></th>
-                </tr>
-              </thead>
-              <tbody>
-                {keys.map((key) => (
-                  <tr key={key.id}>
-                    <td>{key.name}</td>
-                    <td className="wp-mono">{key.prefix}…</td>
-                    <td>{key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : "never"}</td>
-                    <td>
-                      <Button small variant="secondary" onClick={() => void revokeKey(key.id)}>
-                        Revoke
-                      </Button>
-                    </td>
-                  </tr>
-                </thead>
-                <tbody>
-                  {keys.map((key) => (
-                    <tr key={key.id}>
-                      <td>{key.name}</td>
-                      <td className="wp-mono">{key.prefix}…</td>
-                      <td>{key.lastUsedAt ? new Date(key.lastUsedAt).toLocaleString() : "never"}</td>
-                      <td>
-                        <Button small variant="secondary" onClick={() => void revokeKey(key.id)}>
-                          Revoke
-                        </Button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </Card>
-    </div>
   );
 }

@@ -1,21 +1,36 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { MerchantRecord, PaymentLinkRecord } from "@wpay/types";
-import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
-import { formatAmount } from "@wpay/hooks/format";
+import {
+  Alert,
+  AssetSummary,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  PaginationControls,
+} from "@wpay/ui";
+import { usePagination } from "@wpay/hooks";
+import { useAssetCatalogue, formatAssetAmount, type AssetCatalogue } from "@wpay/hooks/assets";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { checkoutBase } from "../lib/checkout";
+import { TableRegion } from "../components/TableRegion";
 
 export default function PaymentLinks({
   api,
   merchant,
+  assets,
 }: {
   api: WPayApi;
   merchant: MerchantRecord;
+  assets?: AssetCatalogue;
 }): React.ReactElement {
-  const [items, setItems] = usePanelState<PaymentLinkRecord[]>(`m:${merchant.id}:links:items`, []);
+  const fallbackAssets = useAssetCatalogue(api);
+  const catalogue = assets ?? fallbackAssets;
   const [amount, setAmount] = usePanelState(`m:${merchant.id}:links:amount`, "");
   const [token, setToken] = usePanelState(`m:${merchant.id}:links:token`, "");
   const [description, setDescription] = usePanelState(`m:${merchant.id}:links:description`, "");
@@ -25,20 +40,12 @@ export default function PaymentLinks({
   const [error, setError] = usePanelState<string | null>(`m:${merchant.id}:links:error`, null);
   const [notice, setNotice] = usePanelState<string | null>(`m:${merchant.id}:links:notice`, null);
 
-  const reload = useCallback(
-    () =>
-      api.paymentLinks
-        .list({ merchantId: merchant.id, limit: 50 })
-        .then((page) => setItems(page.items))
-        .catch((cause: unknown) =>
-          setError(cause instanceof Error ? cause.message : "could not load payment links"),
-        ),
+  const fetchPage = useCallback(
+    (query: { cursor?: string; limit: number }) =>
+      api.paymentLinks.list({ merchantId: merchant.id, ...query }),
     [api, merchant.id],
   );
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  const page = usePagination<PaymentLinkRecord>(fetchPage, [api, merchant.id], { limit: 20 });
 
   function linkUrl(slug: string): string {
     return `${checkoutBase()}/?link=${encodeURIComponent(slug)}`;
@@ -63,7 +70,7 @@ export default function PaymentLinks({
       setDescription("");
       setDays("");
       setMaxUses("");
-      await reload();
+      page.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create payment link");
     } finally {
@@ -75,7 +82,7 @@ export default function PaymentLinks({
     setError(null);
     try {
       await api.paymentLinks.update(link.id, { active: !link.active });
-      await reload();
+      page.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not update payment link");
     }
@@ -139,59 +146,76 @@ export default function PaymentLinks({
       </Card>
 
       <Card title="Payment links">
-        {items.length === 0 ? (
+        {page.loading && page.items.length === 0 ? (
+          <p className="wp-muted" role="status">
+            Loading payment links…
+          </p>
+        ) : page.items.length === 0 ? (
           <EmptyState title="No payment links yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Payment links table" caption="Reusable payment links for this merchant">
             <thead>
               <tr>
-                <th>Link</th>
-                <th>Amount</th>
-                <th>Uses</th>
-                <th>Expires</th>
-                <th>Status</th>
-                <th />
+                <th scope="col">Link</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Asset</th>
+                <th scope="col">Uses</th>
+                <th scope="col">Expires</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((link) => (
-                <tr key={link.id}>
-                  <td className="wp-mono">{link.slug}</td>
-                  <td>{formatAmount(link.amount)}</td>
-                  <td>
-                    {link.uses}
-                    {link.maxUses !== null ? ` / ${link.maxUses}` : ""}
-                  </td>
-                  <td>
-                    {link.expiresAt
-                      ? new Date(link.expiresAt).toLocaleDateString()
-                      : "—"}
-                  </td>
-                  <td>
-                    <Badge tone={status(link) === "ACTIVE" ? "success" : "neutral"}>
-                      {status(link)}
-                    </Badge>
-                  </td>
-                  <td>
-                    <div className="wp-row">
-                      <Button small variant="secondary" onClick={() => void copy(link.slug)}>
-                        Copy link
-                      </Button>
-                      <a href={linkUrl(link.slug)} target="_blank" rel="noreferrer noopener">
-                        Open
-                      </a>
-                      <Button small variant="secondary" onClick={() => void toggle(link)}>
-                        {link.active ? "Pause" : "Activate"}
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {page.items.map((link) => {
+                const asset = catalogue.resolve(link.token ?? "");
+                const state = status(link);
+                return (
+                  <tr key={link.id}>
+                    <td className="wp-mono">{link.slug}</td>
+                    <td>{formatAssetAmount(link.amount, asset)}</td>
+                    <td>
+                      <AssetSummary asset={asset} />
+                    </td>
+                    <td>
+                      {link.uses}
+                      {link.maxUses !== null ? ` / ${link.maxUses}` : ""}
+                    </td>
+                    <td>
+                      {link.expiresAt ? new Date(link.expiresAt).toLocaleDateString() : "—"}
+                    </td>
+                    <td>
+                      <Badge tone={state === "ACTIVE" ? "success" : "neutral"}>{state}</Badge>
+                    </td>
+                    <td>
+                      <div className="wp-row">
+                        <Button small variant="secondary" onClick={() => void copy(link.slug)}>
+                          Copy link
+                        </Button>
+                        <a href={linkUrl(link.slug)} target="_blank" rel="noreferrer noopener">
+                          Open
+                        </a>
+                        <Button small variant="secondary" onClick={() => void toggle(link)}>
+                          {link.active ? "Pause" : "Activate"}
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
-          </table>
+          </TableRegion>
         )}
+        <PaginationControls
+          itemCount={page.items.length}
+          hasMore={page.hasMore}
+          loading={page.loading}
+          loadingMore={page.loadingMore}
+          error={page.items.length > 0 || page.loaded ? page.error : null}
+          onLoadMore={page.loadMore}
+          onRetry={page.retry}
+          onRefresh={page.refresh}
+        />
       </Card>
     </div>
   );
 }
-

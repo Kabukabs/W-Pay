@@ -3,7 +3,9 @@ import {
   Body,
   ConflictException,
   Controller,
+  ForbiddenException,
   Get,
+  Inject,
   Injectable,
   Module,
   NotFoundException,
@@ -23,23 +25,29 @@ import {
   type RefundRecord,
   type RequestRefundInput,
   type SubscribeInput,
+  type PublicSubscriptionPlanRecord,
   type SubscriptionPlanRecord,
   type SubscriptionRecord,
   type TransactionIntent,
 } from "@wpay/types";
-import { clampPageSize } from "@wpay/config";
-import { encodeCursor } from "@wpay/shared";
+import { clampPageSize, describeAsset } from "@wpay/config";
+
+import type { Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
+import { APP_CONFIG, type AppConfig } from "../config";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
 import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
+  Public,
   Roles,
   ZodPipe,
-  pageCursor,
   requireMerchantAccess,
+  resolvePageCursor,
+  nextPageCursor,
+  withCursor,
   type AuthUser,
 } from "../common";
 
@@ -75,6 +83,17 @@ function toEscrow(row: EscrowRow): EscrowRecord {
     contractEscrowId: row.contractEscrowId?.toString() ?? null,
     createdAt: row.createdAt.toISOString(),
   };
+}
+
+function isEscrowParticipant(
+  user: Pick<AuthUser, "stellarAddress">,
+  row: { payerAddress: string; payeeAddress: string; arbiterAddress: string },
+): boolean {
+  const address = user.stellarAddress;
+  return (
+    address !== null &&
+    (address === row.payerAddress || address === row.payeeAddress || address === row.arbiterAddress)
+  );
 }
 
 @Injectable()
@@ -125,30 +144,42 @@ export class EscrowsService {
   ): Promise<{ items: EscrowRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    const rows = await this.prisma.escrow.findMany({
-      where: {
-        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-        ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
-        ...(staff
-          ? {}
+    const baseWhere: Prisma.EscrowWhereInput = {
+      ...(query.merchantId ? { merchantId: query.merchantId } : {}),
+      ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
+      ...(staff
+        ? {}
+        : user.viaApiKey
+          ? { merchantId: user.scopedMerchantId ?? "__no_merchant_scope__" }
           : {
-              merchant: user.viaApiKey
-                ? { id: user.scopedMerchantId ?? undefined }
-                : { ownerUserId: user.id },
+              OR: [
+                { merchant: { ownerUserId: user.id } },
+                ...(user.stellarAddress
+                  ? [
+                      { payerAddress: user.stellarAddress },
+                      { payeeAddress: user.stellarAddress },
+                      { arbiterAddress: user.stellarAddress },
+                    ]
+                  : []),
+              ],
             }),
-      },
+    };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.escrow.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
+    const rows = await this.prisma.escrow.findMany({
+      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.EscrowWhereInput,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toEscrow);
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async get(user: AuthUser, id: string): Promise<EscrowRecord> {
     const row = await this.prisma.escrow.findUnique({ where: { id }, include: { merchant: true } });
     if (!row) throw new NotFoundException("escrow not found");
-    requireMerchantAccess(user, row.merchant);
+    if (!isEscrowParticipant(user, row)) requireMerchantAccess(user, row.merchant);
     return toEscrow(row);
   }
 
@@ -161,9 +192,43 @@ export class EscrowsService {
   ): Promise<TransactionIntent> {
     const row = await this.prisma.escrow.findUnique({ where: { id }, include: { merchant: true } });
     if (!row) throw new NotFoundException("escrow not found");
-    requireMerchantAccess(user, row.merchant);
+    if (!isEscrowParticipant(user, row)) requireMerchantAccess(user, row.merchant);
     if (!row.contractEscrowId) throw new ConflictException("escrow has no on-chain id");
-    const caller = user.stellarAddress ?? row.payerAddress;
+
+    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
+    if (action === "resolve") {
+      if (row.status !== "DISPUTED") {
+        throw new ConflictException("escrow is not disputed");
+      }
+    } else if (row.status !== "FUNDED") {
+      throw new ConflictException("escrow is not funded");
+    }
+
+    let caller = user.stellarAddress ?? (staff ? row.arbiterAddress : null);
+    const released = Date.now() >= row.releaseAt.getTime();
+    const allowed = (actor: string | null): boolean => {
+      if (!actor) return false;
+      if (action === "release") {
+        return actor === row.payerAddress || actor === row.arbiterAddress || (actor === row.payeeAddress && released);
+      }
+      if (action === "refund") {
+        return (actor === row.payerAddress && !released) || actor === row.arbiterAddress;
+      }
+      if (action === "dispute") {
+        return actor === row.payerAddress || actor === row.payeeAddress;
+      }
+      return actor === row.arbiterAddress;
+    };
+    if (!allowed(caller) && staff) {
+      caller =
+        action === "resolve" || action === "refund"
+          ? row.arbiterAddress
+          : row.payerAddress;
+    }
+    if (!caller || !allowed(caller)) {
+      throw new ForbiddenException(`not authorized to ${action} this escrow`);
+    }
+
     const intent =
       action === "release"
         ? await this.soroban.releaseEscrowIntent(caller, row.contractEscrowId)
@@ -229,9 +294,14 @@ export class EscrowsController {
   resolve(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { releaseToPayee?: boolean },
+    @Body() body: { releaseToPayee?: boolean; resolveToPayee?: boolean } = {},
   ) {
-    return this.escrows.action(user, id, "resolve", body.releaseToPayee ?? true);
+    return this.escrows.action(
+      user,
+      id,
+      "resolve",
+      body.releaseToPayee ?? body.resolveToPayee ?? true,
+    );
   }
 }
 
@@ -316,25 +386,26 @@ export class RefundsService {
   ): Promise<{ items: RefundRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
+    const baseWhere: Prisma.RefundWhereInput = {
+      ...(query.merchantId ? { merchantId: query.merchantId } : {}),
+      ...(query.status ? { status: query.status as RefundRecord["status"] } : {}),
+      ...(staff
+        ? {}
+        : user.viaApiKey
+          ? { merchantId: user.scopedMerchantId ?? "__no_merchant_scope__" }
+          : { merchant: { ownerUserId: user.id } }),
+    };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.refund.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.refund.findMany({
-      where: {
-        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-        ...(query.status ? { status: query.status as RefundRecord["status"] } : {}),
-        ...(staff
-          ? {}
-          : {
-              merchant: user.viaApiKey
-                ? { id: user.scopedMerchantId ?? undefined }
-                : { ownerUserId: user.id },
-            }),
-      },
+      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.RefundWhereInput,
       include: { payment: { select: { token: true } } },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => toRefund(row, row.payment.token));
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   /**
@@ -583,6 +654,7 @@ export class SubscriptionsService {
     private readonly prisma: PrismaService,
     private readonly soroban: SorobanService,
     private readonly audit: AuditService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   async createPlan(
@@ -623,14 +695,33 @@ export class SubscriptionsService {
     query: { limit?: number; cursor?: string } = {},
   ): Promise<{ items: SubscriptionPlanRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.subscriptionPlan.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.subscriptionPlan.findMany({
-      where: { merchantId },
+      where: withCursor({ merchantId }, anchor),
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toPlan);
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
+  }
+
+  /** Public checkout view: plan terms, merchant branding and resolved asset. */
+  async publicPlan(id: string): Promise<PublicSubscriptionPlanRecord> {
+    const row = await this.prisma.subscriptionPlan.findUnique({
+      where: { id },
+      include: { merchant: true },
+    });
+    if (!row) throw new NotFoundException("plan not found");
+    return {
+      ...toPlan(row),
+      merchantName: row.merchant.name,
+      merchantWebsite: row.merchant.website,
+      merchantDescription: row.merchant.description,
+      asset: describeAsset(this.config.network.name, row.token),
+      redeemable: row.active && row.merchant.status === "ACTIVE",
+    };
   }
 
   async subscribe(
@@ -647,16 +738,24 @@ export class SubscriptionsService {
     if (user.stellarAddress && user.stellarAddress !== input.subscriber) {
       throw new ConflictException("subscriber must match the authenticated wallet");
     }
-    const row = await this.prisma.subscription.create({
-      data: {
-        planId: plan.id,
-        subscriber: input.subscriber,
-        prepaid: plan.amount * BigInt(input.cycles),
-        cyclesCharged: 0,
-        nextDueAt: new Date(Date.now() + plan.intervalSecs * 1000),
-        status: "ACTIVE",
-      },
-    });
+    let row;
+    try {
+      row = await this.prisma.subscription.create({
+        data: {
+          planId: plan.id,
+          subscriber: input.subscriber,
+          prepaid: plan.amount * BigInt(input.cycles),
+          cyclesCharged: 0,
+          nextDueAt: new Date(Date.now() + plan.intervalSecs * 1000),
+          status: "ACTIVE",
+        },
+      });
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+        throw new ConflictException("already subscribed to this plan");
+      }
+      throw error;
+    }
     const transaction = plan.planIdOnChain
       ? await this.soroban.subscribeIntent({
           subscriber: input.subscriber,
@@ -676,27 +775,35 @@ export class SubscriptionsService {
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
     // The merchant filter must never replace the caller's ownership scope;
     // otherwise any authenticated user could page another merchant's list by
-    // passing its id.
-    const merchantScope = staff
-      ? query.merchantId
-        ? { plan: { merchantId: query.merchantId } }
-        : {}
-      : user.viaApiKey && user.scopedMerchantId
-        ? { plan: { merchantId: user.scopedMerchantId } }
-        : query.merchantId
-          ? { plan: { merchantId: query.merchantId, merchant: { ownerUserId: user.id } } }
-          : { plan: { merchant: { ownerUserId: user.id } } };
+    // passing its id. Ordinary subscribers can also list only their own wallet.
+    const scopes: Array<Record<string, unknown>> = [];
+    if (staff) {
+      scopes.push({});
+    } else {
+      if (user.viaApiKey && user.scopedMerchantId) {
+        scopes.push({ plan: { merchantId: user.scopedMerchantId } });
+      } else {
+        scopes.push({ plan: { merchant: { ownerUserId: user.id } } });
+        if (!user.viaApiKey && user.stellarAddress) {
+          scopes.push({ subscriber: user.stellarAddress });
+        }
+      }
+    }
+    const baseWhere = {
+      ...(query.subscriber ? { subscriber: query.subscriber } : {}),
+      ...(query.merchantId ? { plan: { merchantId: query.merchantId } } : {}),
+      ...(scopes.length === 1 ? scopes[0] : { OR: scopes }),
+    };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.subscription.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.subscription.findMany({
-      where: {
-        ...(query.subscriber ? { subscriber: query.subscriber } : {}),
-        ...merchantScope,
-      },
+      where: withCursor(baseWhere, anchor),
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toSubscription);
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async cancelIntent(user: AuthUser, id: string): Promise<TransactionIntent> {
@@ -705,7 +812,8 @@ export class SubscriptionsService {
       include: { plan: true },
     });
     if (!row) throw new NotFoundException("subscription not found");
-    if (user.stellarAddress && user.stellarAddress !== row.subscriber) {
+    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
+    if (!staff && (user.stellarAddress === null || user.stellarAddress !== row.subscriber)) {
       throw new ConflictException("only the subscriber can cancel");
     }
     if (!row.contractSubId) throw new ConflictException("subscription has no on-chain id");
@@ -727,6 +835,12 @@ export class SubscriptionsController {
     @Body(new ZodPipe(CreatePlanSchema)) input: CreatePlanInput,
   ) {
     return this.subscriptions.createPlan(user, input);
+  }
+
+  @Public()
+  @Get("plans/public/:id")
+  publicPlan(@Param("id") id: string) {
+    return this.subscriptions.publicPlan(id);
   }
 
   @Get("plans")

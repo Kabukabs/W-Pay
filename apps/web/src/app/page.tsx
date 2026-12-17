@@ -3,9 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { QRCodeSVG } from "qrcode.react";
-import type { PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";
-import { transactionHashFromXdr } from "@wpay/sdk";
+import type { InvoiceRecord, PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";
 import {
   Alert,
   AssetSummary,
@@ -18,13 +16,10 @@ import {
   shortAddress,
   statusTone,
 } from "@wpay/ui";
-import {
-  assertFreighterNetwork,
-  connectFreighter,
-  formatAssetAmount,
-  useSession,
-  type FreighterLike,
-} from "@wpay/hooks";
+import { formatAssetAmount } from "@wpay/hooks/assets";
+import type { FreighterLike } from "@wpay/hooks/freighter";
+import { useSession } from "@wpay/hooks/session";
+import QrBoundary from "../components/QrBoundary";
 import {
   clearPendingCheckout,
   normalizeInvoiceNumber,
@@ -53,23 +48,29 @@ function explorerUrl(hash: string, networkPassphrase: string | null): string | n
   return network ? `https://stellar.expert/explorer/${network}/tx/${hash}` : null;
 }
 
-/**
- * Shares the current invoice URL with a phone. The value is computed after
- * mount so the server-rendered checkout never encodes a stale or empty URL.
- */
-function CheckoutQr({ number }: { number: string }): React.ReactElement | null {
-  const [href, setHref] = useState<string | null>(null);
-  useEffect(() => {
-    setHref(`${window.location.origin}/?invoice=${encodeURIComponent(number)}`);
-  }, [number]);
-  if (!href) return null;
-  return (
+/** Loaded only after an invoice is resolved so QR code never enters the initial bundle. */
+const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
+  ssr: false,
+  loading: () => (
     <div className="checkout-qr">
       <p className="wp-muted" role="status">
         Loading QR code…
       </p>
     </div>
   ),
+});
+
+const SubscriberPlanCheckout = dynamic(
+  () => import("../components/SubscriberPlanCheckout"),
+  { ssr: false },
+);
+
+const MySubscriptions = dynamic(() => import("../components/MySubscriptions"), {
+  ssr: false,
+});
+
+const EscrowPortal = dynamic(() => import("../components/EscrowPortal"), {
+  ssr: false,
 });
 
 type Phase = "idle" | "signing" | "submitting" | "confirming" | "confirmed";
@@ -102,6 +103,9 @@ export default function CheckoutPage(): React.ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [ledger, setLedger] = useState<number | null>(null);
+  const [portal, setPortal] = useState<
+    { kind: "plan" | "escrow"; id: string } | null
+  >(null);
 
   const mounted = useRef(true);
   const invoiceRef = useRef<PublicInvoiceRecord | null>(null);
@@ -211,7 +215,20 @@ export default function CheckoutPage(): React.ReactElement {
   // payment links use ?link=SLUG. A link is only redeemed when the payer
   // explicitly continues, so prefetching never burns a limited redemption.
   useEffect(() => {
+    const path = window.location.pathname;
+    const pathPlan = path.match(/^\/subscribe\/([^/]+)\/?$/);
+    const pathEscrow = path.match(/^\/escrow\/([^/]+)\/?$/);
     const params = new URLSearchParams(window.location.search);
+    const planParam = params.get("plan");
+    const escrowParam = params.get("escrow");
+    if (pathPlan?.[1] || planParam) {
+      setPortal({ kind: "plan", id: decodeURIComponent(pathPlan?.[1] ?? planParam ?? "") });
+      return;
+    }
+    if (pathEscrow?.[1] || escrowParam) {
+      setPortal({ kind: "escrow", id: decodeURIComponent(pathEscrow?.[1] ?? escrowParam ?? "") });
+      return;
+    }
     const preset = params.get("invoice");
     if (preset) {
       setNumber(preset);
@@ -520,6 +537,28 @@ export default function CheckoutPage(): React.ReactElement {
             public W-Pay API before invoices can be paid.
           </p>
         </Card>
+      </main>
+    );
+  }
+
+  if (portal?.kind === "escrow") {
+    return <EscrowPortal api={api} session={session} escrowId={portal.id} />;
+  }
+
+  if (portal?.kind === "plan") {
+    return (
+      <main className="wp-container checkout-shell">
+        <div className="checkout-brand">
+          <Brand />
+          <div className="wp-row">
+            <Badge tone="neutral">Stellar · Soroban</Badge>
+            <Link href="/landing" className="checkout-link">
+              About W-Pay
+            </Link>
+          </div>
+        </div>
+        <h1 className="wp-sr-only">Subscription checkout</h1>
+        <SubscriberPlanCheckout api={api} session={session} planId={portal.id} />
       </main>
     );
   }
@@ -840,6 +879,10 @@ export default function CheckoutPage(): React.ReactElement {
             ) : null}
           </Card>
         </div>
+      ) : null}
+
+      {session.token ? (
+        <MySubscriptions api={api} session={session} />
       ) : null}
 
       <p className="checkout-footer">

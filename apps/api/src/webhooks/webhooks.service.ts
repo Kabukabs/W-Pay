@@ -6,9 +6,16 @@ import {
 } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { backoffDelayMs, signWebhook } from "@wpay/shared";
+import { clampPageSize } from "@wpay/config";
 import type { CreateWebhookInput, WebhookEvent } from "@wpay/types";
 import { PrismaService } from "../prisma.service";
-import { requireMerchantAccess, type AuthUser } from "../common";
+import {
+  nextPageCursor,
+  requireMerchantAccess,
+  resolvePageCursor,
+  withCursor,
+  type AuthUser,
+} from "../common";
 import { allowPrivateWebhookTargets, assertSafeWebhookUrl } from "./url-guard";
 
 const SECRET_PREFIX = "whsec_";
@@ -64,25 +71,35 @@ export class WebhooksService implements OnModuleInit {
     };
   }
 
-  async list(user: AuthUser, merchantId: string) {
+  async list(
+    user: AuthUser,
+    merchantId: string | undefined,
+    query: { limit?: number; cursor?: string } = {},
+  ) {
+    if (!merchantId) {
+      throw new NotFoundException("merchant not found");
+    }
     const merchant = await this.prisma.merchant.findUnique({ where: { id: merchantId } });
     if (!merchant) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, merchant);
+    const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.webhookEndpoint.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.webhookEndpoint.findMany({
-      where: { merchantId },
-      orderBy: { createdAt: "desc" },
+      where: withCursor({ merchantId }, anchor),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
     });
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        merchantId: row.merchantId,
-        url: row.url,
-        events: row.events,
-        active: row.active,
-        createdAt: row.createdAt.toISOString(),
-      })),
-      nextCursor: null,
-    };
+    const items = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      merchantId: row.merchantId,
+      url: row.url,
+      events: row.events,
+      active: row.active,
+      createdAt: row.createdAt.toISOString(),
+    }));
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async remove(user: AuthUser, id: string): Promise<void> {
@@ -95,33 +112,39 @@ export class WebhooksService implements OnModuleInit {
     await this.prisma.webhookEndpoint.delete({ where: { id } });
   }
 
-  async deliveries(user: AuthUser, endpointId: string) {
+  async deliveries(
+    user: AuthUser,
+    endpointId: string,
+    query: { limit?: number; cursor?: string } = {},
+  ) {
     const endpoint = await this.prisma.webhookEndpoint.findUnique({
       where: { id: endpointId },
       include: { merchant: true },
     });
     if (!endpoint) throw new NotFoundException("webhook not found");
     requireMerchantAccess(user, endpoint.merchant);
+    const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.webhookDelivery.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.webhookDelivery.findMany({
-      where: { endpointId },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      where: withCursor({ endpointId }, anchor),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
     });
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        endpointId: row.endpointId,
-        event: row.event,
-        status: row.status,
-        attempts: row.attempts,
-        responseStatus: row.responseStatus,
-        lastError: row.lastError,
-        nextAttemptAt: row.nextAttemptAt.toISOString(),
-        createdAt: row.createdAt.toISOString(),
-        deliveredAt: row.deliveredAt?.toISOString() ?? null,
-      })),
-      nextCursor: null,
-    };
+    const items = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      endpointId: row.endpointId,
+      event: row.event,
+      status: row.status,
+      attempts: row.attempts,
+      responseStatus: row.responseStatus,
+      lastError: row.lastError,
+      nextAttemptAt: row.nextAttemptAt.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+      deliveredAt: row.deliveredAt?.toISOString() ?? null,
+    }));
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async retry(user: AuthUser, deliveryId: string) {
