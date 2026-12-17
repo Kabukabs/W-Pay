@@ -8,6 +8,7 @@ import {
   saveSettings,
 } from "./settings.js";
 import { ensureHostPermission } from "./permissions.js";
+import { buildInvoiceViewModel } from "./invoice-display.js";
 
 const apiInput = /** @type {HTMLInputElement} */ (document.getElementById("api"));
 const webInput = /** @type {HTMLInputElement} */ (document.getElementById("web"));
