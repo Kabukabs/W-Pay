@@ -16,10 +16,17 @@ STELLAR_RPC_URL        overrides the network default
 ```
 
 `main.ts` runs one pass immediately, then ticks on the interval. A tick that
-overlaps a previous one is skipped. `/health` reports `ok` or `degraded`, the
-last run time, the last error and the number of unresolved projections;
-`/metrics` exposes `wpay_indexer_last_run_timestamp_seconds` and
-`wpay_indexer_unresolved_failures`. Operators use:
+overlaps a previous one is skipped. Each configured contract runs independently:
+a failure for one contract is logged with its contract name and does not stop
+later contracts from ingesting and checkpointing. `/health` reports `ok` or
+`degraded`, the last run time, the last error, the number of unresolved
+projections and per-contract status (`status`, `lastLedger`, `error`,
+`lastSuccessLedger`, `lastSuccessAt`) plus `failedContracts`; `/metrics`
+exposes `wpay_indexer_last_run_timestamp_seconds`,
+`wpay_indexer_unresolved_failures`, `wpay_indexer_contracts_failed`, and
+per-contract `wpay_indexer_contract_status`,
+`wpay_indexer_contract_last_ledger` and
+`wpay_indexer_contract_last_success_timestamp_seconds` series. Operators use:
 
 | Route | Role | Purpose |
 | --- | --- | --- |
@@ -30,6 +37,15 @@ last run time, the last error and the number of unresolved projections;
 | `GET /v1/admin/indexer/consistency` | `OPERATOR` | Cross-check checkpoints, failures and projection invariants |
 
 ## Ingestion algorithm
+
+`Indexer.runOnce()` loops over every configured contract and isolates failures
+per contract. A thrown RPC, database or domain-unique-conflict error produces a
+`failed` `IngestResult` for that contract, leaves its checkpoint untouched, and
+lets the remaining contracts continue in the same pass. The next tick retries
+the failed contract from its unchanged checkpoint. Configured entries without
+an id produce a `skipped` result. Results carry `contract`, `contractId`,
+`status` (`succeeded` | `failed` | `skipped`), counters, `lastLedger` and a
+sanitized `error` for failed contracts.
 
 For each configured contract (`Indexer.ingestContract`):
 
