@@ -1,0 +1,10 @@
+# Trivy vulnerability policy for W-Pay container images and filesystem scans.
+#
+# Any entry below must include a reason, an owner and an expiry date in the
+# comment above it, for example:
+#
+#   # Reason: base image package pending upstream fix (owner: @security, expires: 2027-01-01)
+#   CVE-2026-0000
+#
+# Expired or unjustified entries are removed during review. Do not add findings
+# here to make a failing scan pass without a documented remediation plan.

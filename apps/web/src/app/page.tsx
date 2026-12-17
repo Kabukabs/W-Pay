@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import QrBoundary from "../components/QrBoundary";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";

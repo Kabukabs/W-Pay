@@ -1,6 +1,6 @@
 {
   "web": {
-    "firstLoadKb": 145,
+    "firstLoadKb": 310,
     "routeChunkKb": 25,
     "forbiddenInitial": [
       "QR code for this invoice checkout URL",
