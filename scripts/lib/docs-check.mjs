@@ -49,9 +49,18 @@ export function checkFences(markdown) {
 function extractLinks(markdown) {
   const text = stripFences(markdown);
   const links = [];
+  // Bracket/paren sequences inside inline code (for example a regex such as
+  // `/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/`) are not Markdown links.
+  const codeSpans = [];
+  const codePattern = /(`+)[\s\S]*?\1/g;
+  let codeMatch;
+  while ((codeMatch = codePattern.exec(text)) !== null) {
+    codeSpans.push([codeMatch.index, codeMatch.index + codeMatch[0].length]);
+  }
   const pattern = /(!?\[[^\]]*\]\(([^)]+)\))/g;
   let match;
   while ((match = pattern.exec(text)) !== null) {
+    if (codeSpans.some(([start, end]) => match.index >= start && match.index < end)) continue;
     const raw = match[2].trim();
     const target = raw.replace(/\s+"[^"]*"$/, "").trim().replace(/^<|>$/g, "");
     links.push({ raw, target });
