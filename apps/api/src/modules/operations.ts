@@ -3,6 +3,7 @@ import {
   Body,
   ConflictException,
   Controller,
+  ForbiddenException,
   Get,
   Injectable,
   Module,
@@ -29,6 +30,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
+import { Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -38,6 +40,7 @@ import {
   CurrentUser,
   Roles,
   ZodPipe,
+  canAccessMerchant,
   pageCursor,
   requireMerchantAccess,
   type AuthUser,
@@ -253,6 +256,39 @@ type RefundRow = {
   decidedAt: Date | null;
 };
 
+/**
+ * Refund access rule: staff see every refund, merchant owners and scoped API
+ * keys see refunds of merchants they can access, and a JWT-authenticated
+ * wallet sees refunds paid from its own address. API-key callers never gain
+ * payer visibility outside their merchant scope.
+ */
+export function canAccessRefund(
+  user: AuthUser,
+  refund: Pick<RefundRow, "payerAddress">,
+  merchant: { id: string; ownerUserId: string | null },
+): boolean {
+  if (canAccessMerchant(user, merchant)) return true;
+  return (
+    !user.viaApiKey && user.stellarAddress !== null && user.stellarAddress === refund.payerAddress
+  );
+}
+
+/** Prisma filter that limits a non-staff refund list to the caller's scope. */
+export function refundListScope(user: AuthUser): Prisma.RefundWhereInput {
+  const staff = user.role === "ADMIN" || user.role === "OPERATOR";
+  if (staff) return {};
+  if (user.viaApiKey) {
+    return user.scopedMerchantId
+      ? { merchantId: user.scopedMerchantId }
+      : { merchant: { ownerUserId: user.id } };
+  }
+  const scopes: Prisma.RefundWhereInput[] = [{ merchant: { ownerUserId: user.id } }];
+  if (user.stellarAddress) {
+    scopes.push({ payerAddress: user.stellarAddress });
+  }
+  return { OR: scopes };
+}
+
 function toRefund(row: RefundRow, token: string): RefundRecord {
   return {
     id: row.id,
@@ -315,18 +351,13 @@ export class RefundsService {
     query: { merchantId?: string; status?: string; limit?: number; cursor?: string },
   ): Promise<{ items: RefundRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
-    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
     const rows = await this.prisma.refund.findMany({
       where: {
-        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-        ...(query.status ? { status: query.status as RefundRecord["status"] } : {}),
-        ...(staff
-          ? {}
-          : {
-              merchant: user.viaApiKey
-                ? { id: user.scopedMerchantId ?? undefined }
-                : { ownerUserId: user.id },
-            }),
+        AND: [
+          ...(query.merchantId ? [{ merchantId: query.merchantId }] : []),
+          ...(query.status ? [{ status: query.status as RefundRecord["status"] }] : []),
+          refundListScope(user),
+        ],
       },
       include: { payment: { select: { token: true } } },
       orderBy: { createdAt: "desc" },
@@ -335,6 +366,18 @@ export class RefundsService {
     });
     const items = rows.slice(0, limit).map((row) => toRefund(row, row.payment.token));
     return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+  }
+
+  async get(user: AuthUser, id: string): Promise<RefundRecord> {
+    const row = await this.prisma.refund.findUnique({
+      where: { id },
+      include: { merchant: true, payment: { select: { token: true } } },
+    });
+    if (!row) throw new NotFoundException("refund not found");
+    if (!canAccessRefund(user, row, row.merchant)) {
+      throw new ForbiddenException("refund access denied");
+    }
+    return toRefund(row, row.payment.token);
   }
 
   /**
@@ -498,6 +541,11 @@ export class RefundsController {
       limit: query.limit ? Number(query.limit) : undefined,
       cursor: query.cursor,
     });
+  }
+
+  @Get(":id")
+  get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.refunds.get(user, id);
   }
 
   @Post(":id/intent")

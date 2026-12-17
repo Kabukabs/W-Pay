@@ -311,6 +311,7 @@ export class WPayApi {
       this.http.request<RefundRecord>("POST", "/v1/refunds", input),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<RefundRecord>("/v1/refunds", query),
+    get: (id: string) => this.http.request<RefundRecord>("GET", `/v1/refunds/${id}`),
     requestIntent: (id: string) =>
       this.http.request<TransactionIntent>("POST", `/v1/refunds/${id}/intent`),
     approveIntent: (id: string) =>
