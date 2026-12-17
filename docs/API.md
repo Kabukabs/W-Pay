@@ -1064,7 +1064,7 @@ must be treated as untrusted input.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks), or merchant-scoped callers for their own merchants.
 - **Query:** `merchantId` (optional; requires merchant access), `token` (optional; contract id `C...` or literal `native`; other values return `400 BAD_REQUEST` `token must be a contract id or native`).
-- **Success:** `200` — reconciliation report with raw payment totals (`gross`, `fees`, `refunded`, `payable`, `allocated`), per-merchant rows, window status counts/totals, stale/failed window counts, and invariant counters; see [`SettlementAutomationService.reconciliation`](../apps/api/src/settlement.service.ts).
+- **Success:** `200` — reconciliation report. Payment totals, per-merchant rows, window status counts/totals, treasury figures and `unallocated` are grouped by token and are never summed across different assets. The top-level `payments`, `merchants`, `windows` and `treasury` fields are populated only when a `token` filter is supplied; when `token` is omitted they are `null` and each per-token report is returned in `tokens`. Invariant counters are also token-scoped and `windowTotalMismatch` entries include `token`. See [`SettlementAutomationService.reconciliation`](../apps/api/src/settlement.service.ts).
 - **Errors:** `400 BAD_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`.
 - **SDK:** no typed method; use Swagger `/v1/docs`.
 
