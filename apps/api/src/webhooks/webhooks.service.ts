@@ -1,18 +1,51 @@
 import {
+  ConflictException,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   type OnModuleInit,
 } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { backoffDelayMs, signWebhook } from "@wpay/shared";
 import type { CreateWebhookInput, WebhookEvent } from "@wpay/types";
+import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
+import { AuditService } from "../audit.service";
 import { requireMerchantAccess, type AuthUser } from "../common";
 import { allowPrivateWebhookTargets, assertSafeWebhookUrl } from "./url-guard";
 
 const SECRET_PREFIX = "whsec_";
+const CLAIM_LEASE_MS = 60_000;
+
+type DeliveryRow = {
+  id: string;
+  endpointId: string;
+  event: string;
+  status: string;
+  attempts: number;
+  responseStatus: number | null;
+  lastError: string | null;
+  nextAttemptAt: Date;
+  createdAt: Date;
+  deliveredAt: Date | null;
+};
+
+function serializeDelivery(row: DeliveryRow) {
+  return {
+    id: row.id,
+    endpointId: row.endpointId,
+    event: row.event,
+    status: row.status,
+    attempts: row.attempts,
+    responseStatus: row.responseStatus,
+    lastError: row.lastError,
+    nextAttemptAt: row.nextAttemptAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+    deliveredAt: row.deliveredAt?.toISOString() ?? null,
+  };
+}
 
 /** Validated delivery settings; defaults match ServerEnvSchema. */
 export interface WebhookDeliveryConfig {
@@ -27,14 +60,17 @@ export class WebhooksService implements OnModuleInit {
   private timer?: NodeJS.Timeout;
   private running = false;
   private readonly config: AppConfig;
+  private readonly audit: AuditService;
   readonly maxAttempts: number;
   readonly timeoutMs: number;
 
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) config: AppConfig,
+    @Optional() audit?: AuditService,
   ) {
     this.config = config;
+    this.audit = audit ?? new AuditService(prisma);
     const env = config.env as WebhookDeliveryConfig;
     this.maxAttempts = env.WEBHOOK_MAX_ATTEMPTS ?? 6;
     this.timeoutMs = env.WEBHOOK_TIMEOUT_MS ?? 5_000;
@@ -124,18 +160,7 @@ export class WebhooksService implements OnModuleInit {
       take: 50,
     });
     return {
-      items: rows.map((row) => ({
-        id: row.id,
-        endpointId: row.endpointId,
-        event: row.event,
-        status: row.status,
-        attempts: row.attempts,
-        responseStatus: row.responseStatus,
-        lastError: row.lastError,
-        nextAttemptAt: row.nextAttemptAt.toISOString(),
-        createdAt: row.createdAt.toISOString(),
-        deliveredAt: row.deliveredAt?.toISOString() ?? null,
-      })),
+      items: rows.map(serializeDelivery),
       nextCursor: null,
     };
   }
@@ -147,22 +172,55 @@ export class WebhooksService implements OnModuleInit {
     });
     if (!delivery) throw new NotFoundException("delivery not found");
     requireMerchantAccess(user, delivery.endpoint.merchant);
-    const row = await this.prisma.webhookDelivery.update({
-      where: { id: deliveryId },
-      data: { status: "PENDING", attempts: 0, nextAttemptAt: new Date(), lastError: null },
-    });
-    return {
-      id: row.id,
-      endpointId: row.endpointId,
-      event: row.event,
-      status: row.status,
-      attempts: row.attempts,
-      responseStatus: row.responseStatus,
-      lastError: row.lastError,
-      nextAttemptAt: row.nextAttemptAt.toISOString(),
-      createdAt: row.createdAt.toISOString(),
-      deliveredAt: row.deliveredAt?.toISOString() ?? null,
+    const previous = {
+      status: delivery.status,
+      attempts: delivery.attempts,
+      responseStatus: delivery.responseStatus,
+      lastError: delivery.lastError,
+      nextAttemptAt: delivery.nextAttemptAt.toISOString(),
+      deliveredAt: delivery.deliveredAt?.toISOString() ?? null,
     };
+    const now = new Date();
+    // Only a FAILED row can be requeued. Doing the status check inside the
+    // UPDATE prevents two concurrent retries from both succeeding and avoids
+    // resetting attempts/diagnostics or clobbering an in-flight PENDING claim.
+    const claimed = await this.prisma.webhookDelivery.updateMany({
+      where: { id: deliveryId, status: "FAILED" },
+      data: { status: "PENDING", nextAttemptAt: now },
+    });
+    if (claimed.count === 0) {
+      const current = await this.prisma.webhookDelivery.findUnique({
+        where: { id: deliveryId },
+        select: { id: true, status: true },
+      });
+      if (!current) throw new NotFoundException("delivery not found");
+      if (current.status === "DELIVERED") {
+        throw new ConflictException(
+          "delivery has already been delivered and cannot be retried",
+        );
+      }
+      if (current.status === "PENDING") {
+        throw new ConflictException(
+          "delivery is already pending or in flight; wait for the current attempt to finish",
+        );
+      }
+      throw new ConflictException(
+        `delivery cannot be retried from status ${current.status}`,
+      );
+    }
+    const row = await this.prisma.webhookDelivery.findUnique({
+      where: { id: deliveryId },
+    });
+    if (!row) throw new NotFoundException("delivery not found");
+    await this.audit.record(user, "webhook.delivery.retry", "WebhookDelivery", deliveryId, {
+      deliveryId,
+      endpointId: row.endpointId,
+      merchantId: delivery.endpoint.merchantId,
+      previous,
+      nextAttemptAt: row.nextAttemptAt.toISOString(),
+      attempts: row.attempts,
+    });
+    return serializeDelivery(row);
   }
 
   /** Queues one delivery per active endpoint subscribed to `event`. */
@@ -219,7 +277,7 @@ export class WebhooksService implements OnModuleInit {
     // workers would claim the same PENDING row and deliver twice.
     const claimed = await this.prisma.webhookDelivery.updateMany({
       where: { id: deliveryId, status: "PENDING", nextAttemptAt: { lte: new Date() } },
-      data: { nextAttemptAt: new Date(Date.now() + 60_000) },
+      data: { nextAttemptAt: new Date(Date.now() + CLAIM_LEASE_MS) },
     });
     if (claimed.count === 0) return false;
 

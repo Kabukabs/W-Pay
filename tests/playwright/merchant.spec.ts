@@ -175,10 +175,54 @@ const API_KEY = {
   revokedAt: null,
 };
 
-async function mockMerchantApi(page: Page): Promise<void> {
+async function mockMerchantApi(page: Page): Promise<{
+  notificationQueries: string[];
+  notificationActions: string[];
+}> {
+  const notificationQueries: string[] = [];
+  const notificationActions: string[] = [];
+  const notifications = [
+    {
+      id: "n_merchant_1",
+      merchantId: MERCHANT_ID,
+      type: "payment.settled",
+      title: "Payment settled",
+      body: "Payment pay_playwright settled for 2.5 XLM.",
+      readAt: null as string | null,
+      entityType: "Payment",
+      entityId: PAYMENT.id,
+      metadata: { paymentId: PAYMENT.id, amount: "25000000" },
+      createdAt: NOW,
+    },
+    {
+      id: "n_merchant_2",
+      merchantId: MERCHANT_ID,
+      type: "refund.requested",
+      title: "Refund requested",
+      body: "A refund of 1000000 was requested.",
+      readAt: null as string | null,
+      entityType: "Refund",
+      entityId: REFUND.id,
+      metadata: { refundId: REFUND.id, paymentId: PAYMENT.id },
+      createdAt: NOW,
+    },
+    {
+      id: "n_merchant_3",
+      merchantId: MERCHANT_ID,
+      type: "invoice.paid",
+      title: "Invoice paid",
+      body: "Invoice INV-MER-1 was paid in full.",
+      readAt: NOW as string | null,
+      entityType: "Invoice",
+      entityId: INVOICE.id,
+      metadata: { invoiceId: INVOICE.id },
+      createdAt: NOW,
+    },
+  ];
   await page.route(`${API}/**`, async (route) => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const path = url.pathname;
     const method = request.method();
     const json = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -188,6 +232,29 @@ async function mockMerchantApi(page: Page): Promise<void> {
     if (path === "/v1/auth/me") return json(200, SESSION.user);
     if (path === "/v1/assets") {
       return json(200, { network: "testnet", items: [NATIVE_ASSET] });
+    }
+    if (path === "/v1/notifications" && method === "GET") {
+      notificationQueries.push(url.search);
+      return json(200, { items: notifications, nextCursor: null });
+    }
+    if (path === "/v1/notifications/read-all" && method === "POST") {
+      notificationActions.push(`POST ${path}`);
+      let read = 0;
+      for (const notification of notifications) {
+        if (!notification.readAt) {
+          notification.readAt = new Date().toISOString();
+          read += 1;
+        }
+      }
+      return json(200, { read });
+    }
+    const markRead = /^\/v1\/notifications\/([^/]+)\/read$/.exec(path);
+    if (markRead && method === "POST") {
+      notificationActions.push(`POST ${path}`);
+      const notification = notifications.find((entry) => entry.id === markRead[1]);
+      if (!notification) return json(404, { code: "NOT_FOUND", message: "notification not found" });
+      notification.readAt = new Date().toISOString();
+      return json(200, { read: true });
     }
     if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
     if (path === "/v1/analytics/overview") {
@@ -230,6 +297,7 @@ async function mockMerchantApi(page: Page): Promise<void> {
     if (path === "/v1/api-keys") return json(200, { items: [API_KEY], nextCursor: null });
     return json(404, { code: "NOT_FOUND", message: "not mocked" });
   });
+  return { notificationQueries, notificationActions };
 }
 
 async function signIn(page: Page): Promise<void> {
@@ -254,7 +322,7 @@ test("signs in and shows only API-backed merchant data", async ({ page }) => {
   await expect(page.getByText("2.5", { exact: true }).first()).toBeVisible();
   await expect(page.getByText(/not a single-asset balance/i)).toBeVisible();
 
-  await paymentsTab.click();
+  await page.getByRole("tab", { name: "Payments", exact: true }).click();
   await expect(page.getByText("0.0625", { exact: true })).toBeVisible();
   await expect(page.getByText("SETTLED", { exact: true })).toBeVisible();
   await expect(page.getByText("XLM", { exact: true })).toBeVisible();
@@ -471,4 +539,38 @@ test("loads additional pages, retries failures, de-duplicates and resets on tab 
   await expect(page.getByText("34.56", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Load more" })).toBeVisible();
   expect(paymentRequests.filter((cursor) => cursor === null).length).toBeGreaterThanOrEqual(2);
+});
+
+test("shows merchant notifications and marks one or all read", async ({ page }) => {
+  const { notificationQueries, notificationActions } = await mockMerchantApi(page);
+  await signIn(page);
+
+  const tab = page.getByRole("tab", { name: "Notifications", exact: true });
+  await expectTouchTarget(tab, "Notifications tab");
+  await tab.click();
+  await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Notification inbox" })).toBeVisible();
+  await expect(page.getByText("2 unread")).toBeVisible();
+  await expect(page.getByText("Showing 3 notifications")).toBeVisible();
+  await expect(page.getByText("Payment settled", { exact: true })).toBeVisible();
+  await expect(page.getByText("refund.requested", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Related:/).first()).toContainText("Payment pay_playwright");
+  await expectNoHorizontalOverflow(page, "merchant notifications");
+
+  await page.getByRole("button", { name: "Mark read", exact: true }).first().click();
+  await expect(page.getByText("1 unread")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark read", exact: true })).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+  await expect(page.getByText("0 unread")).toBeVisible();
+  await expect(page.getByText("Marked 1 notification as read.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark all read", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Mark read", exact: true })).toHaveCount(0);
+
+  expect(notificationQueries.length).toBeGreaterThanOrEqual(3);
+  expect(
+    notificationQueries.every((query) => query.includes(`merchantId=${MERCHANT_ID}`)),
+  ).toBe(true);
+  expect(notificationActions).toContain("POST /v1/notifications/n_merchant_1/read");
+  expect(notificationActions).toContain("POST /v1/notifications/read-all");
 });

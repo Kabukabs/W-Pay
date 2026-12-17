@@ -1,5 +1,6 @@
 export type Tab =
   | "overview"
+  | "notifications"
   | "payments"
   | "invoices"
   | "links"
@@ -10,6 +11,7 @@ export type Tab =
 
 export const MERCHANT_TABS: readonly Tab[] = [
   "overview",
+  "notifications",
   "payments",
   "invoices",
   "links",

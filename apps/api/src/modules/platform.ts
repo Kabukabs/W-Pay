@@ -564,47 +564,84 @@ export class PlatformService {
     await this.audit.record(user, "api_key.revoked", "ApiKey", id, {});
   }
 
-  async notifications(user: AuthUser, query: { merchantId?: string; unreadOnly?: boolean }) {
+  private async notificationMerchantScope(
+    user: AuthUser,
+    merchantId?: string,
+  ): Promise<Prisma.NotificationWhereInput> {
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    let merchantScope: Prisma.NotificationWhereInput;
-    if (query.merchantId) {
-      const merchant = await this.prisma.merchant.findUnique({ where: { id: query.merchantId } });
+    if (merchantId) {
+      const merchant = await this.prisma.merchant.findUnique({ where: { id: merchantId } });
       if (!merchant) throw new NotFoundException("merchant not found");
       requireMerchantAccess(user, merchant);
-      merchantScope = { merchantId: query.merchantId };
-    } else if (staff) {
-      merchantScope = {};
-    } else if (user.viaApiKey && user.scopedMerchantId) {
-      merchantScope = { merchantId: user.scopedMerchantId };
-    } else {
-      merchantScope = { merchant: { ownerUserId: user.id } };
+      return { merchantId };
     }
+    if (staff) return {};
+    if (user.viaApiKey && user.scopedMerchantId) {
+      return { merchantId: user.scopedMerchantId };
+    }
+    return { merchant: { ownerUserId: user.id } };
+  }
+
+  private async notificationWhere(
+    user: AuthUser,
+    query: { merchantId?: string; unreadOnly?: boolean },
+  ): Promise<Prisma.NotificationWhereInput> {
+    const merchantScope = await this.notificationMerchantScope(user, query.merchantId);
+    return {
+      AND: [
+        { OR: [{ userId: user.id }, merchantScope] },
+        ...(query.unreadOnly ? [{ readAt: null }] : []),
+      ],
+    };
+  }
+
+  async notifications(
+    user: AuthUser,
+    query: { merchantId?: string; unreadOnly?: boolean; limit?: number; cursor?: string },
+  ) {
+    const limit = clampPageSize(query.limit);
+    const baseWhere = await this.notificationWhere(user, query);
     const rows = await this.prisma.notification.findMany({
-      where: {
-        AND: [
-          { OR: [{ userId: user.id }, merchantScope] },
-          ...(query.unreadOnly ? [{ readAt: null }] : []),
-        ],
-      },
+      where: baseWhere,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
+      take: limit + 1,
+      ...pageCursor(query.cursor),
     });
-    return { items: serializeBigInts(rows), nextCursor: null };
+    const items = rows.slice(0, limit);
+    return {
+      items: serializeBigInts(items),
+      nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null,
+    };
   }
 
   async markRead(user: AuthUser, id: string): Promise<void> {
     const row = await this.prisma.notification.findUnique({ where: { id } });
     if (!row) throw new NotFoundException("notification not found");
-    if (row.userId) {
-      if (row.userId !== user.id) throw new NotFoundException("notification not found");
-    } else if (row.merchantId) {
-      const merchant = await this.prisma.merchant.findUnique({ where: { id: row.merchantId } });
-      if (!merchant) throw new NotFoundException("notification not found");
-      requireMerchantAccess(user, merchant);
-    } else if (user.role !== "ADMIN" && user.role !== "OPERATOR") {
-      throw new NotFoundException("notification not found");
+    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
+    if (!staff) {
+      if (row.userId) {
+        if (row.userId !== user.id) throw new NotFoundException("notification not found");
+      } else if (row.merchantId) {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: row.merchantId } });
+        if (!merchant) throw new NotFoundException("notification not found");
+        requireMerchantAccess(user, merchant);
+      } else {
+        throw new NotFoundException("notification not found");
+      }
     }
     await this.prisma.notification.update({ where: { id }, data: { readAt: new Date() } });
+  }
+
+  async markAllRead(user: AuthUser, query: { merchantId?: string } = {}): Promise<{ read: number }> {
+    const baseWhere = await this.notificationWhere(user, {
+      merchantId: query.merchantId,
+      unreadOnly: true,
+    });
+    const result = await this.prisma.notification.updateMany({
+      where: baseWhere,
+      data: { readAt: new Date() },
+    });
+    return { read: result.count };
   }
 
   async pauseAll(user: AuthUser): Promise<TransactionIntent> {
@@ -809,12 +846,28 @@ export class NotificationsController {
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; unreadOnly?: string },
+    @Query()
+    query: {
+      merchantId?: string;
+      unreadOnly?: string;
+      limit?: string;
+      cursor?: string;
+    },
   ) {
     return this.platform.notifications(user, {
       merchantId: query.merchantId,
-      unreadOnly: query.unreadOnly === "true",
+      unreadOnly: query.unreadOnly === "true" || query.unreadOnly === "1",
+      limit: query.limit ? Number(query.limit) : undefined,
+      cursor: query.cursor,
     });
+  }
+
+  @Post("read-all")
+  async readAll(
+    @CurrentUser() user: AuthUser,
+    @Query("merchantId") merchantId?: string,
+  ) {
+    return this.platform.markAllRead(user, { merchantId });
   }
 
   @Post(":id/read")

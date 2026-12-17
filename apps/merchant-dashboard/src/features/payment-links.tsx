@@ -6,15 +6,22 @@ import type { MerchantRecord, PaymentLinkRecord } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
-import { checkoutBase } from "../lib/checkout";
+import {
+  paymentLinkCheckoutUrl,
+  resolveCheckoutBase,
+  type CheckoutBaseResolution,
+} from "../lib/checkout";
 
 export default function PaymentLinks({
   api,
   merchant,
+  checkout,
 }: {
   api: WPayApi;
   merchant: MerchantRecord;
+  checkout?: CheckoutBaseResolution;
 }): React.ReactElement {
+  const checkoutResolution = checkout ?? resolveCheckoutBase();
   const [items, setItems] = usePanelState<PaymentLinkRecord[]>(`m:${merchant.id}:links:items`, []);
   const [amount, setAmount] = usePanelState(`m:${merchant.id}:links:amount`, "");
   const [token, setToken] = usePanelState(`m:${merchant.id}:links:token`, "");
@@ -40,8 +47,8 @@ export default function PaymentLinks({
     void reload();
   }, [reload]);
 
-  function linkUrl(slug: string): string {
-    return `${checkoutBase()}/?link=${encodeURIComponent(slug)}`;
+  function linkUrl(slug: string): string | null {
+    return paymentLinkCheckoutUrl(checkoutResolution, slug);
   }
 
   async function create(event: React.FormEvent): Promise<void> {
@@ -58,7 +65,12 @@ export default function PaymentLinks({
         expiresAt: days ? new Date(Date.now() + Number(days) * 86_400_000) : undefined,
         maxUses: maxUses ? Number(maxUses) : undefined,
       });
-      setNotice(`Payment link created: ${linkUrl(created.slug)}`);
+      const url = linkUrl(created.slug);
+      setNotice(
+        url
+          ? `Payment link created: ${url}`
+          : `Payment link ${created.slug} created. Checkout link is unavailable until the checkout URL is configured.`,
+      );
       setAmount("");
       setDescription("");
       setDays("");
@@ -82,10 +94,18 @@ export default function PaymentLinks({
   }
 
   async function copy(slug: string): Promise<void> {
+    const url = linkUrl(slug);
+    if (!url) {
+      setNotice(null);
+      setError(checkoutResolution.error ?? "Checkout link is unavailable.");
+      return;
+    }
     try {
-      await navigator.clipboard.writeText(linkUrl(slug));
+      await navigator.clipboard.writeText(url);
+      setError(null);
       setNotice("Checkout link copied to the clipboard.");
     } catch {
+      setNotice(null);
       setError("Could not copy the link; select it manually.");
     }
   }
@@ -103,6 +123,9 @@ export default function PaymentLinks({
         title="Create payment link"
         description="A reusable checkout URL. Every payer gets their own invoice and signs their own Stellar transaction."
       >
+        {checkoutResolution.error ? (
+          <Alert tone="error">{checkoutResolution.error}</Alert>
+        ) : null}
         <form onSubmit={create} className="wp-stack">
           <div className="wp-grid">
             <Field label="Amount (stroops)">
@@ -154,39 +177,59 @@ export default function PaymentLinks({
               </tr>
             </thead>
             <tbody>
-              {items.map((link) => (
-                <tr key={link.id}>
-                  <td className="wp-mono">{link.slug}</td>
-                  <td>{formatAmount(link.amount)}</td>
-                  <td>
-                    {link.uses}
-                    {link.maxUses !== null ? ` / ${link.maxUses}` : ""}
-                  </td>
-                  <td>
-                    {link.expiresAt
-                      ? new Date(link.expiresAt).toLocaleDateString()
-                      : "—"}
-                  </td>
-                  <td>
-                    <Badge tone={status(link) === "ACTIVE" ? "success" : "neutral"}>
-                      {status(link)}
-                    </Badge>
-                  </td>
-                  <td>
-                    <div className="wp-row">
-                      <Button small variant="secondary" onClick={() => void copy(link.slug)}>
-                        Copy link
-                      </Button>
-                      <a href={linkUrl(link.slug)} target="_blank" rel="noreferrer noopener">
-                        Open
-                      </a>
-                      <Button small variant="secondary" onClick={() => void toggle(link)}>
-                        {link.active ? "Pause" : "Activate"}
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+              {items.map((link) => {
+                const url = linkUrl(link.slug);
+                return (
+                  <tr key={link.id}>
+                    <td className="wp-mono">{link.slug}</td>
+                    <td>{formatAmount(link.amount)}</td>
+                    <td>
+                      {link.uses}
+                      {link.maxUses !== null ? ` / ${link.maxUses}` : ""}
+                    </td>
+                    <td>
+                      {link.expiresAt
+                        ? new Date(link.expiresAt).toLocaleDateString()
+                        : "—"}
+                    </td>
+                    <td>
+                      <Badge tone={status(link) === "ACTIVE" ? "success" : "neutral"}>
+                        {status(link)}
+                      </Badge>
+                    </td>
+                    <td>
+                      <div className="wp-row">
+                        <Button
+                          small
+                          variant="secondary"
+                          onClick={() => void copy(link.slug)}
+                          disabled={!url}
+                          title={
+                            url
+                              ? undefined
+                              : checkoutResolution.error ?? "Checkout link unavailable"
+                          }
+                          ariaDescribedBy={url ? undefined : "checkout-link-unavailable"}
+                        >
+                          Copy link
+                        </Button>
+                        {url ? (
+                          <a href={url} target="_blank" rel="noreferrer noopener">
+                            Open
+                          </a>
+                        ) : (
+                          <span id="checkout-link-unavailable" className="wp-muted">
+                            Link unavailable
+                          </span>
+                        )}
+                        <Button small variant="secondary" onClick={() => void toggle(link)}>
+                          {link.active ? "Pause" : "Activate"}
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

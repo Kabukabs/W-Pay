@@ -166,3 +166,147 @@ describe("RefundsService visibility", () => {
   });
 });
 
+
+function lifecycleService(rowOverrides: Record<string, unknown> = {}) {
+  const merchant = {
+    id: MERCHANT_ID,
+    ownerUserId: "owner_1",
+    settlementAddress: PAYER,
+  };
+  const refundRow = {
+    ...row,
+    status: "PENDING",
+    merchant,
+    payment: { token: "TOKEN" },
+    ...rowOverrides,
+  };
+  const payment = {
+    id: "pay_1",
+    merchantId: MERCHANT_ID,
+    merchant,
+    payerAddress: PAYER,
+    token: "TOKEN",
+    net: 5000n,
+    refunded: 0n,
+  };
+  const notification = {
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: "n_1",
+      ...data,
+    })),
+  };
+  const refundCreate = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+    ...row,
+    ...data,
+  }));
+  const refundUpdate = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+    ...refundRow,
+    ...data,
+  }));
+  const prisma = {
+    payment: { findUnique: vi.fn(async () => payment) },
+    refund: {
+      findUnique: vi.fn(async () => refundRow),
+      create: refundCreate,
+      update: refundUpdate,
+    },
+    notification,
+  };
+  const audit = { record: vi.fn(async () => undefined) };
+  const webhooks = { enqueueForMerchant: vi.fn(async () => undefined) };
+  const service = new RefundsService(
+    prisma as never,
+    { approveRefundIntent: vi.fn() } as never,
+    audit as never,
+    webhooks as never,
+  );
+  return { service, notification, audit, webhooks, refundCreate, refundUpdate };
+}
+
+describe("RefundsService lifecycle notifications", () => {
+  it("emits refund.requested with refund, payment, merchant and reason metadata", async () => {
+    const { service, notification, webhooks } = lifecycleService();
+    const result = await service.request(user({ stellarAddress: PAYER }), {
+      paymentId: "pay_1",
+      amount: "500",
+      reason: "damaged",
+    });
+    expect(result.id).toBe("ref_1");
+    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
+    expect(notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: "refund.requested",
+        merchantId: MERCHANT_ID,
+        entityType: "Refund",
+        entityId: "ref_1",
+        dedupeKey: "refund.requested:ref_1",
+        metadata: {
+          refundId: "ref_1",
+          paymentId: "pay_1",
+          merchantId: MERCHANT_ID,
+          amount: "500",
+          reason: "damaged",
+        },
+      }),
+    });
+  });
+
+  it("still records a refund request when notification storage fails", async () => {
+    const { service, notification, webhooks } = lifecycleService();
+    notification.create.mockRejectedValueOnce(new Error("notification store down"));
+    const result = await service.request(user({ stellarAddress: PAYER }), {
+      paymentId: "pay_1",
+      amount: "500",
+      reason: "damaged",
+    });
+    expect(result.id).toBe("ref_1");
+    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
+  });
+
+  it("emits refund.approved and refund.rejected notifications", async () => {
+    const approved = lifecycleService();
+    await approved.service.approve(
+      user({ id: "owner_1", role: "MERCHANT", stellarAddress: PAYER }),
+      "ref_1",
+    );
+    expect(approved.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: "refund.approved",
+        merchantId: MERCHANT_ID,
+        entityType: "Refund",
+        entityId: "ref_1",
+        dedupeKey: "refund.approved:ref_1",
+        metadata: {
+          refundId: "ref_1",
+          paymentId: "pay_1",
+          merchantId: MERCHANT_ID,
+          amount: "500",
+          reason: "damaged",
+        },
+      }),
+    });
+
+    const rejected = lifecycleService();
+    await rejected.service.reject(
+      user({ id: "owner_1", role: "MERCHANT", stellarAddress: PAYER }),
+      "ref_1",
+      "already refunded",
+    );
+    expect(rejected.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: "refund.rejected",
+        merchantId: MERCHANT_ID,
+        entityType: "Refund",
+        entityId: "ref_1",
+        dedupeKey: "refund.rejected:ref_1",
+        metadata: {
+          refundId: "ref_1",
+          paymentId: "pay_1",
+          merchantId: MERCHANT_ID,
+          amount: "500",
+          reason: "already refunded",
+        },
+      }),
+    });
+  });
+});

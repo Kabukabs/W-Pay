@@ -6,7 +6,7 @@ import {
 } from "./helpers";
 
 const API = "http://localhost:4100";
-const INVOICE_NUMBER = "INV-PLAYWRIGHT-1";
+const INVOICE_NUMBER = "INV-202612-A1B2C3D4E5F60718";
 const PENDING_KEY = `wpay.checkout.pending.${INVOICE_NUMBER}`;
 const WALLET = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
 const TX_HASH = "a".repeat(64);
@@ -38,19 +38,6 @@ const openInvoice = {
   fee: "250000",
   net: "9750000",
   token: "native",
-  asset: {
-    network: "testnet",
-    token: "native",
-    code: "XLM",
-    issuer: null,
-    contractId: null,
-    type: "native",
-    decimals: 7,
-    verified: true,
-    riskLevel: "low",
-    trustlineRequired: false,
-    label: "Stellar Lumens",
-  },
   amount: "10000000",
   memo: "playwright",
   status: "OPEN",
@@ -69,7 +56,7 @@ const openInvoice = {
 const linkInvoice = {
   ...openInvoice,
   id: "inv_link_playwright",
-  number: "INV-LINK-1",
+  number: "INV-202612-B2C3D4",
   amount: "5000000",
   fee: "125000",
   net: "4875000",
@@ -98,11 +85,61 @@ const publicLink = {
   redeemable: true,
 };
 
+function intentBody() {
+  return {
+    xdr: INTENT_XDR,
+    networkPassphrase: "Test SDF Network ; September 2015",
+    contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+    method: "create_payment",
+    description: "Pay merchant through PaymentRouter",
+  };
+}
+
+function paidInvoice(txHash: string) {
+  return {
+    ...openInvoice,
+    status: "PAID",
+    paidAt: new Date().toISOString(),
+    txHash,
+  };
+}
+
+async function installWallet(page: Page): Promise<void> {
+  await page.addInitScript(({ walletAddress }) => {
+    const state = window as unknown as { freighter: unknown; __signCalls: number };
+    state.__signCalls = 0;
+    state.freighter = {
+      getAddress: async () => ({ address: walletAddress }),
+      getNetwork: async () => ({
+        network: "TESTNET",
+        networkPassphrase: "Test SDF Network ; September 2015",
+      }),
+      signTransaction: async (xdr: string) => {
+        state.__signCalls += 1;
+        return { signedTxXdr: xdr };
+      },
+    };
+  }, { walletAddress: WALLET });
+}
+
+async function signCalls(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (window as unknown as { __signCalls?: number }).__signCalls ?? 0,
+  );
+}
+
 async function mockApi(
   page: Page,
-  submitStatus: "SUCCESS" | "FAILED" = "SUCCESS",
+  submitStatus:
+    | "SUCCESS"
+    | "FAILED"
+    | { submitStatuses?: Array<"SUCCESS" | "FAILED" | "PENDING"> } = "SUCCESS",
   invoice: Record<string, unknown> = openInvoice,
 ) {
+  const statuses =
+    typeof submitStatus === "string"
+      ? [submitStatus]
+      : (submitStatus.submitStatuses ?? ["SUCCESS"]);
   let submissions = 0;
   await page.route(`${API}/v1/invoices/public/${INVOICE_NUMBER}`, (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(invoice) }),
@@ -180,7 +217,7 @@ test("shows merchant details and the fee split before paying", async ({ page }) 
   await page.goto("/");
   await page.getByLabel("Invoice number").fill(INVOICE_NUMBER);
   await page.getByRole("button", { name: "Find invoice" }).click();
-  await expect(page.getByText("Playwright Merchant")).toBeVisible();
+  await expect(page.getByText("Playwright Merchant", { exact: true })).toBeVisible();
   await expect(page.getByText("XLM", { exact: true })).toBeVisible();
   await expect(page.getByText("Verified", { exact: true })).toBeVisible();
   await expect(page.getByText(/Platform fee \(2\.50%\)/)).toBeVisible();
@@ -507,10 +544,10 @@ test("redeems a payment link into a payable invoice", async ({ page }) => {
   const continueButton = page.getByRole("button", { name: "Continue to payment" });
   await expectTouchTarget(continueButton, "Continue to payment button");
   await continueButton.click();
-  await expect(page.getByLabel("Invoice number")).toHaveValue("INV-LINK-1");
+  await expect(page.getByLabel("Invoice number")).toHaveValue("INV-202612-B2C3D4");
   await expect(page.getByText("Payment link")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Connect wallet" })).toBeVisible();
-  await expect.poll(() => new URL(page.url()).search).toBe("?invoice=INV-LINK-1");
+  await expect.poll(() => new URL(page.url()).search).toBe("?invoice=INV-202612-B2C3D4");
   await expectNoHorizontalOverflow(page, "redeemed invoice view");
 });
 

@@ -17,6 +17,7 @@ import type {
   InvoiceRecord,
   LoginInput,
   MerchantRecord,
+  NotificationRecord,
   PaymentLinkRecord,
   PaymentRecord,
   PublicInvoiceRecord,
@@ -406,15 +407,26 @@ export class WPayApi {
   };
 
   notifications = {
-    list: (query: { merchantId?: string; unreadOnly?: boolean } = {}) =>
-      this.http.requestPage<{
-        id: string;
-        title: string;
-        body: string;
-        readAt: string | null;
-        createdAt: string;
-      }>("/v1/notifications", query),
-    markRead: (id: string) => this.http.request<void>("POST", `/v1/notifications/${id}/read`),
+    list: (
+      query: {
+        merchantId?: string;
+        unreadOnly?: boolean;
+        limit?: number;
+        cursor?: string;
+      } = {},
+    ) => this.http.requestPage<NotificationRecord>("/v1/notifications", query),
+    markRead: (id: string) =>
+      this.http.request<{ read: true }>(
+        "POST",
+        `/v1/notifications/${encodeURIComponent(id)}/read`,
+      ),
+    markAllRead: (query: { merchantId?: string } = {}) =>
+      this.http.request<{ read: number }>(
+        "POST",
+        "/v1/notifications/read-all",
+        undefined,
+        { query },
+      ),
   };
 
   health = () => this.http.request<HealthStatus>("GET", "/v1/health");

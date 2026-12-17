@@ -13,6 +13,7 @@ import {
   PageHeader,
   Spinner,
   Stat,
+  Tabs,
 } from "@wpay/ui";
 import { useSession } from "@wpay/hooks/session";
 import { clearPanelState } from "@wpay/hooks/tabs";
@@ -20,10 +21,15 @@ import { LazyPanel, PanelLoading } from "../components/LazyPanel";
 import Login from "../features/login";
 import { ADMIN_TABS, type Tab } from "../lib/tabs";
 import type { AdminMerchant, PendingIntent } from "../lib/types";
+import { adminCapabilities, adminOnlyReason, roleBadge } from "../lib/permissions";
 
 const MerchantsPanel = dynamic(() => import("../features/merchants"), {
   ssr: false,
   loading: () => <PanelLoading label="Merchants" />,
+});
+const NotificationsPanel = dynamic(() => import("../features/notifications"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Notifications" />,
 });
 const AuditLogsPanel = dynamic(() => import("../features/audit-logs"), {
   ssr: false,
@@ -55,11 +61,12 @@ export default function AdminDashboard(): React.ReactElement {
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingIntent | null>(null);
 
-  const isAdminRole =
-    session.user?.role === "ADMIN" || session.user?.role === "OPERATOR";
+  const capabilities = adminCapabilities(session.user?.role);
+  const isStaff = capabilities.staff;
+  const badge = roleBadge(session.user?.role);
 
   const load = useCallback(async () => {
-    if (!session.token || !isAdminRole) return;
+    if (!session.token || !isStaff) return;
     try {
       const [healthStatus, merchantPage] = await Promise.all([
         session.api.health(),
@@ -70,7 +77,7 @@ export default function AdminDashboard(): React.ReactElement {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "failed to load admin data");
     }
-  }, [isAdminRole, session.api, session.token]);
+  }, [isStaff, session.api, session.token]);
 
   useEffect(() => {
     void load();
@@ -79,10 +86,10 @@ export default function AdminDashboard(): React.ReactElement {
   }, [load]);
 
   useEffect(() => {
-    if (!session.restoring && session.token && session.user && !isAdminRole) {
+    if (!session.restoring && session.token && session.user && !isStaff) {
       session.logout();
     }
-  }, [isAdminRole, session.restoring, session.token, session.user, session.logout]);
+  }, [isStaff, session.restoring, session.token, session.user, session.logout]);
 
   if (session.configError) {
     return (
@@ -107,7 +114,7 @@ export default function AdminDashboard(): React.ReactElement {
     );
   }
 
-  if (!session.token || !isAdminRole) {
+  if (!session.token || !isStaff) {
     return <Login session={session} />;
   }
 
@@ -138,6 +145,10 @@ export default function AdminDashboard(): React.ReactElement {
   }
 
   async function emergency(action: "pause" | "unpause"): Promise<void> {
+    if (!capabilities.emergencyControls) {
+      setError(adminOnlyReason("Emergency contract controls", session.user?.role));
+      return;
+    }
     if (
       action === "pause" &&
       !window.confirm(
@@ -160,7 +171,7 @@ export default function AdminDashboard(): React.ReactElement {
         <div className="wp-nav-inner">
           <Brand />
           <div className="wp-row">
-            <Badge tone="danger">ADMIN</Badge>
+            <Badge tone={badge.tone}>{badge.label}</Badge>
             <span className="wp-muted">{session.user?.email}</span>
             <Button small variant="secondary" onClick={() => {
               clearPanelState();
@@ -178,15 +189,49 @@ export default function AdminDashboard(): React.ReactElement {
           description="Merchant onboarding, incident controls and indexed state."
           actions={
             <div className="wp-row">
-              <Button variant="danger" onClick={() => void emergency("pause")}>
+              <Button
+                variant="danger"
+                onClick={() => void emergency("pause")}
+                disabled={!capabilities.emergencyControls}
+                title={
+                  capabilities.emergencyControls
+                    ? undefined
+                    : adminOnlyReason("Emergency contract controls", session.user?.role)
+                }
+                ariaDescribedBy={
+                  capabilities.emergencyControls ? undefined : "emergency-controls-reason"
+                }
+              >
                 Pause all
               </Button>
-              <Button variant="secondary" onClick={() => void emergency("unpause")}>
+              <Button
+                variant="secondary"
+                onClick={() => void emergency("unpause")}
+                disabled={!capabilities.emergencyControls}
+                title={
+                  capabilities.emergencyControls
+                    ? undefined
+                    : adminOnlyReason("Emergency contract controls", session.user?.role)
+                }
+                ariaDescribedBy={
+                  capabilities.emergencyControls ? undefined : "emergency-controls-reason"
+                }
+              >
                 Unpause
               </Button>
             </div>
           }
         />
+
+        {!capabilities.emergencyControls ? (
+          <div id="emergency-controls-reason" style={{ marginBottom: 20 }}>
+            <Alert tone="info">
+              Pause all and Unpause are restricted to ADMIN accounts. You are signed in as{" "}
+              {session.user?.role}; these emergency controls are disabled. Merchants, audit logs,
+              indexer, treasury overview and settlement batch preparation remain available.
+            </Alert>
+          </div>
+        ) : null}
 
         {error ? <Alert tone="error">{error}</Alert> : null}
         {notice ? <Alert tone="success">{notice}</Alert> : null}
@@ -224,52 +269,57 @@ export default function AdminDashboard(): React.ReactElement {
           </div>
         ) : null}
 
-        <div className="admin-tabs" role="tablist" aria-label="Admin sections">
-          {ADMIN_TABS.map((entry) => (
-            <button
-              key={entry}
-              role="tab"
-              aria-selected={tab === entry}
-              className="admin-tab"
-              data-active={tab === entry}
-              onClick={() => setTab(entry)}
-            >
-              {entry[0]!.toUpperCase() + entry.slice(1)}
-            </button>
-          ))}
-        </div>
-
-        {tab === "merchants" ? (
-          <LazyPanel>
-            <MerchantsPanel merchants={merchants} onStatus={setStatus} />
-          </LazyPanel>
-        ) : null}
-        {tab === "audit" ? (
-          <LazyPanel>
-            <AuditLogsPanel api={session.api} />
-          </LazyPanel>
-        ) : null}
-        {tab === "indexer" ? (
-          <LazyPanel>
-            <IndexerPanel api={session.api} />
-          </LazyPanel>
-        ) : null}
-        {tab === "treasury" ? (
-          <LazyPanel>
-            <TreasuryPanel
-              api={session.api}
-              onIntent={(intent, after) => queueIntent(intent, "Treasury withdrawal", after)}
-            />
-          </LazyPanel>
-        ) : null}
-        {tab === "settlements" ? (
-          <LazyPanel>
-            <SettlementsPanel
-              api={session.api}
-              onIntent={(intent, description, after) => queueIntent(intent, description, after)}
-            />
-          </LazyPanel>
-        ) : null}
+        <Tabs<Tab>
+          label="Admin sections"
+          idPrefix="admin"
+          className="admin-tabs"
+          tabClassName="admin-tab"
+          tabs={ADMIN_TABS.map((entry) => ({
+            id: entry,
+            label: entry[0]!.toUpperCase() + entry.slice(1),
+          }))}
+          value={tab}
+          onChange={setTab}
+        >
+          {tab === "merchants" ? (
+            <LazyPanel>
+              <MerchantsPanel merchants={merchants} onStatus={setStatus} />
+            </LazyPanel>
+          ) : null}
+          {tab === "notifications" ? (
+            <LazyPanel>
+              <NotificationsPanel api={session.api} />
+            </LazyPanel>
+          ) : null}
+          {tab === "audit" ? (
+            <LazyPanel>
+              <AuditLogsPanel api={session.api} />
+            </LazyPanel>
+          ) : null}
+          {tab === "indexer" ? (
+            <LazyPanel>
+              <IndexerPanel api={session.api} />
+            </LazyPanel>
+          ) : null}
+          {tab === "treasury" ? (
+            <LazyPanel>
+              <TreasuryPanel
+                api={session.api}
+                role={session.user?.role}
+                onIntent={(intent, after) => queueIntent(intent, "Treasury withdrawal", after)}
+              />
+            </LazyPanel>
+          ) : null}
+          {tab === "settlements" ? (
+            <LazyPanel>
+              <SettlementsPanel
+                api={session.api}
+                role={session.user?.role}
+                onIntent={(intent, description, after) => queueIntent(intent, description, after)}
+              />
+            </LazyPanel>
+          ) : null}
+        </Tabs>
       </main>
     </>
   );

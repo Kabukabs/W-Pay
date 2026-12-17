@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const API = "http://localhost:4100";
-const INVOICE_NUMBER = "INV-PLAYWRIGHT-1";
+const INVOICE_NUMBER = "INV-202612-A1B2C3D4E5F60718";
 const TX_HASH = "a".repeat(64);
 const CHUNK_URL = /\/_next\/static\/chunks\/.*\.js(\?.*)?$/;
 

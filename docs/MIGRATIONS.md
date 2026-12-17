@@ -6,7 +6,7 @@ post-migration verification checklist. Operational docs (`INSTALL.md`,
 
 ## Repository state
 
-The repository contains **9 migrations** in
+The repository contains **10 migrations** in
 `packages/database/prisma/migrations/`:
 
 | Migration | Purpose |
@@ -20,20 +20,24 @@ The repository contains **9 migrations** in
 | `0007_indexer_cursor` | Persist the Soroban RPC paging cursor on checkpoints |
 | `0008_settlement_automation` | Automatic settlement claim columns on `Payment`, retry/backoff and idempotency (`batchKey`) columns on `SettlementWindow`, `paymentCount`/`updatedAt` on `SettlementEntry`, supporting indexes and the `Payment.settlementWindowId` foreign key |
 | `0009_payment_links` | `PaymentLink` table with unique `slug`, merchant foreign key, and nullable `Invoice.paymentLinkId` foreign key/index |
+| `0010_notification_events` | Notification event `type`, related `entityType`/`entityId`, JSONB `metadata`, unique `dedupeKey` for idempotent lifecycle events, and inbox indexes (`userId_readAt`, `entityType_entityId`) |
 
-`0008_settlement_automation` and `0009_payment_links` are additive: they add
-nullable columns, columns with defaults, tables, indexes and foreign keys; they
-do not drop or rename existing data.
+`0008_settlement_automation`, `0009_payment_links` and
+`0010_notification_events` are additive: they add nullable columns, columns
+with defaults, tables, indexes and foreign keys; they do not drop or rename
+existing data. Existing notification rows default to `type = 'general'` with
+null metadata, entity and dedupe key.
 
 ## Hosted rollout status
 
 The hosted Neon database was last migrated at **7 migrations**
-(`0001`–`0007`). Migrations `0008_settlement_automation` and
-`0009_payment_links` are **pending** on hosted until the owner runs
-`pnpm db:migrate` against the unpooled Neon connection string and redeploys the
-Vercel API. The hosted API currently predates the settlement-automation,
-payment-link and asset-registry routes; `GET /v1/assets` and
-`GET /v1/admin/settlements/automation` returned `404` on 2026-12-04 (see
+(`0001`–`0007`). Migrations `0008_settlement_automation`,
+`0009_payment_links` and `0010_notification_events` are **pending** on hosted
+until the owner runs `pnpm db:migrate` against the unpooled Neon connection
+string and redeploys the Vercel API. The hosted API currently predates the
+settlement-automation, payment-link, asset-registry and notification-event
+routes; `GET /v1/assets` and `GET /v1/admin/settlements/automation` returned
+`404` on 2026-12-04 (see
 [DEPLOYMENT_VERIFICATION.md](DEPLOYMENT_VERIFICATION.md)).
 
 Historical dated reports (for example `docs/AUDIT.md`,
@@ -47,7 +51,7 @@ Always take a backup/snapshot first. On a fresh checkout:
 
 ```bash
 pnpm db:generate
-pnpm db:migrate          # prisma migrate deploy: applies all 9 migrations
+pnpm db:migrate          # prisma migrate deploy: applies all 10 migrations
 ```
 
 To migrate a hosted database (owner credentials required; never commit them):
@@ -62,13 +66,13 @@ Run every step after `prisma migrate deploy` and before exposing traffic or
 calling smoke tests. Replace `$DATABASE_URL` and `$API` (for example
 `https://wpay-api-six.vercel.app`) with the target environment.
 
-### 1. Confirm `prisma migrate deploy` applied all 9 migrations
+### 1. Confirm `prisma migrate deploy` applied all 10 migrations
 
 ```bash
 pnpm --filter @wpay/database exec prisma migrate status
 ```
 
-Expected: `Database schema is up to date!` and all 9 migrations listed as
+Expected: `Database schema is up to date!` and all 10 migrations listed as
 applied (no pending migrations).
 
 For a direct database check (works against Neon or local PostgreSQL):
@@ -78,13 +82,13 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 SELECT count(*) AS applied_migrations
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;
--- expected: 9
+-- expected: 10
 
 SELECT migration_name, finished_at
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
 ORDER BY migration_name;
--- expected: 0001_init through 0009_payment_links
+-- expected: 0001_init through 0010_notification_events
 SQL
 ```
 
@@ -163,7 +167,36 @@ If `psql` is not installed, run the same statements with
 `pnpm --filter @wpay/database exec prisma db execute --file <file.sql>` or keep
 the local `db-restore-drill.sh` comparison for migration-name equality.
 
-### 4. Smoke-check the runtime before the full payment test
+### 4. Verify `0010_notification_events` columns and indexes
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+SELECT column_name, data_type, is_nullable, column_default
+FROM information_schema.columns
+WHERE table_schema = 'public' AND table_name = 'Notification'
+  AND column_name IN ('type', 'entityType', 'entityId', 'metadata', 'dedupeKey')
+ORDER BY column_name;
+-- expected: 5 rows; type is NOT NULL default 'general', metadata is jsonb,
+-- dedupeKey/entityType/entityId are nullable
+
+SELECT indexname
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND indexname IN (
+    'Notification_dedupeKey_key',
+    'Notification_userId_readAt_idx',
+    'Notification_entityType_entityId_idx'
+  )
+ORDER BY indexname;
+-- expected: 3 rows (Notification_dedupeKey_key is unique)
+SQL
+```
+
+Existing notification rows must remain readable with `type = 'general'`; new
+lifecycle events populate `type`, `entityType`, `entityId`, JSON metadata and a
+unique `dedupeKey` (duplicate keys are rejected).
+
+### 5. Smoke-check the runtime before the full payment test
 
 Set `API` to the deployed origin and `ADMIN_JWT` to an ADMIN/OPERATOR token
 (never paste secrets into tickets or logs):
@@ -203,7 +236,7 @@ Also confirm the hosted `GET /v1/admin/settlements/automation` route and
 `/v1/health/metrics` return `200` (not `404`) as recorded in
 [DEPLOYMENT_VERIFICATION.md](DEPLOYMENT_VERIFICATION.md). Once all checks pass,
 record the deployment date and evidence in `DEPLOYMENTS.md` and update the
-hosted row from 7 applied migrations to 9.
+hosted row from 7 applied migrations to 10.
 
 ## Adding a new migration
 

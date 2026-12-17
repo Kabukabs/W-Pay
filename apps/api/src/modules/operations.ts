@@ -30,9 +30,8 @@ import {
   type SubscriptionRecord,
   type TransactionIntent,
 } from "@wpay/types";
-import { clampPageSize } from "@wpay/config";
-import { encodeCursor } from "@wpay/shared";
-import { Prisma } from "@wpay/database";
+import { clampPageSize, describeAsset } from "@wpay/config";
+import { createNotification, Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -40,9 +39,9 @@ import { WebhooksService } from "../webhooks/webhooks.service";
 import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
+  Public,
   ZodPipe,
   canAccessMerchant,
-  pageCursor,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -224,20 +223,26 @@ export class EscrowsService {
             : {}),
         }
       : null;
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.escrow.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.escrow.findMany({
-      where: {
-        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-        ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
-        ...(staff
-          ? {}
-          : { OR: participantScope ? [merchantScope, participantScope] : [merchantScope] }),
-      },
+      where: withCursor(
+        {
+          ...(query.merchantId ? { merchantId: query.merchantId } : {}),
+          ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
+          ...(staff
+            ? {}
+            : { OR: participantScope ? [merchantScope, participantScope] : [merchantScope] }),
+        },
+        anchor,
+      ),
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
       ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => toEscrow(user, row));
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async get(user: AuthUser, id: string): Promise<EscrowRecord> {
@@ -489,6 +494,22 @@ export class RefundsService {
       paymentId: payment.id,
       amount: input.amount,
     });
+    await createNotification(this.prisma, {
+      type: "refund.requested",
+      title: "Refund requested",
+      body: `A refund of ${row.amount.toString()} was requested for payment ${payment.id}.`,
+      merchantId: payment.merchantId,
+      entityType: "Refund",
+      entityId: row.id,
+      metadata: {
+        refundId: row.id,
+        paymentId: payment.id,
+        merchantId: payment.merchantId,
+        amount: row.amount.toString(),
+        reason: row.reason,
+      },
+      dedupeKey: `refund.requested:${row.id}`,
+    });
     return toRefund(row, payment.token);
   }
 
@@ -497,14 +518,20 @@ export class RefundsService {
     query: { merchantId?: string; status?: string; limit?: number; cursor?: string },
   ): Promise<{ items: RefundRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.refund.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.refund.findMany({
-      where: {
-        AND: [
-          ...(query.merchantId ? [{ merchantId: query.merchantId }] : []),
-          ...(query.status ? [{ status: query.status as RefundRecord["status"] }] : []),
-          refundListScope(user),
-        ],
-      },
+      where: withCursor(
+        {
+          AND: [
+            ...(query.merchantId ? [{ merchantId: query.merchantId }] : []),
+            ...(query.status ? [{ status: query.status as RefundRecord["status"] }] : []),
+            refundListScope(user),
+          ],
+        },
+        anchor,
+      ),
       include: { payment: { select: { token: true } } },
       orderBy: { createdAt: "desc" },
       take: limit + 1,
@@ -590,6 +617,22 @@ export class RefundsService {
       paymentId: row.paymentId,
       amount: row.amount.toString(),
     });
+    await createNotification(this.prisma, {
+      type: "refund.approved",
+      title: "Refund approved",
+      body: `A refund of ${row.amount.toString()} for payment ${row.paymentId} was approved.`,
+      merchantId: row.merchantId,
+      entityType: "Refund",
+      entityId: id,
+      metadata: {
+        refundId: id,
+        paymentId: row.paymentId,
+        merchantId: row.merchantId,
+        amount: row.amount.toString(),
+        reason: row.reason,
+      },
+      dedupeKey: `refund.approved:${id}`,
+    });
     return { refund: toRefund(updated, row.payment.token), transaction };
   }
 
@@ -659,6 +702,22 @@ export class RefundsService {
       data: { status: "REJECTED", decidedAt: new Date(), reason: `${row.reason} (rejected: ${reason})` },
     });
     await this.audit.record(user, "refund.rejected", "Refund", id, { reason });
+    await createNotification(this.prisma, {
+      type: "refund.rejected",
+      title: "Refund rejected",
+      body: `A refund of ${row.amount.toString()} for payment ${row.paymentId} was rejected.`,
+      merchantId: row.merchantId,
+      entityType: "Refund",
+      entityId: id,
+      metadata: {
+        refundId: id,
+        paymentId: row.paymentId,
+        merchantId: row.merchantId,
+        amount: row.amount.toString(),
+        reason,
+      },
+      dedupeKey: `refund.rejected:${id}`,
+    });
     return toRefund(updated, row.payment.token);
   }
 }

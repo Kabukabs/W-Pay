@@ -26,11 +26,21 @@ vi.mock("@wpay/indexer/indexer", () => ({
   },
 }));
 
-function service(overrides: { drain?: () => Promise<number> } = {}) {
+function service(
+  overrides: {
+    drain?: () => Promise<number>;
+    invoice?: Record<string, unknown>;
+    notification?: Record<string, unknown>;
+  } = {},
+) {
   const drain = vi.fn(overrides.drain ?? (async () => 2));
   const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+  const invoice = { updateMany, ...overrides.invoice };
   const instance = new MaintenanceService(
-    { invoice: { updateMany } } as unknown as PrismaService,
+    {
+      invoice,
+      ...(overrides.notification ? { notification: overrides.notification } : {}),
+    } as unknown as PrismaService,
     { drain } as unknown as WebhooksService,
     {
       env: {
@@ -67,6 +77,91 @@ describe("MaintenanceService", () => {
       indexer: { contracts: 1, fetched: 3, inserted: 2, applied: 1, failed: 0 },
     });
     expect(indexerOptions[0]).toMatchObject({ startLedger: 42, batchSize: 250 });
+  });
+
+  it("expires overdue invoices and emits one invoice.expired notification per transition", async () => {
+    const findMany = vi.fn(async () => [
+      {
+        id: "inv_1",
+        merchantId: "m_1",
+        number: "INV-202612-ONE",
+        amount: 5000n,
+        dueAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+      {
+        id: "inv_2",
+        merchantId: "m_2",
+        number: "INV-202612-TWO",
+        amount: 7000n,
+        dueAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    ]);
+    const updateMany = vi
+      .fn()
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 });
+    const create = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: "n_1",
+      ...data,
+    }));
+    const { instance } = service({
+      invoice: { findMany, updateMany },
+      notification: { create },
+    });
+
+    const result = await instance.run();
+    expect(result.invoices).toEqual({ expired: 1, error: null });
+    expect(findMany).toHaveBeenCalledWith({
+      where: { status: "OPEN", dueAt: { lt: expect.any(Date) } },
+      select: { id: true, merchantId: true, number: true, amount: true, dueAt: true },
+    });
+    expect(updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: "inv_1", status: "OPEN", dueAt: { lt: expect.any(Date) } },
+      data: { status: "EXPIRED" },
+    });
+    expect(updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: "inv_2", status: "OPEN", dueAt: { lt: expect.any(Date) } },
+      data: { status: "EXPIRED" },
+    });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: "invoice.expired",
+        merchantId: "m_1",
+        entityType: "Invoice",
+        entityId: "inv_1",
+        dedupeKey: "invoice.expired:inv_1",
+        metadata: expect.objectContaining({
+          invoiceId: "inv_1",
+          number: "INV-202612-ONE",
+          merchantId: "m_1",
+          amount: "5000",
+        }),
+      }),
+    });
+  });
+
+  it("keeps the sweep successful when a notification write fails", async () => {
+    const findMany = vi.fn(async () => [
+      {
+        id: "inv_1",
+        merchantId: "m_1",
+        number: "INV-202612-ONE",
+        amount: 5000n,
+        dueAt: new Date("2026-01-01T00:00:00.000Z"),
+      },
+    ]);
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const create = vi.fn().mockRejectedValue(new Error("notification store down"));
+    const { instance } = service({
+      invoice: { findMany, updateMany },
+      notification: { create },
+    });
+
+    const result = await instance.run();
+    expect(result.ok).toBe(true);
+    expect(result.invoices).toEqual({ expired: 1, error: null });
+    expect(create).toHaveBeenCalledOnce();
   });
 
   it("reports a webhook failure without skipping the indexer", async () => {

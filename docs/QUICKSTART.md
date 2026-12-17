@@ -270,8 +270,10 @@ errors leave the delivery `PENDING` with an incremented `attempts` count and
 `min(500ms * 2^(attempt-1), 60000ms)` plus up to 20% jitter. After
 `WEBHOOK_MAX_ATTEMPTS` (default 6) the delivery becomes `FAILED`. Inspect
 attempts with `GET /v1/webhooks/:id/deliveries`; `POST
-/v1/webhooks/deliveries/:deliveryId/retry` resets a delivery to `PENDING` with
-`attempts: 0`, `nextAttemptAt: now` and `lastError: null`.
+/v1/webhooks/deliveries/:deliveryId/retry` requeues only a `FAILED` delivery as
+`PENDING` with `nextAttemptAt: now`, preserving its `attempts`, `lastError` and
+`responseStatus` diagnostics. Retrying `PENDING` (queued or in flight) or
+`DELIVERED` returns `409` without altering the row.
 
 ## 7. Create an API key for server-to-server calls
 
@@ -294,7 +296,32 @@ for display; list them with `GET /v1/api-keys` and revoke with `DELETE
 /v1/api-keys/:id`. Granular per-action scopes are not implemented yet. Never put
 a key or wallet secret in client-side bundle code or logs.
 
-## 8. Handle errors
+## 8. Read in-app notifications
+
+Authenticated users and merchant owners receive in-app notifications for
+payment, invoice, refund, escrow, payment-link, merchant, and settlement
+lifecycle events. List them and manage the inbox with the SDK:
+
+```ts
+const page = await api.notifications.list({ merchantId: "m_...", unreadOnly: true });
+for (const notification of page.items) {
+  console.log(notification.type, notification.title, notification.entityType, notification.entityId);
+}
+await api.notifications.markRead(page.items[0].id);
+const { read } = await api.notifications.markAllRead({ merchantId: "m_..." });
+```
+
+Records include `type`, `title`, `body`, optional related `entityType`/`entityId`
+and JSON-safe `metadata`, and `readAt`. Writes are idempotent (a dedupe key
+prevents duplicate rows on retries and indexer replays) and best effort: a
+notification failure is logged and never blocks the payment, refund, invoice,
+escrow, merchant, or settlement action. Delivery is in-app only; email, push,
+and pager notifications are out of scope. The merchant and admin dashboards
+include an inbox tab with unread count, pagination, refresh, and mark-read /
+mark-all-read actions; `POST /v1/notifications/read-all` marks the caller's
+visible unread notifications read.
+
+## 9. Handle errors
 
 Failures use one flat JSON envelope:
 
@@ -313,7 +340,7 @@ retrying. Note that missing contract configuration can surface as either `503
 NOT_CONFIGURED` or `409 CONFLICT` with `"Soroban contracts are not configured"`
 depending on the endpoint.
 
-## 9. Where to go next
+## 10. Where to go next
 
 - [Examples environment guide](../examples/README.md) — copy/paste setup for
   local, Testnet and production guards.

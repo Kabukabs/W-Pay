@@ -458,15 +458,25 @@ model Notification {
   userId     String?
   merchantId String?
   channel    String    @default("in_app")
+  /// Stable lifecycle event name, e.g. payment.settled or invoice.paid.
+  type       String    @default("general")
   title      String
   body       String
   readAt     DateTime?
+  /// Related domain entity for deep links and inbox context.
+  entityType String?
+  entityId   String?
+  metadata   Json?
+  /// Optional idempotency key for event-driven notifications.
+  dedupeKey  String?   @unique
   createdAt  DateTime  @default(now())
 
   user     User?     @relation(fields: [userId], references: [id], onDelete: Cascade)
   merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: Cascade)
 
   @@index([merchantId, readAt])
+  @@index([userId, readAt])
+  @@index([entityType, entityId])
 }
 
 model WalletNonce {

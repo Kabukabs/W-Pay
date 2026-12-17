@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { Keypair } from "@stellar/stellar-sdk";
-import { Prisma, serializeBigInts } from "@wpay/database";
+import { Prisma, createNotification, serializeBigInts } from "@wpay/database";
 import { APP_CONFIG, type AppConfig } from "./config";
 import { PrismaService } from "./prisma.service";
 import { AuditService } from "./audit.service";
@@ -500,7 +500,7 @@ export class SettlementAutomationService {
           error: message,
         });
         if (!window.alertedAt) {
-          await this.notifyBatch(window.id, "Automatic settlement failed", message);
+          await this.notifyBatch(window.id, "Automatic settlement failed", message, "settlement.failed");
         }
         failed += 1;
         this.logger.warn(`automatic settlement ${window.id} failed: ${message}`);
@@ -537,7 +537,12 @@ export class SettlementAutomationService {
     return delayed.length;
   }
 
-  private async notifyBatch(windowId: string, title: string, body: string): Promise<void> {
+  private async notifyBatch(
+    windowId: string,
+    title: string,
+    body: string,
+    type = "settlement.delayed",
+  ): Promise<void> {
     try {
       const window = await this.prisma.settlementWindow.findUnique({
         where: { id: windowId },
@@ -551,23 +556,41 @@ export class SettlementAutomationService {
             .filter((value): value is string => Boolean(value)),
         ),
       ];
-      await this.prisma.notification.create({
-        data: {
-          channel: "in_app",
+      const metadata = {
+        windowId: window.id,
+        token: window.token,
+        status: window.status,
+        ...(window.merchantId ? { merchantId: window.merchantId } : {}),
+      };
+      await createNotification(
+        this.prisma,
+        {
+          type,
           title,
           body: `[${window.token}] ${body}`,
           merchantId: window.merchantId,
+          entityType: "SettlementWindow",
+          entityId: window.id,
+          metadata,
+          dedupeKey: `${type}:${window.id}:${window.merchantId ?? "all"}`,
         },
-      });
+        { logger: (message) => this.logger.warn(message) },
+      );
       for (const merchantId of merchantIds) {
-        await this.prisma.notification.create({
-          data: {
-            channel: "in_app",
+        await createNotification(
+          this.prisma,
+          {
+            type,
             title,
             body: `[${window.token}] ${body}`,
             merchantId,
+            entityType: "SettlementWindow",
+            entityId: window.id,
+            metadata: { ...metadata, merchantId },
+            dedupeKey: `${type}:${window.id}:${merchantId}`,
           },
-        });
+          { logger: (message) => this.logger.warn(message) },
+        );
       }
     } catch (error) {
       this.logger.warn(`failed to record settlement notification: ${describeError(error)}`);

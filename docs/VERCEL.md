@@ -11,11 +11,13 @@ Vercel projects in the `w-pay` team:
 | `wpay-admin` | `apps/admin-dashboard` | https://wpay-admin.vercel.app |
 
 As of 2026-11-13 the API is live on Vercel with Neon Postgres and Upstash Redis
-marketplace integrations, all 7 migrations then existing applied (the repository now has 9 migrations), and
+marketplace integrations, all 7 migrations then existing applied (the repository now has 10 migrations), and
 the 16 Testnet contract ids configured. The repository now contains
-`0008_settlement_automation` and `0009_payment_links`; both are pending and neither is applied to
+`0008_settlement_automation`, `0009_payment_links` and
+`0010_notification_events`; all three are pending and none is applied to
 Neon and the API has not been redeployed with automatic settlement, indexer
-replay/consistency, `/v1/assets` or `/v1/payment-links`. Run `pnpm db:migrate`
+replay/consistency, `/v1/assets`, `/v1/payment-links` or the notification inbox
+schema. Run `pnpm db:migrate`
 against the unpooled Neon URL before redeploying.
 As of that deployment, `GET /v1/health` returns `database: "up"`,
 `soroban: "up"` and all 16 contracts; `/v1/health/ready` returns `ready: true`;
@@ -132,13 +134,17 @@ the install/build commands; the Turbo filter builds shared packages
 
 ## 3. Environment variables
 
-Each app needs one build-time public API variable; the merchant dashboard and
-mobile app optionally take a checkout base URL for copied payment links:
+Each app needs one build-time public API variable. The merchant dashboard and
+mobile app take a checkout base URL for copied payment links. On the merchant
+dashboard `NEXT_PUBLIC_CHECKOUT_URL` is required for non-local deployments: an
+unset or invalid value shows an error and disables link/copy actions rather than
+falling back to a hosted deployment. Only localhost/127.0.0.1 development falls
+back to `http://localhost:3000`.
 
 | Variable | Value | Scope |
 | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | `https://wpay-api-six.vercel.app` | Production, Preview, Development |
-| `NEXT_PUBLIC_CHECKOUT_URL` | `https://wpay-web.vercel.app` (merchant dashboard; default used if unset) | Production, Preview, Development |
+| `NEXT_PUBLIC_CHECKOUT_URL` | `https://wpay-web.vercel.app` (merchant dashboard; required for non-local deployments, localhost fallback only when unset) | Production, Preview, Development |
 | `VITE_CHECKOUT_URL` | `https://wpay-web.vercel.app` (mobile; default used if unset) | Production, Preview, Development |
 
 Set it per project:

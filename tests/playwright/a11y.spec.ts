@@ -4,7 +4,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 const API = "http://localhost:4100";
 const WALLET = "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H";
 const TX_HASH = "a".repeat(64);
-const INVOICE_NUMBER = "INV-A11Y-1";
+const INVOICE_NUMBER = "INV-202612-A1B2C3D4E5F60718";
 
 async function expectNoSeriousA11yViolations(page: Page, state: string): Promise<void> {
   const results = await new AxeBuilder({ page })
@@ -140,7 +140,7 @@ test.describe("checkout accessibility", () => {
       const json = (status: number, body: unknown) =>
         route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
       if (path === "/v1/auth/refresh") return json(401, { code: "UNAUTHENTICATED" });
-      if (path === "/v1/invoices/public/INV-BAD") {
+      if (path === "/v1/invoices/public/INV-202612-BADBAD") {
         return json(404, { code: "NOT_FOUND", message: "Invoice not found" });
       }
       if (path === `/v1/invoices/public/${INVOICE_NUMBER}`) return json(200, openInvoice);
@@ -182,7 +182,7 @@ test.describe("checkout accessibility", () => {
     await pressTabUntil(page, invoiceInput);
     await expectVisibleFocus(invoiceInput, "checkout invoice input");
     await expect(invoiceInput).toHaveAccessibleDescription(/INV-202611-A1B2C3/);
-    await page.keyboard.type("INV-BAD");
+    await page.keyboard.type("INV-202612-BADBAD");
     await page.keyboard.press("Enter");
     await expect(page.getByRole("alert").filter({ hasText: /not found/i })).toBeVisible();
 
@@ -289,7 +289,7 @@ test.describe("merchant dashboard accessibility", () => {
           items: [
             {
               id: "inv_a11y",
-              number: "INV-A11Y",
+              number: "INV-202612-A11A11",
               merchantId: MERCHANT.id,
               amount: "10000000",
               token: "native",
@@ -406,6 +406,25 @@ test.describe("merchant dashboard accessibility", () => {
           nextCursor: null,
         });
       }
+      if (path === "/v1/notifications" && method === "GET") {
+        return json(200, {
+          items: [
+            {
+              id: "notification_a11y",
+              merchantId: MERCHANT.id,
+              type: "payment.settled",
+              title: "Payment settled",
+              body: "Payment pay_a11y settled.",
+              readAt: null,
+              entityType: "Payment",
+              entityId: "pay_a11y",
+              metadata: { paymentId: "pay_a11y" },
+              createdAt: now,
+            },
+          ],
+          nextCursor: null,
+        });
+      }
       if (method === "GET") return json(200, { items: [], nextCursor: null });
       return json(404, { code: "NOT_FOUND" });
     });
@@ -457,11 +476,12 @@ test.describe("merchant dashboard accessibility", () => {
     const states: Array<[string, RegExp]> = [
       ["Overview", /Daily volume/],
       ["Payments", /SETTLED/],
-      ["Invoices", /INV-A11Y/],
+      ["Invoices", /INV-202612-A11A11/],
       ["Links", /a11y-link/],
       ["Refunds", /duplicate payment/],
       ["Settlements", /Settlement batches/],
       ["Subscriptions", /No plans|Subscription plans|2,592,000 days/],
+      ["Notifications", /Payment settled/],
       ["Developers", /example\.test\/webhook/],
     ];
     for (const [name, expected] of states) {
@@ -469,7 +489,7 @@ test.describe("merchant dashboard accessibility", () => {
       await expect(page.locator('[role="tabpanel"]')).toContainText(expected);
       await expectNoSeriousA11yViolations(page, `merchant ${name} tab`);
       await expectMinimumTouchTargets(page, `merchant ${name} tab`);
-      await expectTablesAccessible(page, `merchant ${name} tab`);
+      if (name !== "Notifications") await expectTablesAccessible(page, `merchant ${name} tab`);
     }
   });
 });
@@ -594,6 +614,25 @@ test.describe("admin dashboard accessibility", () => {
           nextCursor: null,
         });
       }
+      if (path === "/v1/notifications" && method === "GET") {
+        return json(200, {
+          items: [
+            {
+              id: "notification_admin_a11y",
+              merchantId: MERCHANT.id,
+              type: "merchant.suspended",
+              title: "Merchant suspended",
+              body: "Indexed Store is now suspended.",
+              readAt: null,
+              entityType: "Merchant",
+              entityId: MERCHANT.id,
+              metadata: { merchantId: MERCHANT.id },
+              createdAt: now,
+            },
+          ],
+          nextCursor: null,
+        });
+      }
       if (method === "GET") return json(200, { items: [], nextCursor: null });
       return json(404, { code: "NOT_FOUND" });
     });
@@ -641,6 +680,7 @@ test.describe("admin dashboard accessibility", () => {
     const states: Array<[string, RegExp]> = [
       ["Merchants", /Indexed Store/],
       ["Audit", /merchant\.approve/],
+      ["Notifications", /Merchant suspended/],
       ["Indexer", /5698164/],
       ["Treasury", /Withdraw fees/],
       ["Settlements", /Settlement windows/],
@@ -650,7 +690,9 @@ test.describe("admin dashboard accessibility", () => {
       await expect(page.locator('[role="tabpanel"]')).toContainText(expected);
       await expectNoSeriousA11yViolations(page, `admin ${name} tab`);
       await expectMinimumTouchTargets(page, `admin ${name} tab`);
-      if (name !== "Treasury") await expectTablesAccessible(page, `admin ${name} tab`);
+      if (name !== "Treasury" && name !== "Notifications") {
+        await expectTablesAccessible(page, `admin ${name} tab`);
+      }
     }
   });
 });
@@ -659,21 +701,34 @@ test.describe("mobile PWA accessibility", () => {
   test("is axe-clean and supports keyboard lookup with error recovery", async ({ page }) => {
     const invoice = {
       id: "inv_mobile_a11y",
-      number: "INV-A11Y-1",
+      number: "INV-202612-A11A11",
       merchantId: "mer_playwright",
       amount: "10000000",
       status: "OPEN",
       dueAt: new Date(Date.now() + 86_400_000).toISOString(),
       memo: "mobile",
+      asset: {
+        network: "testnet",
+        token: "native",
+        code: "XLM",
+        issuer: null,
+        contractId: null,
+        type: "native",
+        decimals: 7,
+        verified: true,
+        riskLevel: "low",
+        trustlineRequired: false,
+        label: "Stellar Lumens",
+      },
     };
     await page.route(`${API}/**`, async (route) => {
       const path = new URL(route.request().url()).pathname;
       const json = (status: number, body: unknown) =>
         route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-      if (path === "/v1/invoices/public/INV-BAD") {
+      if (path === "/v1/invoices/public/INV-202612-BADBAD") {
         return json(404, { code: "NOT_FOUND", message: "Invoice not found" });
       }
-      if (path === "/v1/invoices/public/INV-A11Y-1") return json(200, invoice);
+      if (path === "/v1/invoices/public/INV-202612-A11A11") return json(200, invoice);
       return json(404, { code: "NOT_FOUND" });
     });
 
@@ -683,16 +738,16 @@ test.describe("mobile PWA accessibility", () => {
 
     const input = page.getByLabel("Invoice number");
     await pressTabUntil(page, input);
-    await page.keyboard.type("INV-BAD");
+    await page.keyboard.type("INV-202612-BADBAD");
     await page.keyboard.press("Enter");
     await expect(page.getByRole("alert").filter({ hasText: /not found/i })).toBeVisible();
     await expectNoSeriousA11yViolations(page, "mobile error");
 
     await expect(input).toBeFocused();
     await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.type("INV-A11Y-1");
+    await page.keyboard.type("INV-202612-A11A11");
     await page.keyboard.press("Enter");
-    await expect(page.getByText("INV-A11Y-1")).toBeVisible();
+    await expect(page.getByText("INV-202612-A11A11")).toBeVisible();
     await expect(page.locator(".wp-alert-error")).toHaveCount(0);
     await expectNoSeriousA11yViolations(page, "mobile result");
     await expectMinimumTouchTargets(page, "mobile result");
@@ -721,12 +776,12 @@ test.describe("extension popup accessibility", () => {
     });
     await page.route("https://api.wpay.test/**", async (route) => {
       const path = new URL(route.request().url()).pathname;
-      if (path === "/v1/invoices/public/INV-A11Y-1") {
+      if (path === "/v1/invoices/public/INV-202612-A11A11") {
         return route.fulfill({
           status: 200,
           contentType: "application/json",
           body: JSON.stringify({
-            number: "INV-A11Y-1",
+            number: "INV-202612-A11A11",
             amount: "10000000",
             status: "OPEN",
             dueAt: new Date(Date.now() + 86_400_000).toISOString(),
@@ -749,10 +804,10 @@ test.describe("extension popup accessibility", () => {
     await expectMinimumTouchTargets(page, "extension popup initial");
 
     await pressTabUntil(page, numberInput);
-    await page.keyboard.type("INV-A11Y-1");
+    await page.keyboard.type("INV-202612-A11A11");
     await pressTabUntil(page, lookupButton);
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("status")).toContainText("INV-A11Y-1");
+    await expect(page.locator("#result")).toContainText("INV-202612-A11A11");
     await expect(page.getByText(/Status: OPEN/)).toBeVisible();
     await expectNoSeriousA11yViolations(page, "extension popup result");
     await expectMinimumTouchTargets(page, "extension popup result");

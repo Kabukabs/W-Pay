@@ -34,6 +34,7 @@ const MIGRATIONS = [
   "0007_indexer_cursor",
   "0008_settlement_automation",
   "0009_payment_links",
+  "0010_notification_events",
 ] as const;
 
 const ID = {
@@ -1461,6 +1462,111 @@ describe.skipIf(!connectionString)("PostgreSQL migration regression", () => {
         ID.invoice,
       );
       assert.equal(detached[0]?.paymentLinkId, null);
+    });
+  });
+
+  it("0010_notification_events adds lifecycle metadata, dedupe, and inbox indexes", async () => {
+    const stage = "0010_notification_events";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("notification columns and indexes exist", async () => {
+      await assertColumn("Notification", "type", {
+        dataType: "text",
+        nullable: false,
+        defaultIncludes: "'general'",
+      });
+      await assertColumn("Notification", "entityType", { dataType: "text", nullable: true });
+      await assertColumn("Notification", "entityId", { dataType: "text", nullable: true });
+      await assertColumn("Notification", "metadata", { dataType: "jsonb", nullable: true });
+      await assertColumn("Notification", "dedupeKey", { dataType: "text", nullable: true });
+      await assertIndexes(
+        "Notification",
+        "Notification_dedupeKey_key",
+        "Notification_userId_readAt_idx",
+        "Notification_entityType_entityId_idx",
+      );
+      await assertForeignKey("Notification", "Notification_userId_fkey");
+      await assertForeignKey("Notification", "Notification_merchantId_fkey");
+    });
+    await check("existing notifications default safely and new fields persist", async () => {
+      const seeded = await rows<{
+        type: string;
+        entityType: unknown;
+        entityId: unknown;
+        metadata: unknown;
+        dedupeKey: unknown;
+      }>(
+        `SELECT "type", "entityType", "entityId", "metadata", "dedupeKey"
+           FROM "Notification"
+          WHERE "id" = $1`,
+        ID.notification,
+      );
+      assert.equal(seeded[0]?.type, "general");
+      assert.equal(seeded[0]?.entityType, null);
+      assert.equal(seeded[0]?.entityId, null);
+      assert.equal(seeded[0]?.metadata, null);
+      assert.equal(seeded[0]?.dedupeKey, null);
+
+      await insertRow(
+        "Notification",
+        {
+          id: "temp_notification_event",
+          userId: ID.user,
+          merchantId: ID.merchant,
+          channel: "in_app",
+          type: "payment.settled",
+          title: "Payment settled",
+          body: "Payment event",
+          entityType: "Payment",
+          entityId: ID.payment,
+          metadata: JSON.stringify({ paymentId: ID.payment, amount: "1000000" }),
+          dedupeKey: "payment.settled:seed_payment_1:seed_tx",
+          readAt: null,
+          createdAt: T,
+        },
+        { metadata: "jsonb" },
+      );
+      const stored = await rows<{ type: string; metadata: unknown; dedupeKey: string }>(
+        `SELECT "type", "metadata", "dedupeKey"
+           FROM "Notification"
+          WHERE "id" = 'temp_notification_event'`,
+      );
+      assert.equal(stored[0]?.type, "payment.settled");
+      assert.deepEqual(stored[0]?.metadata, {
+        paymentId: ID.payment,
+        amount: "1000000",
+      });
+      assert.equal(stored[0]?.dedupeKey, "payment.settled:seed_payment_1:seed_tx");
+
+      await expectRejected(
+        "duplicate notification dedupeKey",
+        () =>
+          insertRow("Notification", {
+            id: "temp_notification_duplicate",
+            channel: "in_app",
+            type: "payment.settled",
+            title: "Duplicate",
+            body: "Duplicate dedupe",
+            dedupeKey: "payment.settled:seed_payment_1:seed_tx",
+            readAt: null,
+            createdAt: T,
+          }),
+        /unique|duplicate key|already exists/i,
+      );
+      await insertRow("Notification", {
+        id: "temp_notification_null_dedupe",
+        channel: "in_app",
+        title: "No dedupe",
+        body: "Null dedupe keys are not constrained",
+        dedupeKey: null,
+        readAt: null,
+        createdAt: T,
+      });
+      const defaults = await rows<{ type: string }>(
+        `SELECT "type" FROM "Notification" WHERE "id" = 'temp_notification_null_dedupe'`,
+      );
+      assert.equal(defaults[0]?.type, "general");
     });
   });
 

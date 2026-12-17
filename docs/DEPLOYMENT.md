@@ -78,11 +78,14 @@ pnpm db:migrate     # prisma migrate deploy
 
 Run migrations before rolling pods. Take a backup first; a failed migration is
 not automatically reversible. Seed only the first time. The repository currently
-has 9 migrations: `0008_settlement_automation` adds settlement batch/entry
-columns and indexes, and `0009_payment_links` adds payment links plus the
-nullable `Invoice.paymentLinkId` link. Both are additive. The hosted Vercel/Neon
-deployment was last migrated at 7, so `0008` and `0009` are pending; run
-`pnpm db:migrate` against Neon before deploying the API code that uses them.
+has 10 migrations: `0008_settlement_automation` adds settlement batch/entry
+columns and indexes, `0009_payment_links` adds payment links plus the nullable
+`Invoice.paymentLinkId` link, and `0010_notification_events` adds notification
+event metadata, the dedupe key and inbox indexes (`type`, `entityType`,
+`entityId`, `metadata`, `dedupeKey`). These migrations are additive. The hosted
+Vercel/Neon deployment was last migrated at 7, so `0008`, `0009` and `0010` are
+pending; run `pnpm db:migrate` against Neon before deploying the API code that
+uses them.
 
 Migration 0008 was validated locally on 2026-11-22 against PostgreSQL 16 through
 the real Prisma runner: migrations 0001–0007 were deployed, representative
@@ -104,7 +107,7 @@ authorization that are not available in this workspace:
 DATABASE_URL='postgresql://<owner>@<neon-host>/<db>?sslmode=require' pnpm db:migrate
 ```
 
-Then confirm 9 applied migrations and redeploy the API before calling any
+Then confirm 10 applied migrations and redeploy the API before calling any
 settlement-automation or payment-link/asset endpoint. Do not mark the hosted
 migration complete until that command succeeds and the deployed API stops
 returning `404` for the new routes.

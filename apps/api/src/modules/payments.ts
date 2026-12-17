@@ -23,7 +23,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma } from "@wpay/database";
+import { Prisma, createNotification } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -277,6 +277,24 @@ export class PaymentsService {
 
     const outcome = await this.soroban.gateway.awaitTransaction(txHash, 60_000);
     if (outcome.status !== "SUCCESS") {
+      if (outcome.status === "FAILED") {
+        await createNotification(this.prisma, {
+          type: "payment.failed",
+          title: "Payment failed",
+          body: `Payment ${row.id} failed on-chain in transaction ${txHash.slice(0, 12)}…`,
+          merchantId: row.merchantId,
+          entityType: "Payment",
+          entityId: row.id,
+          metadata: {
+            paymentId: row.id,
+            merchantId: row.merchantId,
+            txHash,
+            status: outcome.status,
+            amount: row.amount.toString(),
+          },
+          dedupeKey: `payment.failed:${row.id}:${txHash}`,
+        });
+      }
       throw new BadRequestException(`transaction is not successful (${outcome.status})`);
     }
     const verified = await this.soroban.verifyPaymentTransaction(txHash, outcome.ledger, {
@@ -374,6 +392,56 @@ export class PaymentsService {
         txHash,
         contractPaymentId: verified.contractPaymentId.toString(),
       });
+
+      // A confirmed payment can settle an invoice linked by memo or contract id.
+      const linkedInvoices =
+        typeof this.prisma.invoice?.findMany === "function"
+          ? await this.prisma.invoice
+              .findMany({
+                where: { OR: [{ paymentId: updated.id }, { txHash }] },
+                select: { id: true, number: true, merchantId: true, amount: true },
+              })
+              .catch(() => [])
+          : [];
+      await createNotification(this.prisma, {
+        type: "payment.settled",
+        title: "Payment settled",
+        body: `Payment ${updated.id} for ${updated.amount.toString()} stroops settled.`,
+        merchantId: updated.merchantId,
+        entityType: "Payment",
+        entityId: updated.id,
+        metadata: {
+          paymentId: updated.id,
+          merchantId: updated.merchantId,
+          amount: updated.amount.toString(),
+          fee: updated.fee.toString(),
+          net: updated.net.toString(),
+          txHash,
+          contractPaymentId: verified.contractPaymentId.toString(),
+          ledger: outcome.ledger,
+          invoiceIds: linkedInvoices.map((invoice) => invoice.id),
+        },
+        dedupeKey: `payment.settled:${updated.id}:${txHash}`,
+      });
+      for (const invoice of linkedInvoices) {
+        await createNotification(this.prisma, {
+          type: "invoice.paid",
+          title: "Invoice paid",
+          body: `Invoice ${invoice.number} was paid by payment ${updated.id}.`,
+          merchantId: invoice.merchantId,
+          entityType: "Invoice",
+          entityId: invoice.id,
+          metadata: {
+            invoiceId: invoice.id,
+            number: invoice.number,
+            merchantId: invoice.merchantId,
+            paymentId: updated.id,
+            amount: invoice.amount.toString(),
+            txHash,
+          },
+          dedupeKey: `invoice.paid:${invoice.id}:${txHash}`,
+        });
+      }
       return toPaymentRecord(updated);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {

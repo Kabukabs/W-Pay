@@ -27,7 +27,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize, describeAsset, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma } from "@wpay/database";
+import { Prisma, createNotification } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -222,6 +222,21 @@ export class InvoicesService {
       throw new ConflictException("only open invoices can be cancelled");
     }
     await this.audit.record(user, "invoice.cancelled", "Invoice", id, {});
+    await createNotification(this.prisma, {
+      type: "invoice.cancelled",
+      title: "Invoice cancelled",
+      body: `Invoice ${row.number} was cancelled.`,
+      merchantId: row.merchantId,
+      entityType: "Invoice",
+      entityId: id,
+      metadata: {
+        invoiceId: id,
+        number: row.number,
+        merchantId: row.merchantId,
+        amount: row.amount.toString(),
+      },
+      dedupeKey: `invoice.cancelled:${id}`,
+    });
     return toInvoiceRecord(await this.prisma.invoice.findUniqueOrThrow({ where: { id } }));
   }
 
@@ -235,10 +250,28 @@ export class InvoicesService {
     if (row.status !== "OPEN") throw new ConflictException("invoice is not open");
     if (row.dueAt.getTime() < Date.now()) {
       // Persist the expiry so public listings stop advertising a payable invoice.
-      await this.prisma.invoice.updateMany({
+      const expired = await this.prisma.invoice.updateMany({
         where: { id: row.id, status: "OPEN" },
         data: { status: "EXPIRED" },
       });
+      if (expired.count > 0) {
+        await createNotification(this.prisma, {
+          type: "invoice.expired",
+          title: "Invoice expired",
+          body: `Invoice ${row.number} expired without payment.`,
+          merchantId: row.merchantId,
+          entityType: "Invoice",
+          entityId: row.id,
+          metadata: {
+            invoiceId: row.id,
+            number: row.number,
+            merchantId: row.merchantId,
+            dueAt: row.dueAt.toISOString(),
+            amount: row.amount.toString(),
+          },
+          dedupeKey: `invoice.expired:${row.id}`,
+        });
+      }
       throw new ConflictException("invoice has expired");
     }
     if (!this.soroban.has("paymentRouter")) {
@@ -339,15 +372,40 @@ export class InvoicesService {
     // payment submitted before the deadline remains valid even if the customer
     // waits to confirm it.
     if (verified.createdAt && verified.createdAt.getTime() > row.dueAt.getTime()) {
-      await this.prisma.invoice.updateMany({
+      const expired = await this.prisma.invoice.updateMany({
         where: { id: row.id, status: "OPEN" },
         data: { status: "EXPIRED" },
       });
+      if (expired.count > 0) {
+        await createNotification(this.prisma, {
+          type: "invoice.expired",
+          title: "Invoice expired",
+          body: `Invoice ${row.number} expired before payment was submitted.`,
+          merchantId: row.merchantId,
+          entityType: "Invoice",
+          entityId: row.id,
+          metadata: {
+            invoiceId: row.id,
+            number: row.number,
+            merchantId: row.merchantId,
+            dueAt: row.dueAt.toISOString(),
+            amount: row.amount.toString(),
+            txHash,
+          },
+          dedupeKey: `invoice.expired:${row.id}`,
+        });
+      }
       throw new BadRequestException("payment was submitted after the invoice expired");
     }
 
     try {
-      const updated = await this.prisma.$transaction(async (tx) => {
+      const finalized = await this.prisma.$transaction(
+        async (
+          tx,
+        ): Promise<{
+          invoice: InvoiceRow;
+          settledPayment: { id: string; merchantId: string; amount: bigint } | null;
+        }> => {
         let payment = await tx.payment.findFirst({
           where: {
             OR: [{ txHash }, { contractPaymentId: verified.contractPaymentId }],
@@ -365,6 +423,7 @@ export class InvoicesService {
         if (payment?.status === "SETTLED" && payment.txHash !== txHash) {
           throw new ConflictException("transaction is already linked to another payment");
         }
+        let settledPayment: { id: string; merchantId: string; amount: bigint } | null = null;
         if (!payment) {
           const candidates = await tx.payment.findMany({
             where: {
@@ -381,7 +440,7 @@ export class InvoicesService {
           payment = candidates.length === 1 ? candidates[0]! : null;
         }
         if (payment && payment.status === "PENDING") {
-          await tx.payment.updateMany({
+          const claimedPayment = await tx.payment.updateMany({
             where: { id: payment.id, status: "PENDING" },
             data: {
               status: "SETTLED",
@@ -395,6 +454,13 @@ export class InvoicesService {
             },
           });
           payment = await tx.payment.findUniqueOrThrow({ where: { id: payment.id } });
+          if (claimedPayment.count > 0) {
+            settledPayment = {
+              id: payment.id,
+              merchantId: payment.merchantId,
+              amount: payment.amount,
+            };
+          }
         } else if (!payment) {
           payment = await tx.payment.create({
             data: {
@@ -413,6 +479,11 @@ export class InvoicesService {
               settledAt: new Date(),
             },
           });
+          settledPayment = {
+            id: payment.id,
+            merchantId: payment.merchantId,
+            amount: payment.amount,
+          };
         }
         const marked = await tx.invoice.updateMany({
           where: { id: row.id, status: "OPEN" },
@@ -426,16 +497,59 @@ export class InvoicesService {
         });
         if (marked.count === 0) {
           const current = await tx.invoice.findUniqueOrThrow({ where: { id: row.id } });
-          if (current.status === "PAID" && current.txHash === txHash) return current;
+          if (current.status === "PAID" && current.txHash === txHash) {
+            return { invoice: current, settledPayment: null };
+          }
           throw new ConflictException("invoice was finalised by another transaction");
         }
-        return tx.invoice.findUniqueOrThrow({ where: { id: row.id } });
+        return {
+          invoice: await tx.invoice.findUniqueOrThrow({ where: { id: row.id } }),
+          settledPayment,
+        };
       });
       await this.audit.record(null, "invoice.paid", "Invoice", row.id, {
         txHash,
         contractPaymentId: verified.contractPaymentId.toString(),
+        ...(finalized.settledPayment ? { paymentId: finalized.settledPayment.id } : {}),
       });
-      return toInvoiceRecord(updated);
+      await createNotification(this.prisma, {
+        type: "invoice.paid",
+        title: "Invoice paid",
+        body: `Invoice ${row.number} was paid in transaction ${txHash.slice(0, 12)}…`,
+        merchantId: row.merchantId,
+        entityType: "Invoice",
+        entityId: row.id,
+        metadata: {
+          invoiceId: row.id,
+          number: row.number,
+          merchantId: row.merchantId,
+          amount: row.amount.toString(),
+          paymentId: finalized.invoice.paymentId,
+          txHash,
+          contractPaymentId: verified.contractPaymentId.toString(),
+        },
+        dedupeKey: `invoice.paid:${row.id}:${txHash}`,
+      });
+      if (finalized.settledPayment) {
+        await createNotification(this.prisma, {
+          type: "payment.settled",
+          title: "Payment settled",
+          body: `Payment ${finalized.settledPayment.id} for ${finalized.settledPayment.amount.toString()} stroops settled.`,
+          merchantId: finalized.settledPayment.merchantId,
+          entityType: "Payment",
+          entityId: finalized.settledPayment.id,
+          metadata: {
+            paymentId: finalized.settledPayment.id,
+            merchantId: finalized.settledPayment.merchantId,
+            amount: finalized.settledPayment.amount.toString(),
+            invoiceId: row.id,
+            txHash,
+            contractPaymentId: verified.contractPaymentId.toString(),
+          },
+          dedupeKey: `payment.settled:${finalized.settledPayment.id}:${txHash}`,
+        });
+      }
+      return toInvoiceRecord(finalized.invoice);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
         throw new ConflictException("transaction or contract payment id is already linked");

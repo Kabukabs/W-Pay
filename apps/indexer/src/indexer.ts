@@ -1,6 +1,6 @@
 import { rpc } from "@stellar/stellar-sdk";
 import type { ContractName } from "@wpay/config";
-import { Prisma, type PrismaClient } from "@wpay/database";
+import { Prisma, createNotification, type NotificationInput, type PrismaClient } from "@wpay/database";
 import {
   decodeEvent,
   eventPayload,
@@ -183,6 +183,30 @@ export class Indexer {
     return results;
   }
 
+  /**
+   * Persists notifications collected inside a committed projection transaction.
+   * Every draft is best-effort: notification failures are logged and never
+   * roll back a projection or stop the checkpoint from advancing.
+   */
+  private async emitNotifications(drafts: NotificationInput[]): Promise<void> {
+    if (drafts.length === 0) return;
+    const seen = new Set<string>();
+    for (const draft of drafts) {
+      if (draft.dedupeKey) {
+        if (seen.has(draft.dedupeKey)) continue;
+        seen.add(draft.dedupeKey);
+      }
+      try {
+        const result = await createNotification(this.prisma, draft);
+        if (result.skipped && !result.deduped) {
+          this.log(`notification ${draft.type} was skipped`);
+        }
+      } catch (error) {
+        this.log(`notification ${draft.type} failed: ${safeErrorMessage(error)}`);
+      }
+    }
+  }
+
   /** Last durable ledger for a contract, without letting a lookup error escape. */
   private async currentCheckpointLedger(contractId: string): Promise<number | null> {
     try {
@@ -215,9 +239,13 @@ export class Indexer {
     let resolved = 0;
     for (const row of rows) {
       const projection = row.projection as unknown as Projection;
+      const drafts: NotificationInput[] = [];
       try {
-        const applied = await this.prisma.$transaction((tx) => applyProjection(tx, projection));
+        const applied = await this.prisma.$transaction((tx) =>
+          applyProjection(tx, projection, (draft) => drafts.push(draft)),
+        );
         if (applied) {
+          await this.emitNotifications(drafts);
           await this.prisma.indexerFailure.update({
             where: { id: row.id },
             data: { resolvedAt: new Date(), attempts: { increment: 1 }, reason: "resolved on retry" },
@@ -306,6 +334,7 @@ export class Indexer {
         }
       }
 
+      const drafts: NotificationInput[] = [];
       try {
         const didApply = await this.prisma.$transaction(async (tx) => {
           await tx.indexedEvent.create({
@@ -332,7 +361,7 @@ export class Indexer {
             return false;
           }
           if (!projection) return false;
-          const didApply = await applyProjection(tx, projection);
+          const didApply = await applyProjection(tx, projection, (draft) => drafts.push(draft));
           if (!didApply) {
             await tx.indexerFailure.create({
               data: {
@@ -348,6 +377,7 @@ export class Indexer {
           }
           return didApply;
         });
+        if (didApply) await this.emitNotifications(drafts);
         inserted += 1;
         if (didApply) {
           applied += 1;
@@ -687,9 +717,12 @@ export function retainedLedgerRange(message: string): { oldest: number; latest: 
   return { oldest, latest };
 }
 
+export type NotificationCollector = (draft: NotificationInput) => void;
+
 async function applyPaymentSettled(
   tx: Prisma.TransactionClient,
   p: Extract<Projection, { type: "payment.settled" }>,
+  notify?: NotificationCollector,
 ): Promise<boolean> {
   if (!p.amount) return false;
   const amount = BigInt(p.amount);
@@ -746,6 +779,26 @@ async function applyPaymentSettled(
     },
   });
 
+  notify?.({
+    type: "payment.settled",
+    title: "Payment settled",
+    body: `Payment ${payment.id} settled for ${amount.toString()} base units.`,
+    merchantId: payment.merchantId,
+    entityType: "Payment",
+    entityId: payment.id,
+    metadata: {
+      paymentId: payment.id,
+      merchantId: payment.merchantId,
+      txHash: p.txHash,
+      contractPaymentId: contractPaymentId.toString(),
+      ledger: p.ledger,
+      amount: amount.toString(),
+      fee: fee.toString(),
+      net: payment.net.toString(),
+    },
+    dedupeKey: `payment.settled:${payment.id}:${p.txHash}`,
+  });
+
   // The event carries no token, so invoice ownership is checked against the
   // local payment row. This prevents a merchant-chosen memo from settling
   // another merchant's public invoice.
@@ -759,8 +812,9 @@ async function applyPaymentSettled(
         ],
       }
     : { status: "OPEN" as const };
+  let linkedInvoices = 0;
   if (payment.memo) {
-    await tx.invoice.updateMany({
+    const memoResult = await tx.invoice.updateMany({
       where: {
         number: payment.memo,
         merchantId: payment.merchantId,
@@ -777,8 +831,9 @@ async function applyPaymentSettled(
         txHash: p.txHash,
       },
     });
+    linkedInvoices += memoResult.count;
   }
-  await tx.invoice.updateMany({
+  const contractResult = await tx.invoice.updateMany({
     where: {
       contractPaymentId,
       merchantId: payment.merchantId,
@@ -794,16 +849,48 @@ async function applyPaymentSettled(
       txHash: p.txHash,
     },
   });
+  linkedInvoices += contractResult.count;
+
+  if (linkedInvoices > 0 && typeof tx.invoice.findMany === "function") {
+    const invoices = await tx.invoice.findMany({
+      where: {
+        txHash: p.txHash,
+        paymentId: payment.id,
+        merchantId: payment.merchantId,
+      },
+      select: { id: true, number: true, merchantId: true, amount: true },
+    });
+    for (const invoice of invoices) {
+      notify?.({
+        type: "invoice.paid",
+        title: "Invoice paid",
+        body: `Invoice ${invoice.number} was paid in full.`,
+        merchantId: invoice.merchantId,
+        entityType: "Invoice",
+        entityId: invoice.id,
+        metadata: {
+          invoiceId: invoice.id,
+          number: invoice.number,
+          merchantId: invoice.merchantId,
+          amount: invoice.amount.toString(),
+          paymentId: payment.id,
+          txHash: p.txHash,
+        },
+        dedupeKey: `invoice.paid:${invoice.id}:${p.txHash}`,
+      });
+    }
+  }
   return true;
 }
 
 export async function applyProjection(
   tx: Prisma.TransactionClient,
   projection: Projection,
+  notify?: NotificationCollector,
 ): Promise<boolean> {
   switch (projection.type) {
     case "payment.settled":
-      return applyPaymentSettled(tx, projection);
+      return applyPaymentSettled(tx, projection, notify);
 
     case "payment.refunded": {
       const payment = await tx.payment.findUnique({
@@ -849,26 +936,72 @@ export async function applyProjection(
           txHash: projection.txHash,
         },
       });
+      notify?.({
+        type: "refund.requested",
+        title: "Refund requested",
+        body: `A refund of ${refund.amount.toString()} was requested for payment ${refund.paymentId}.`,
+        merchantId: refund.merchantId,
+        entityType: "Refund",
+        entityId: refund.id,
+        metadata: {
+          refundId: refund.id,
+          paymentId: refund.paymentId,
+          merchantId: refund.merchantId,
+          amount: refund.amount.toString(),
+          reason: refund.reason,
+          contractRefundId: projection.contractRefundId,
+          txHash: projection.txHash,
+        },
+        dedupeKey: `refund.requested:${refund.id}`,
+      });
       return true;
     }
 
     case "refund.approved":
     case "refund.rejected": {
       const target = projection.type === "refund.approved" ? "APPROVED" : "REJECTED";
+      const contractRefundId = BigInt(projection.contractRefundId);
+      const candidates = await tx.refund.findMany({
+        where: { contractRefundId, status: "PENDING" },
+        take: 2,
+      });
+      const refund = single(candidates);
       const result = await tx.refund.updateMany({
         // Only a pending refund can be decided; a retried old decision must
         // not overwrite the decision that actually landed on chain.
-        where: { contractRefundId: BigInt(projection.contractRefundId), status: "PENDING" },
+        where: { contractRefundId, status: "PENDING" },
         data: {
           status: target,
           txHash: projection.txHash,
           decidedAt: new Date(),
         },
       });
-      if (result.count > 0) return true;
+      if (result.count > 0) {
+        if (refund) {
+          const approved = projection.type === "refund.approved";
+          notify?.({
+            type: projection.type,
+            title: approved ? "Refund approved" : "Refund rejected",
+            body: `A refund of ${refund.amount.toString()} for payment ${refund.paymentId} was ${approved ? "approved" : "rejected"}.`,
+            merchantId: refund.merchantId,
+            entityType: "Refund",
+            entityId: refund.id,
+            metadata: {
+              refundId: refund.id,
+              paymentId: refund.paymentId,
+              merchantId: refund.merchantId,
+              amount: refund.amount.toString(),
+              contractRefundId: projection.contractRefundId,
+              txHash: projection.txHash,
+            },
+            dedupeKey: `${projection.type}:${refund.id}`,
+          });
+        }
+        return true;
+      }
       const existing = await tx.refund.count({
         where: {
-          contractRefundId: BigInt(projection.contractRefundId),
+          contractRefundId,
           status: { in: ["APPROVED", "REJECTED"] },
         },
       });
@@ -899,11 +1032,31 @@ export async function applyProjection(
           status: "FUNDED",
         },
       });
+      notify?.({
+        type: "escrow.funded",
+        title: "Escrow funded",
+        body: `Escrow ${escrow.id} is now funded.`,
+        merchantId: escrow.merchantId,
+        entityType: "Escrow",
+        entityId: escrow.id,
+        metadata: {
+          escrowId: escrow.id,
+          merchantId: escrow.merchantId,
+          payerAddress: escrow.payerAddress,
+          payeeAddress: escrow.payeeAddress,
+          arbiterAddress: escrow.arbiterAddress,
+          amount: escrow.amount.toString(),
+          contractEscrowId: projection.contractEscrowId,
+          txHash: projection.txHash,
+        },
+        dedupeKey: `escrow.funded:${escrow.id}:${projection.txHash}`,
+      });
       return true;
     }
 
     case "escrow.status": {
       const contractEscrowId = BigInt(projection.contractEscrowId);
+      const escrow = await tx.escrow.findUnique({ where: { contractEscrowId } });
       // A dispute can resolve, but a terminal payout can never move again.
       const allowedFrom = projection.status === "DISPUTED"
         ? (["CREATED", "FUNDED"] as const)
@@ -912,7 +1065,49 @@ export async function applyProjection(
         where: { contractEscrowId, status: { in: [...allowedFrom] } },
         data: { status: projection.status, txHash: projection.txHash },
       });
-      if (result.count > 0) return true;
+      if (result.count > 0) {
+        if (escrow) {
+          const resolved = projection.resolved === true || escrow.status === "DISPUTED";
+          const eventType = resolved
+            ? "escrow.resolved"
+            : projection.status === "RELEASED"
+              ? "escrow.released"
+              : projection.status === "REFUNDED"
+                ? "escrow.refunded"
+                : "escrow.disputed";
+          const label =
+            eventType === "escrow.resolved"
+              ? "Escrow dispute resolved"
+              : eventType === "escrow.released"
+                ? "Escrow released"
+                : eventType === "escrow.refunded"
+                  ? "Escrow refunded"
+                  : "Escrow disputed";
+          notify?.({
+            type: eventType,
+            title: label,
+            body: `Escrow ${escrow.id} moved from ${escrow.status.toLowerCase()} to ${projection.status.toLowerCase()}.`,
+            merchantId: escrow.merchantId,
+            entityType: "Escrow",
+            entityId: escrow.id,
+            metadata: {
+              escrowId: escrow.id,
+              merchantId: escrow.merchantId,
+              contractEscrowId: projection.contractEscrowId,
+              previousStatus: escrow.status,
+              status: projection.status,
+              resolved,
+              amount: escrow.amount.toString(),
+              payerAddress: escrow.payerAddress,
+              payeeAddress: escrow.payeeAddress,
+              arbiterAddress: escrow.arbiterAddress,
+              txHash: projection.txHash,
+            },
+            dedupeKey: `${eventType}:${escrow.id}:${projection.txHash}`,
+          });
+        }
+        return true;
+      }
       // An old failure for a transition that already advanced must resolve,
       // not fail forever.
       return (
@@ -977,17 +1172,62 @@ export async function applyProjection(
             : invoice.contractPaymentId,
         },
       });
+      notify?.({
+        type: "invoice.paid",
+        title: "Invoice paid",
+        body: `Invoice ${invoice.number} was paid in full.`,
+        merchantId: invoice.merchantId,
+        entityType: "Invoice",
+        entityId: invoice.id,
+        metadata: {
+          invoiceId: invoice.id,
+          number: invoice.number,
+          merchantId: invoice.merchantId,
+          amount: invoice.amount.toString(),
+          paymentId,
+          txHash: projection.txHash,
+          contractInvoiceId: projection.contractInvoiceId,
+          ...(projection.contractPaymentId
+            ? { contractPaymentId: projection.contractPaymentId }
+            : {}),
+        },
+        dedupeKey: `invoice.paid:${invoice.id}:${projection.txHash}`,
+      });
       return true;
     }
 
     case "invoice.status": {
       const contractInvoiceId = BigInt(projection.contractInvoiceId);
+      const invoice = await tx.invoice.findUnique({ where: { contractInvoiceId } });
       const result = await tx.invoice.updateMany({
         // Cancellation/expiry cannot undo a settled invoice.
         where: { contractInvoiceId, status: "OPEN" },
         data: { status: projection.status, txHash: projection.txHash },
       });
-      if (result.count > 0) return true;
+      if (result.count > 0) {
+        if (invoice) {
+          const eventType = `invoice.${projection.status.toLowerCase()}`;
+          notify?.({
+            type: eventType,
+            title: projection.status === "CANCELLED" ? "Invoice cancelled" : "Invoice expired",
+            body: `Invoice ${invoice.number} is now ${projection.status.toLowerCase()}.`,
+            merchantId: invoice.merchantId,
+            entityType: "Invoice",
+            entityId: invoice.id,
+            metadata: {
+              invoiceId: invoice.id,
+              number: invoice.number,
+              merchantId: invoice.merchantId,
+              amount: invoice.amount.toString(),
+              status: projection.status,
+              contractInvoiceId: projection.contractInvoiceId,
+              txHash: projection.txHash,
+            },
+            dedupeKey: `${eventType}:${invoice.id}`,
+          });
+        }
+        return true;
+      }
       const settled = await tx.invoice.count({
         where: {
           contractInvoiceId,
@@ -1184,6 +1424,7 @@ export async function applyProjection(
 
     case "merchant.status": {
       const registryId = BigInt(projection.registryId);
+      const merchant = await tx.merchant.findUnique({ where: { registryId } });
       // Closed is terminal. Approval/reactivation may only leave the states the
       // registry contract permits, so a replayed event cannot regress a close.
       const allowedFrom =
@@ -1196,7 +1437,43 @@ export async function applyProjection(
         where: { registryId, status: { in: [...allowedFrom] } },
         data: { status: projection.status },
       });
-      if (result.count > 0) return true;
+      if (result.count > 0) {
+        if (merchant) {
+          const eventType =
+            projection.status === "SUSPENDED"
+              ? "merchant.suspended"
+              : projection.status === "CLOSED"
+                ? "merchant.closed"
+                : merchant.status === "SUSPENDED"
+                  ? "merchant.reactivated"
+                  : "merchant.approved";
+          const label =
+            eventType === "merchant.suspended"
+              ? "Merchant suspended"
+              : eventType === "merchant.closed"
+                ? "Merchant closed"
+                : eventType === "merchant.reactivated"
+                  ? "Merchant reactivated"
+                  : "Merchant approved";
+          notify?.({
+            type: eventType,
+            title: label,
+            body: `${merchant.name} is now ${projection.status.toLowerCase()}.`,
+            merchantId: merchant.id,
+            entityType: "Merchant",
+            entityId: merchant.id,
+            metadata: {
+              merchantId: merchant.id,
+              registryId: projection.registryId,
+              previousStatus: merchant.status,
+              status: projection.status,
+              txHash: projection.txHash,
+            },
+            dedupeKey: `${eventType}:${merchant.id}:${projection.txHash}`,
+          });
+        }
+        return true;
+      }
       return (
         (await tx.merchant.count({
           where: { registryId, status: projection.status },

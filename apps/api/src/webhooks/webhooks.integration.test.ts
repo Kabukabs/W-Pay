@@ -29,6 +29,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   let baseUrl = "";
   let merchantId = "";
   let userId = "";
+  let outsiderId = "";
 
   /** Responses the fake merchant endpoint returns, in order. */
   let responses: number[] = [200];
@@ -79,14 +80,20 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
       },
     });
     merchantId = merchant.id;
+
+    const outsider = await prisma.user.create({
+      data: { email: `outsider.${run}@wpay.test`, passwordHash: "x", role: "USER" },
+    });
+    outsiderId = outsider.id;
   }, 60_000);
 
   afterAll(async () => {
     if (!prisma) return;
     await prisma.webhookDelivery.deleteMany({ where: { endpoint: { merchantId } } });
     await prisma.webhookEndpoint.deleteMany({ where: { merchantId } });
+    await prisma.auditLog.deleteMany({ where: { actorId: { in: [userId, outsiderId] } } });
     await prisma.merchant.deleteMany({ where: { id: merchantId } });
-    await prisma.user.deleteMany({ where: { id: userId } });
+    await prisma.user.deleteMany({ where: { id: { in: [userId, outsiderId] } } });
     await new Promise<void>((resolve) => server?.close(() => resolve()));
   }, 60_000);
 
@@ -95,6 +102,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   beforeEach(async () => {
     await prisma.webhookDelivery.deleteMany({ where: { endpoint: { merchantId } } });
     await prisma.webhookEndpoint.deleteMany({ where: { merchantId } });
+    await prisma.auditLog.deleteMany({ where: { actorId: { in: [userId, outsiderId] } } });
     responses = [];
     captured.length = 0;
   });
@@ -266,7 +274,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     expect(await service.drain()).toBe(0);
   });
 
-  it("requeues a dead-lettered delivery through retry()", async () => {
+  it("requeues a dead-lettered delivery through retry(), preserving diagnostics and auditing the actor", async () => {
     const target = await endpoint();
     const row = await prisma.webhookDelivery.create({
       data: {
@@ -275,22 +283,137 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
         payload: { paymentId: "dlq" },
         status: "FAILED",
         attempts: 6,
+        responseStatus: 500,
         lastError: "HTTP 500",
         nextAttemptAt: new Date(),
       },
     });
+    const actor = { id: userId, role: "ADMIN", viaApiKey: false } as never;
 
-    const reset = await service.retry(
-      { id: userId, role: "ADMIN", viaApiKey: false } as never,
-      row.id,
-    );
+    const reset = await service.retry(actor, row.id);
     expect(reset.status).toBe("PENDING");
-    expect(reset.attempts).toBe(0);
+    expect(reset.attempts).toBe(6);
+    expect(reset.lastError).toBe("HTTP 500");
+    expect(reset.responseStatus).toBe(500);
+
+    // The retry is audited with the actor, delivery, endpoint and prior diagnostics.
+    const audit = await prisma.auditLog.findFirst({
+      where: { action: "webhook.delivery.retry", entityId: row.id, actorId: userId },
+    });
+    expect(audit?.entity).toBe("WebhookDelivery");
+    expect(audit?.metadata).toMatchObject({
+      deliveryId: row.id,
+      endpointId: target.id,
+      merchantId,
+      previous: { status: "FAILED", attempts: 6, lastError: "HTTP 500", responseStatus: 500 },
+    });
 
     responses = [200];
     expect(await service.drain()).toBe(1);
     const after = await prisma.webhookDelivery.findUnique({ where: { id: row.id } });
     expect(after?.status).toBe("DELIVERED");
+    expect(after?.attempts).toBe(7);
+  });
+
+  it("rejects retrying a DELIVERED delivery with 409 and leaves the row unchanged", async () => {
+    const target = await endpoint();
+    const deliveredAt = new Date("2026-12-01T00:01:00.000Z");
+    const row = await prisma.webhookDelivery.create({
+      data: {
+        endpointId: target.id,
+        event: "payment.settled",
+        payload: { paymentId: "done" },
+        status: "DELIVERED",
+        attempts: 1,
+        responseStatus: 200,
+        nextAttemptAt: new Date("2026-12-01T00:00:00.000Z"),
+        deliveredAt,
+      },
+    });
+    const actor = { id: userId, role: "ADMIN", viaApiKey: false } as never;
+
+    await expect(service.retry(actor, row.id)).rejects.toMatchObject({ status: 409 });
+    const after = await prisma.webhookDelivery.findUnique({ where: { id: row.id } });
+    expect(after?.status).toBe("DELIVERED");
+    expect(after?.attempts).toBe(1);
+    expect(after?.deliveredAt?.toISOString()).toBe(deliveredAt.toISOString());
+    expect(after?.nextAttemptAt.toISOString()).toBe("2026-12-01T00:00:00.000Z");
+    expect(await prisma.auditLog.count({ where: { action: "webhook.delivery.retry", entityId: row.id } })).toBe(0);
+  });
+
+  it("rejects retrying an in-flight PENDING delivery without clearing the claim timestamp", async () => {
+    const target = await endpoint();
+    const claim = new Date(Date.now() + 60_000);
+    const row = await prisma.webhookDelivery.create({
+      data: {
+        endpointId: target.id,
+        event: "payment.settled",
+        payload: { paymentId: "inflight" },
+        status: "PENDING",
+        attempts: 1,
+        lastError: "HTTP 500",
+        nextAttemptAt: claim,
+      },
+    });
+    const actor = { id: userId, role: "ADMIN", viaApiKey: false } as never;
+
+    await expect(service.retry(actor, row.id)).rejects.toMatchObject({ status: 409 });
+    const after = await prisma.webhookDelivery.findUnique({ where: { id: row.id } });
+    expect(after?.status).toBe("PENDING");
+    expect(after?.attempts).toBe(1);
+    expect(after?.lastError).toBe("HTTP 500");
+    expect(after?.nextAttemptAt.toISOString()).toBe(claim.toISOString());
+
+    // The claim is still in its lease, so a worker must not pick it up early or duplicate it.
+    responses = [200];
+    expect(await service.drain()).toBe(0);
+    expect(captured).toHaveLength(0);
+  });
+
+  it("allows only one concurrent retry to requeue and deliver a FAILED row once", async () => {
+    const target = await endpoint();
+    const row = await prisma.webhookDelivery.create({
+      data: {
+        endpointId: target.id,
+        event: "payment.settled",
+        payload: { paymentId: "concurrent" },
+        status: "FAILED",
+        attempts: 2,
+        lastError: "HTTP 500",
+        nextAttemptAt: new Date(),
+      },
+    });
+    const actor = { id: userId, role: "ADMIN", viaApiKey: false } as never;
+    responses = [200];
+
+    const results = await Promise.allSettled([
+      service.retry(actor, row.id),
+      service.retry(actor, row.id),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(await service.drain()).toBe(1);
+    expect(captured).toHaveLength(1);
+    const after = await prisma.webhookDelivery.findUnique({ where: { id: row.id } });
+    expect(after?.status).toBe("DELIVERED");
+  });
+
+  it("rejects retrying a delivery belonging to another merchant", async () => {
+    const target = await endpoint();
+    const row = await prisma.webhookDelivery.create({
+      data: {
+        endpointId: target.id,
+        event: "payment.settled",
+        payload: { paymentId: "other" },
+        status: "FAILED",
+        attempts: 2,
+        lastError: "HTTP 500",
+      },
+    });
+    const outsider = { id: outsiderId, role: "USER", viaApiKey: false } as never;
+    await expect(service.retry(outsider, row.id)).rejects.toMatchObject({ status: 403 });
+    const after = await prisma.webhookDelivery.findUnique({ where: { id: row.id } });
+    expect(after?.status).toBe("FAILED");
   });
 
   it("records a connection error as the failure reason", async () => {
