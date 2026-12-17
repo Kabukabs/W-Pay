@@ -12,6 +12,18 @@ import AssetSummary from "../components/AssetSummary";
 import QrBoundary from "../components/QrBoundary";
 import { assetLabel, explorerUrl, formatDate, shortAddress } from "../lib/checkout";
 import { safeHttpUrl } from "../lib/safe-url";
+import QrBoundary from "../components/QrBoundary";
+
+const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
+  ssr: false,
+  loading: () => (
+    <div className="checkout-qr">
+      <p className="wp-muted" role="status">
+        Loading QR code…
+      </p>
+    </div>
+  ),
+});
 
 const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
   ssr: false,

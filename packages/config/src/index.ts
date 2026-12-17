@@ -118,8 +118,16 @@ export const ServerEnvSchema = z.object({
   WEB_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
   /** Additional browser origins allowed by CORS, comma-separated. */
   CORS_ORIGINS: z.string().optional(),
+  /** Failed sign-ins per account before a temporary lock. */
+  LOGIN_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(1_000).default(5),
+  /** Per-account lock window in minutes. */
+  LOGIN_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(10_080).default(15),
   WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(6),
   WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(5_000),
+  /** First ledger scanned when no checkpoint exists. */
+  INDEXER_START_LEDGER: z.coerce.number().int().min(0).max(2_147_483_647).default(1),
+  /** Events requested per contract per indexer pass. */
+  INDEXER_BATCH_SIZE: z.coerce.number().int().min(1).max(1_000).default(100),
   /**
    * Automatic settlement mode. `off` never batches, `prepare` creates durable
    * batches and intents for an operator, `execute` also signs and submits with

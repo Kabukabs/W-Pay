@@ -1,7 +1,11 @@
 # API reference
 
 Base URL: `${API_PUBLIC_URL}/v1` (local default `http://localhost:4000/v1`). Request
-and response bodies are JSON unless noted. Every amount is a decimal string of
+and response bodies are JSON unless noted.
+
+The hosted deployment has 7 migrations applied; migrations
+`0008_settlement_automation` and `0009_payment_links` are pending on hosted,
+while the repository contains 9 migrations. Every amount is a decimal string of
 base units (stroops for 7-decimal assets); for example `"10000000"` is `1.0000000`
 XLM. Amounts are strings because Soroban uses `i128`, which exceeds JavaScript's
 safe integer range.

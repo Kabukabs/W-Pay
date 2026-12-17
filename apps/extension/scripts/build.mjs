@@ -11,7 +11,7 @@ mkdirSync(dist, { recursive: true });
 for (const file of ["manifest.json", "popup.html", "options.html"]) {
   cpSync(join(root, file), join(dist, file));
 }
-for (const file of ["background.js", "popup.js", "options.js", "settings.js", "permissions.js"]) {
+for (const file of ["background.js", "popup.js", "options.js", "settings.js", "permissions.js", "invoice-display.js"]) {
   cpSync(join(root, "src", file), join(dist, file));
 }
 const icons = join(root, "icons");

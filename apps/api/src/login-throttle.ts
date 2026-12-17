@@ -12,6 +12,13 @@ export interface LoginThrottleResult {
   retryAfterSeconds: number;
 }
 
+/** Validated settings consumed by the limiter; defaults match ServerEnvSchema. */
+export interface LoginThrottleConfig {
+  REDIS_URL?: string;
+  LOGIN_MAX_ATTEMPTS?: number;
+  LOGIN_LOCKOUT_MINUTES?: number;
+}
+
 /**
  * Per-account failed-login limiter. The per-IP rate limit cannot stop a
  * distributed password spray, so failures are counted per email address in the
@@ -24,14 +31,12 @@ export class LoginThrottle {
   private readonly store: RateLimitStore;
 
   constructor(
-    env: Pick<{ REDIS_URL?: string }, "REDIS_URL">,
+    env: LoginThrottleConfig,
     options: { maxAttempts?: number; windowMs?: number; store?: RateLimitStore } = {},
   ) {
-    this.maxAttempts =
-      options.maxAttempts ?? (Number(process.env.LOGIN_MAX_ATTEMPTS ?? 5) || 5);
+    this.maxAttempts = options.maxAttempts ?? env.LOGIN_MAX_ATTEMPTS ?? 5;
     this.windowMs =
-      options.windowMs ??
-      (Number(process.env.LOGIN_LOCKOUT_MINUTES ?? 15) || 15) * 60_000;
+      options.windowMs ?? (env.LOGIN_LOCKOUT_MINUTES ?? 15) * 60_000;
     this.store =
       options.store ??
       (env.REDIS_URL
