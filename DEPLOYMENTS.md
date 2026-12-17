@@ -160,3 +160,19 @@ Also record:
 
 Do not copy contract ids from another project or from a test fixture. A
 snapshot's `C...` id is not a deployment.
+
+## Verifying recorded deployments
+
+Run the read-only deployment verifier against `deployments/testnet.json`:
+
+```bash
+NODE_PATH=apps/api/node_modules node scripts/verify-testnet-deployments.cjs
+```
+
+Before running any contract or deployer checks, the verifier queries both the
+configured Soroban RPC endpoint (`getNetwork()`) and Horizon root
+(`network_passphrase`), failing closed (exit code `1`, `ok: false`) if either
+endpoint is unreachable, the recorded `network` is unknown, or either observed
+passphrase disagrees with the expected network passphrase or with the other
+endpoint.
+
