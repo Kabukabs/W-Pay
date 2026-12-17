@@ -19,7 +19,7 @@ spec:
         runAsUser: 1000
       containers:
         - name: api
-          image: "{{ .Values.image.registry }}/wpay-api:{{ .Values.image.tag }}"
+          image: "{{ include "wpay.image" (dict "root" . "key" "api") }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports: [{ containerPort: {{ .Values.api.port }} }]
           envFrom:
@@ -65,7 +65,7 @@ spec:
         runAsUser: 1000
       containers:
         - name: web
-          image: "{{ .Values.image.registry }}/wpay-web:{{ .Values.image.tag }}"
+          image: "{{ include "wpay.image" (dict "root" . "key" "web") }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports: [{ containerPort: {{ .Values.web.port }} }]
           env:
@@ -113,7 +113,7 @@ spec:
         runAsUser: 1000
       containers:
         - name: indexer
-          image: "{{ .Values.image.registry }}/wpay-indexer:{{ .Values.image.tag }}"
+          image: "{{ include "wpay.image" (dict "root" . "key" "indexer") }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports: [{ containerPort: {{ .Values.indexer.port }} }]
           envFrom:

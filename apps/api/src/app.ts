@@ -8,6 +8,7 @@ import { AppModule } from "./app.module";
 import { loadConfig } from "./config";
 import { AllExceptionsFilter } from "./filters";
 import { serializeBigInts } from "./common";
+import { applyTrustProxy } from "./trust-proxy";
 
 function normalizeOrigin(value: string): string {
   const trimmed = value.trim().replace(/\/$/, "");
@@ -58,14 +59,9 @@ export async function createApp(options: { swagger?: boolean } = {}): Promise<IN
   });
 
   // Behind Caddy or a cloud load balancer, request.ip must be the client
-  // address or every rate-limit bucket collapses onto the proxy.
-  const trustProxy = config.env.TRUST_PROXY || (config.env.NODE_ENV === "production" ? 1 : 0);
-  if (trustProxy > 0) {
-    (app.getHttpAdapter().getInstance() as { set: (key: string, value: unknown) => void }).set(
-      "trust proxy",
-      trustProxy,
-    );
-  }
+  // address or every rate-limit bucket collapses onto the proxy. An explicit
+  // TRUST_PROXY=0 disables proxy trust even in production.
+  applyTrustProxy(app, config.env);
 
   // CORS prevents reading a cross-origin response, but browsers still send the
   // request. Reject state-changing requests from unlisted origins outright,

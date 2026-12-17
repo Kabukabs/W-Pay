@@ -23,7 +23,7 @@ this page explains semantics and defaults. Never commit real values.
 | `JWT_REFRESH_TTL_DAYS` | `30` | Refresh-token lifetime in days |
 | `REDIS_URL` | empty locally, **required in production** | Shared rate-limit counters; the API refuses to boot in production without it |
 | `ALLOW_IN_MEMORY_RATE_LIMIT` | `0` | Set to `1` only for a deliberate single-replica production deployment |
-| `TRUST_PROXY` | `1` in production, `0` locally | Express trust-proxy hop count; required so `request.ip` is the client behind Caddy/ingress |
+| `TRUST_PROXY` | `1` in production, `0` locally | Express trust-proxy hop count; required so `request.ip` is the client behind Caddy/ingress. An explicit `0` is honored in every environment and disables proxy trust |
 | `REFRESH_COOKIE_SAMESITE` | `none` in production, `lax` locally | SameSite mode for refresh/CSRF cookies; `none` requires cross-site frontends |
 | `COOKIE_DOMAIN` | empty | Optional parent domain for first-party cookies |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Per-IP quota within the rate-limit window; Redis-backed when `REDIS_URL` is set |
