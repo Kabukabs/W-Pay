@@ -46,10 +46,17 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing or otherwise unacceptable behaviour may be
-reported to the maintainers at `conduct@wpay.example` (replace before
-publishing). All complaints will be reviewed and investigated promptly and
-fairly. Maintainers are obligated to respect the privacy and security of the
-reporter of any incident.
+reported privately to the repository maintainers through GitHub private
+vulnerability reporting at
+<https://github.com/Win-Pay/W-Pay/security/advisories/new>. Mark the report as a
+Code of Conduct concern and include only the details needed to review it. If
+the form is unavailable, contact a maintainer privately through GitHub; do not
+post personal details, screenshots or incident reports in public issues or
+pull requests.
+
+All complaints will be reviewed and investigated promptly and fairly.
+Maintainers are obligated to respect the privacy and security of the reporter
+of any incident.
 
 ## Enforcement guidelines
 

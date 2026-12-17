@@ -1,47 +1,59 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { TransactionIntent } from "@wpay/types";
 import type { SettlementRow } from "../lib/types";
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, Textarea, statusTone } from "@wpay/ui";
-import { formatAmount } from "@wpay/hooks/format";
+import {
+  Alert,
+  AssetSummary,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  PaginationControls,
+  Textarea,
+  statusTone,
+} from "@wpay/ui";
+import { usePagination } from "@wpay/hooks";
+import { useAssetCatalogue, formatAssetAmount, type AssetCatalogue } from "@wpay/hooks/assets";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function SettlementsPanel({
   api,
+  assets,
   onIntent,
 }: {
   api: WPayApi;
+  assets?: AssetCatalogue;
   onIntent: (
     intent: TransactionIntent,
     description: string,
     after: () => Promise<void>,
   ) => void;
 }): React.ReactElement {
-  const [items, setItems] = usePanelState<SettlementRow[]>("a:settlements:items", []);
+  const fallbackAssets = useAssetCatalogue(api);
+  const catalogue = assets ?? fallbackAssets;
   const [token, setToken] = usePanelState("a:settlements:token", "");
   const [periodStart, setPeriodStart] = usePanelState("a:settlements:periodStart", "");
   const [periodEnd, setPeriodEnd] = usePanelState("a:settlements:periodEnd", "");
   const [entries, setEntries] = usePanelState("a:settlements:entries", "");
-  const [linkValues, setLinkValues] = usePanelState<Record<string, string>>("a:settlements:linkValues", {});
+  const [linkValues, setLinkValues] = usePanelState<Record<string, string>>(
+    "a:settlements:linkValues",
+    {},
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = usePanelState<string | null>("a:settlements:error", null);
   const [notice, setNotice] = usePanelState<string | null>("a:settlements:notice", null);
 
-  const reload = useCallback(async () => {
-    setError(null);
-    try {
-      const page = await api.settlements.list({ limit: 50 });
-      setItems(page.items);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "failed to load settlements");
-    }
-  }, [api]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  const fetchPage = useCallback(
+    (query: { cursor?: string; limit: number }) => api.settlements.list(query),
+    [api],
+  );
+  const page = usePagination<SettlementRow>(fetchPage, [api], { limit: 20 });
 
   function parseEntries(): Array<{ payee: string; amount: string; merchantId?: string }> {
     return entries
@@ -77,9 +89,9 @@ export default function SettlementsPanel({
           : "Settlement batch saved. Configure the settlement contract to open it on chain.",
       );
       if (result.intent) {
-        onIntent(result.intent, "Open settlement window", reload);
+        onIntent(result.intent, "Open settlement window", async () => page.refresh());
       }
-      await reload();
+      page.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create settlement batch");
     } finally {
@@ -96,7 +108,7 @@ export default function SettlementsPanel({
     try {
       await api.raw("POST", `/v1/settlements/${id}/link`, { windowId });
       setNotice(`Batch linked to on-chain window ${windowId}.`);
-      await reload();
+      page.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not link settlement window");
     }
@@ -116,10 +128,8 @@ export default function SettlementsPanel({
       }
       onIntent(
         result.intents[0]!,
-        result.windowIdOnChain
-          ? "Add settlement entry"
-          : "Open settlement window",
-        reload,
+        result.windowIdOnChain ? "Add settlement entry" : "Open settlement window",
+        async () => page.refresh(),
       );
       if (result.intents.length > 1) {
         setNotice(
@@ -144,7 +154,7 @@ export default function SettlementsPanel({
         setNotice("Settlement execution is not available; configure the settlement contract.");
         return;
       }
-      onIntent(result.intent, "Execute settlement window", reload);
+      onIntent(result.intent, "Execute settlement window", async () => page.refresh());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build execution intent");
     }
@@ -163,7 +173,7 @@ export default function SettlementsPanel({
         setNotice("Settlement cancellation is not available; configure the settlement contract.");
         return;
       }
-      onIntent(result.intent, "Cancel settlement window", reload);
+      onIntent(result.intent, "Cancel settlement window", async () => page.refresh());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build cancellation intent");
     }
@@ -207,69 +217,88 @@ export default function SettlementsPanel({
       </Card>
 
       <Card title="Settlement windows">
-        {items.length === 0 ? (
+        {page.loading && page.items.length === 0 ? (
+          <p className="wp-muted" role="status">
+            Loading settlement windows…
+          </p>
+        ) : page.items.length === 0 ? (
           <EmptyState title="No settlement windows" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Settlement windows table" caption="Settlement batches and their state">
             <thead>
               <tr>
-                <th>Token</th>
-                <th>Period</th>
-                <th>Total</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th scope="col">Token</th>
+                <th scope="col">Period</th>
+                <th scope="col">Total</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((row) => (
-                <tr key={row.id}>
-                  <td className="wp-mono">{row.token.slice(0, 12)}…</td>
-                  <td>
-                    {new Date(row.periodStart).toLocaleDateString()} –{" "}
-                    {new Date(row.periodEnd).toLocaleDateString()}
-                  </td>
-                  <td>{formatAmount(row.total)}</td>
-                  <td>
-                    <Badge tone={statusTone(row.status)}>{row.status}</Badge>
-                  </td>
-                  <td>
-                    <div className="wp-stack" style={{ gap: 6 }}>
-                      <div className="wp-row">
-                        <Input
-                          value={linkValues[row.id] ?? ""}
-                          onChange={(value) =>
-                            setLinkValues((current) => ({ ...current, [row.id]: value }))
-                          }
-                          placeholder="window id"
-                        />
-                        <Button small variant="secondary" onClick={() => void link(row.id)}>
-                          Link
-                        </Button>
-                      </div>
-                      <div className="wp-row">
-                        <Button small onClick={() => void buildIntents(row.id)}>
-                          Build intents
-                        </Button>
-                        {row.status === "CLOSED" ? (
-                          <Button small onClick={() => void execute(row.id)}>
-                            Execute
+              {page.items.map((row) => {
+                const asset = catalogue.resolve(row.token ?? "");
+                return (
+                  <tr key={row.id}>
+                    <td>
+                      <AssetSummary asset={asset} />
+                    </td>
+                    <td>
+                      {new Date(row.periodStart).toLocaleDateString()} –{" "}
+                      {new Date(row.periodEnd).toLocaleDateString()}
+                    </td>
+                    <td>{formatAssetAmount(row.total, asset)}</td>
+                    <td>
+                      <Badge tone={statusTone(row.status)}>{row.status}</Badge>
+                    </td>
+                    <td>
+                      <div className="wp-stack" style={{ gap: 6 }}>
+                        <div className="wp-row">
+                          <Input
+                            value={linkValues[row.id] ?? ""}
+                            onChange={(value) =>
+                              setLinkValues((current) => ({ ...current, [row.id]: value }))
+                            }
+                            placeholder="window id"
+                            ariaLabel="Window id"
+                          />
+                          <Button small variant="secondary" onClick={() => void link(row.id)}>
+                            Link
                           </Button>
-                        ) : null}
-                        {row.status !== "EXECUTED" ? (
-                          <Button small variant="danger" onClick={() => void cancel(row.id)}>
-                            Cancel
+                        </div>
+                        <div className="wp-row">
+                          <Button small onClick={() => void buildIntents(row.id)}>
+                            Build intents
                           </Button>
-                        ) : null}
+                          {row.status === "CLOSED" ? (
+                            <Button small onClick={() => void execute(row.id)}>
+                              Execute
+                            </Button>
+                          ) : null}
+                          {row.status !== "EXECUTED" ? (
+                            <Button small variant="danger" onClick={() => void cancel(row.id)}>
+                              Cancel
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
-          </table>
+          </TableRegion>
         )}
+        <PaginationControls
+          itemCount={page.items.length}
+          hasMore={page.hasMore}
+          loading={page.loading}
+          loadingMore={page.loadingMore}
+          error={page.items.length > 0 || page.loaded ? page.error : null}
+          onLoadMore={page.loadMore}
+          onRetry={page.retry}
+          onRefresh={page.refresh}
+        />
       </Card>
     </div>
   );
 }
-

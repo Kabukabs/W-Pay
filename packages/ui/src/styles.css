@@ -157,8 +157,8 @@ a:hover {
   background: #a72f43;
 }
 .wp-btn-sm {
-  min-height: 32px;
-  padding: 6px 10px;
+  min-height: 44px;
+  padding: 10px 12px;
   font-size: 13px;
 }
 

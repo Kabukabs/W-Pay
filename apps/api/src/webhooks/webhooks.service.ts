@@ -1,4 +1,5 @@
 import {
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -6,26 +7,48 @@ import {
 } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { backoffDelayMs, signWebhook } from "@wpay/shared";
+import { clampPageSize } from "@wpay/config";
 import type { CreateWebhookInput, WebhookEvent } from "@wpay/types";
 import { PrismaService } from "../prisma.service";
-import { requireMerchantAccess, type AuthUser } from "../common";
+import {
+  nextPageCursor,
+  requireMerchantAccess,
+  resolvePageCursor,
+  withCursor,
+  type AuthUser,
+} from "../common";
 import { allowPrivateWebhookTargets, assertSafeWebhookUrl } from "./url-guard";
 
 const SECRET_PREFIX = "whsec_";
+
+/** Validated delivery settings; defaults match ServerEnvSchema. */
+export interface WebhookDeliveryConfig {
+  NODE_ENV?: string;
+  WEBHOOK_MAX_ATTEMPTS?: number;
+  WEBHOOK_TIMEOUT_MS?: number;
+}
 
 @Injectable()
 export class WebhooksService implements OnModuleInit {
   private readonly logger = new Logger("webhooks");
   private timer?: NodeJS.Timeout;
   private running = false;
+  private readonly config: AppConfig;
   readonly maxAttempts: number;
+  readonly timeoutMs: number;
 
-  constructor(private readonly prisma: PrismaService) {
-    this.maxAttempts = Number(process.env.WEBHOOK_MAX_ATTEMPTS ?? 6);
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(APP_CONFIG) config: AppConfig,
+  ) {
+    this.config = config;
+    const env = config.env as WebhookDeliveryConfig;
+    this.maxAttempts = env.WEBHOOK_MAX_ATTEMPTS ?? 6;
+    this.timeoutMs = env.WEBHOOK_TIMEOUT_MS ?? 5_000;
   }
 
   onModuleInit(): void {
-    if (process.env.NODE_ENV === "test" || process.env.WEBHOOK_WORKER === "off") return;
+    if (this.config.env.NODE_ENV === "test" || process.env.WEBHOOK_WORKER === "off") return;
     // Delivery worker runs in-process; in a multi-replica deployment the DB
     // rows are locked per attempt with a conditional update so only one worker
     // claims a delivery.
@@ -40,7 +63,7 @@ export class WebhooksService implements OnModuleInit {
     if (!merchant) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, merchant);
     await assertSafeWebhookUrl(input.url, {
-      requireHttps: process.env.NODE_ENV === "production",
+      requireHttps: this.config.env.NODE_ENV === "production",
     });
     const secret = `${SECRET_PREFIX}${randomBytes(24).toString("hex")}`;
     const row = await this.prisma.webhookEndpoint.create({
@@ -64,25 +87,35 @@ export class WebhooksService implements OnModuleInit {
     };
   }
 
-  async list(user: AuthUser, merchantId: string) {
+  async list(
+    user: AuthUser,
+    merchantId: string | undefined,
+    query: { limit?: number; cursor?: string } = {},
+  ) {
+    if (!merchantId) {
+      throw new NotFoundException("merchant not found");
+    }
     const merchant = await this.prisma.merchant.findUnique({ where: { id: merchantId } });
     if (!merchant) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, merchant);
+    const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.webhookEndpoint.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.webhookEndpoint.findMany({
-      where: { merchantId },
-      orderBy: { createdAt: "desc" },
+      where: withCursor({ merchantId }, anchor),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
     });
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        merchantId: row.merchantId,
-        url: row.url,
-        events: row.events,
-        active: row.active,
-        createdAt: row.createdAt.toISOString(),
-      })),
-      nextCursor: null,
-    };
+    const items = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      merchantId: row.merchantId,
+      url: row.url,
+      events: row.events,
+      active: row.active,
+      createdAt: row.createdAt.toISOString(),
+    }));
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async remove(user: AuthUser, id: string): Promise<void> {
@@ -95,33 +128,39 @@ export class WebhooksService implements OnModuleInit {
     await this.prisma.webhookEndpoint.delete({ where: { id } });
   }
 
-  async deliveries(user: AuthUser, endpointId: string) {
+  async deliveries(
+    user: AuthUser,
+    endpointId: string,
+    query: { limit?: number; cursor?: string } = {},
+  ) {
     const endpoint = await this.prisma.webhookEndpoint.findUnique({
       where: { id: endpointId },
       include: { merchant: true },
     });
     if (!endpoint) throw new NotFoundException("webhook not found");
     requireMerchantAccess(user, endpoint.merchant);
+    const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.webhookDelivery.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.webhookDelivery.findMany({
-      where: { endpointId },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      where: withCursor({ endpointId }, anchor),
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
     });
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        endpointId: row.endpointId,
-        event: row.event,
-        status: row.status,
-        attempts: row.attempts,
-        responseStatus: row.responseStatus,
-        lastError: row.lastError,
-        nextAttemptAt: row.nextAttemptAt.toISOString(),
-        createdAt: row.createdAt.toISOString(),
-        deliveredAt: row.deliveredAt?.toISOString() ?? null,
-      })),
-      nextCursor: null,
-    };
+    const items = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      endpointId: row.endpointId,
+      event: row.event,
+      status: row.status,
+      attempts: row.attempts,
+      responseStatus: row.responseStatus,
+      lastError: row.lastError,
+      nextAttemptAt: row.nextAttemptAt.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+      deliveredAt: row.deliveredAt?.toISOString() ?? null,
+    }));
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async retry(user: AuthUser, deliveryId: string) {
@@ -226,11 +265,11 @@ export class WebhooksService implements OnModuleInit {
     try {
       if (!allowPrivateWebhookTargets()) {
         await assertSafeWebhookUrl(delivery.endpoint.url, {
-          requireHttps: process.env.NODE_ENV === "production",
+          requireHttps: this.config.env.NODE_ENV === "production",
         });
       }
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Number(process.env.WEBHOOK_TIMEOUT_MS ?? 5_000));
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
       const response = await fetch(delivery.endpoint.url, {
         method: "POST",
         headers: { "content-type": "application/json", ...headers },

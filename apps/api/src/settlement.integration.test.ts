@@ -443,6 +443,78 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
     expect(badReport.invariants.windowTotalMismatch[0]!.entryTotal).toBe("100");
   });
 
+  it("reconciliation never sums amounts across tokens without a token filter", async () => {
+    const tokenA = token();
+    const tokenB = token();
+    const paidA = await createPayment({
+      merchantId: merchantA.id,
+      token: tokenA,
+      amount: 1_000n,
+      net: 900n,
+    });
+    const paidB = await createPayment({
+      merchantId: merchantA.id,
+      token: tokenB,
+      amount: 2_000n,
+      net: 1_800n,
+    });
+
+    const windowA = track(
+      await prisma.settlementWindow.create({
+        data: {
+          token: tokenA,
+          periodStart: old(),
+          periodEnd: new Date(old().getTime() + 1_000),
+          status: "EXECUTED",
+          total: 900n,
+          txHash: "a".repeat(64),
+          auto: true,
+          entries: {
+            create: [{ payee: merchantA.settlementAddress, amount: 900n, merchantId: merchantA.id }],
+          },
+        },
+      }),
+    );
+    await prisma.payment.updateMany({
+      where: { id: paidA.id },
+      data: { settlementWindowId: windowA.id, settlementAmount: 900n },
+    });
+
+    const unfiltered = await service.reconciliation(admin, { merchantId: merchantA.id });
+    expect(unfiltered.payments).toBeNull();
+    expect(unfiltered.merchants).toBeNull();
+    expect(unfiltered.treasury).toBeNull();
+    expect(unfiltered.windows).toBeNull();
+    const tokenNames = unfiltered.tokens.map((entry: { token: string }) => entry.token);
+    expect(tokenNames).toContain(tokenA);
+    expect(tokenNames).toContain(tokenB);
+    const reportA = unfiltered.tokens.find((entry: { token: string }) => entry.token === tokenA);
+    const reportB = unfiltered.tokens.find((entry: { token: string }) => entry.token === tokenB);
+    expect(reportA.payments.count).toBe(1);
+    expect(reportA.payments.gross).toBe("1000");
+    expect(reportA.payments.payable).toBe("900");
+    expect(reportA.payments.allocated).toBe("900");
+    expect(reportA.payments.unallocated).toBe("0");
+    expect(reportB.payments.count).toBe(1);
+    expect(reportB.payments.gross).toBe("2000");
+    expect(reportB.payments.payable).toBe("1800");
+    expect(reportB.payments.allocated).toBe("0");
+    expect(reportB.payments.unallocated).toBe("1800");
+    // Neither report may contain the other token's amount.
+    expect(reportA.payments.gross).not.toBe("3000");
+    expect(reportB.payments.gross).not.toBe("3000");
+
+    const filteredA = await service.reconciliation(admin, { merchantId: merchantA.id, token: tokenA });
+    expect(filteredA.payments.gross).toBe("1000");
+    expect(filteredA.payments.payable).toBe("900");
+    expect(filteredA.tokens).toHaveLength(1);
+    expect(filteredA.tokens[0].token).toBe(tokenA);
+
+    const filteredB = await service.reconciliation(admin, { merchantId: merchantA.id, token: tokenB });
+    expect(filteredB.payments.gross).toBe("2000");
+    expect(filteredB.payments.payable).toBe("1800");
+  });
+
   it("exposes settlement metrics with bounded labels and no wallet addresses", async () => {
     const config = loadConfig({
       ...process.env,

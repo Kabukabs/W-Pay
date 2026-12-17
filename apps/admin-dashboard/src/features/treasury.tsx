@@ -4,18 +4,25 @@ import { useCallback, useEffect, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { TransactionIntent } from "@wpay/types";
 import type { TreasuryOverview } from "../lib/types";
-import { Alert, Button, Card, Field, Input, Stat } from "@wpay/ui";
-import { formatAmount } from "@wpay/hooks/format";
+import { Alert, AssetSummary, Button, Card, Field, Input, Stat } from "@wpay/ui";
+import { MIXED_ASSET_NOTICE, formatAssetAmount, useAssetCatalogue, type AssetCatalogue } from "@wpay/hooks/assets";
 import { usePanelState } from "@wpay/hooks/tabs";
 
 export default function TreasuryPanel({
   api,
+  assets,
   onIntent,
 }: {
   api: WPayApi;
+  assets?: AssetCatalogue;
   onIntent: (intent: TransactionIntent, after: () => Promise<void>) => void;
 }): React.ReactElement {
-  const [overview, setOverview] = usePanelState<TreasuryOverview | null>("a:treasury:overview", null);
+  const fallbackAssets = useAssetCatalogue(api);
+  const catalogue = assets ?? fallbackAssets;
+  const [overview, setOverview] = usePanelState<TreasuryOverview | null>(
+    "a:treasury:overview",
+    null,
+  );
   const [token, setToken] = usePanelState("a:treasury:token", "");
   const [to, setTo] = usePanelState("a:treasury:to", "");
   const [amount, setAmount] = usePanelState("a:treasury:amount", "");
@@ -28,7 +35,7 @@ export default function TreasuryPanel({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "failed to load treasury");
     }
-  }, [api]);
+  }, [api, setOverview, setError]);
 
   useEffect(() => {
     void reload();
@@ -57,16 +64,19 @@ export default function TreasuryPanel({
       <Card title="Treasury" description="Fee revenue held by the treasury vault contract.">
         {error ? <Alert tone="error">{error}</Alert> : null}
         {overview ? (
-          <div className="admin-grid">
-            <Stat label="Fee revenue" value={formatAmount(overview.feeRevenue)} />
-            <Stat label="Gross volume" value={formatAmount(overview.grossVolume)} />
-            <Stat label="Refunded" value={formatAmount(overview.refundedVolume)} />
-            <Stat label="Payments" value={overview.paymentCount} />
-            <Stat
-              label="Vault"
-              value={overview.vaultConfigured ? "configured" : "not configured"}
-            />
-          </div>
+          <>
+            <Alert tone="info">{MIXED_ASSET_NOTICE}</Alert>
+            <div className="admin-grid">
+              <Stat label="Fee revenue" value={formatAssetAmount(overview.feeRevenue, null)} />
+              <Stat label="Gross volume" value={formatAssetAmount(overview.grossVolume, null)} />
+              <Stat label="Refunded" value={formatAssetAmount(overview.refundedVolume, null)} />
+              <Stat label="Payments" value={overview.paymentCount} />
+              <Stat
+                label="Vault"
+                value={overview.vaultConfigured ? "configured" : "not configured"}
+              />
+            </div>
+          </>
         ) : (
           <p className="wp-muted">Loading treasury state…</p>
         )}
@@ -80,6 +90,7 @@ export default function TreasuryPanel({
           <Field label="Asset contract">
             <Input value={token} onChange={setToken} placeholder="C… token contract" required />
           </Field>
+          {token ? <AssetSummary asset={catalogue.resolve(token)} /> : null}
           <Field label="Destination">
             <Input value={to} onChange={setTo} placeholder="G… destination" required />
           </Field>
@@ -97,4 +108,3 @@ export default function TreasuryPanel({
     </div>
   );
 }
-

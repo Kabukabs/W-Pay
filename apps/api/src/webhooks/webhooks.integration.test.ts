@@ -34,8 +34,11 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   let responses: number[] = [200];
   const captured: Captured[] = [];
 
+  const config = {
+    env: { NODE_ENV: "test", WEBHOOK_MAX_ATTEMPTS: 2, WEBHOOK_TIMEOUT_MS: 5_000 },
+  } as never;
+
   beforeAll(async () => {
-    process.env.WEBHOOK_MAX_ATTEMPTS = "2";
     // The fake merchant endpoint below listens on loopback; the SSRF guard is
     // exercised separately and by default refuses private targets.
     process.env.WEBHOOK_ALLOW_PRIVATE_TARGETS = "1";
@@ -58,7 +61,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-    service = new WebhooksService(prisma as never);
+    service = new WebhooksService(prisma as never, config);
     // The worker timer is started by Nest's lifecycle hook, not by us.
     expect(service.maxAttempts).toBe(2);
 
@@ -229,7 +232,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     responses = [200, 200];
     await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "once" });
 
-    const other = new WebhooksService(prisma as never);
+    const other = new WebhooksService(prisma as never, config);
     await Promise.all([service.drain(), other.drain()]);
 
     expect(captured).toHaveLength(1);

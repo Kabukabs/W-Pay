@@ -15,6 +15,7 @@ and the exact owner steps. It does not claim that protections are enabled.
 | Force-push / deletion protection | **NOT VERIFIED** | Requires the same branch-protection API/UI access |
 | Required reviews / conversation resolution | **NOT VERIFIED** | Same |
 | Required signed commits | **NOT CONFIGURED/VERIFIED** | No signed-commit evidence in this workspace |
+| Private vulnerability reporting | **BLOCKED (owner action)** | `gh api repos/Win-Pay/W-Pay/private-vulnerability-reporting` returns `{"enabled":false}` and the contributor token has `admin: false`; see the owner runbook below |
 | `production` environment | Exists, unprotected | API reports `protection_rules: []`, `can_admins_bypass: true`, no deployment branch policy |
 | Production secrets | **BLOCKED** | Environment secret names return `403` with the current token; scheduled backup run 46409755454 (`70bacfe`, 2026-11-30) failed for the same reason: `DATABASE_URL` and `BACKUP_GPG_PASSPHRASE` are absent |
 | Contributor issues | PASS | Genuine scoped issues [#1](https://github.com/Win-Pay/W-Pay/issues/1), [#2](https://github.com/Win-Pay/W-Pay/issues/2), [#3](https://github.com/Win-Pay/W-Pay/issues/3) opened; no synthetic activity |
@@ -146,6 +147,21 @@ gh api repos/Win-Pay/W-Pay/branches/main/protection \
 If signed commits are required, enable **Require signed commits** in the same
 settings page and confirm every contributor has a signing key configured. Do not
 turn it on without warning contributors first.
+
+## Owner runbook: enable private vulnerability reporting
+
+Issue #95 documents GitHub private vulnerability reporting as the private channel
+for security and Code of Conduct reports. A repository administrator must
+enable it in **Settings → Security → Private vulnerability reporting** or run:
+
+```bash
+gh api -X PUT repos/Win-Pay/W-Pay/private-vulnerability-reporting -f enabled=true
+gh api repos/Win-Pay/W-Pay/private-vulnerability-reporting --jq .enabled
+```
+
+The second command must print `true`. After enabling it, submit a non-sensitive
+test report through <https://github.com/Win-Pay/W-Pay/security/advisories/new>
+and confirm receipt before closing the issue.
 
 ## Owner runbook: protect `production`
 

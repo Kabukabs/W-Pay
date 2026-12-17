@@ -26,7 +26,7 @@ import {
   type TransactionIntent,
 } from "@wpay/types";
 import { clampPageSize, describeAsset, splitAmount } from "@wpay/config";
-import { encodeCursor } from "@wpay/shared";
+
 import { Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
@@ -36,7 +36,9 @@ import {
   CurrentUser,
   Public,
   ZodPipe,
-  pageCursor,
+  resolvePageCursor,
+  nextPageCursor,
+  withCursor,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -154,8 +156,7 @@ export class InvoicesService {
   ): Promise<{ items: InvoiceRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    const rows = await this.prisma.invoice.findMany({
-      where: {
+    const baseWhere = {
         ...(query.merchantId ? { merchantId: query.merchantId } : {}),
         ...(query.status ? { status: query.status as InvoiceRecord["status"] } : {}),
         ...(staff
@@ -165,13 +166,17 @@ export class InvoicesService {
                 ? { id: user.scopedMerchantId ?? undefined }
                 : { ownerUserId: user.id },
             }),
-      },
+      };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.invoice.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
+    const rows = await this.prisma.invoice.findMany({
+      where: withCursor(baseWhere, anchor),
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toInvoiceRecord);
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async get(user: AuthUser, id: string): Promise<InvoiceRecord> {

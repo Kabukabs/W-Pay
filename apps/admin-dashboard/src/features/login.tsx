@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { UserRole } from "@wpay/types";
-import { Alert, Brand, Button, Card, Field, Input } from "@wpay/ui";
+import { Brand, Button, Card, Field, Input } from "@wpay/ui";
 import type { Session } from "@wpay/hooks/session";
 
 export default function Login({ session }: { session: Session }): React.ReactElement {
@@ -53,7 +53,8 @@ export default function Login({ session }: { session: Session }): React.ReactEle
   }
 
   return (
-    <div className="admin-login">
+    <main className="admin-login">
+      <h1 className="wp-sr-only">Operator sign in</h1>
       <div style={{ marginBottom: 20 }}>
         <Brand />
       </div>
@@ -62,10 +63,9 @@ export default function Login({ session }: { session: Session }): React.ReactEle
           <Field label="Email">
             <Input value={email} onChange={setEmail} type="email" required />
           </Field>
-          <Field label="Password">
+          <Field label="Password" error={error ?? undefined}>
             <Input value={password} onChange={setPassword} type="password" required />
           </Field>
-          {error ? <Alert tone="error">{error}</Alert> : null}
           <Button type="submit" loading={busy}>
             Sign in
           </Button>
@@ -74,7 +74,6 @@ export default function Login({ session }: { session: Session }): React.ReactEle
           </Button>
         </form>
       </Card>
-    </div>
+    </main>
   );
 }
-

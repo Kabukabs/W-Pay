@@ -2,37 +2,100 @@ name: Deploy
 
 # Manual, environment-gated release. Requires the `production` environment with
 # its own protection rules, and GHCR/KUBE credentials in environment secrets.
+# Releases are bound to a full commit SHA, required green CI/security runs and
+# immutable image digests verified with cosign and build provenance.
 on:
   workflow_dispatch:
     inputs:
-      image_tag:
-        description: "Image tag to deploy (git SHA recommended)"
+      commit_sha:
+        description: "Full 40-character Git commit SHA to build and deploy"
         required: true
       environment:
         description: "Target environment"
         type: choice
         options: [staging, production]
         required: true
+      use_existing_images:
+        description: "Deploy already-built, signed images for commit_sha without rebuilding (rollback or hotfix)"
+        type: boolean
+        default: false
+      break_glass:
+        description: "Emergency bypass of required CI/security checks (requires break_glass_approval)"
+        type: boolean
+        default: false
+      break_glass_approval:
+        description: "Approver and reference for break-glass use (required when break_glass is true)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
-  packages: write
-  id-token: write
 
+# Serialize every release so two runs cannot verify or push the same tags at
+# once from different environments or refs.
 concurrency:
-  group: deploy-${{ github.event.inputs.environment }}
+  group: deploy-release
   cancel-in-progress: false
 
 jobs:
-  build-images:
+  preflight:
+    name: Validate inputs and required checks
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit_sha: ${{ steps.preflight.outputs.commit_sha }}
+      registry_owner: ${{ steps.preflight.outputs.registry_owner }}
+      checks_json: ${{ steps.preflight.outputs.checks_json }}
+      bypassed: ${{ steps.preflight.outputs.bypassed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate commit, CI and security gates
+        id: preflight
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+          INPUT_ENVIRONMENT: ${{ inputs.environment }}
+          INPUT_USE_EXISTING_IMAGES: ${{ inputs.use_existing_images }}
+          INPUT_BREAK_GLASS: ${{ inputs.break_glass }}
+          INPUT_BREAK_GLASS_APPROVAL: ${{ inputs.break_glass_approval }}
+        run: node scripts/deploy-preflight.mjs
+
+  build-images:
+    name: Build, push and sign images
+    needs: preflight
+    if: ${{ !inputs.use_existing_images }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-      security-events: write
       id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+      REGISTRY_OWNER: ${{ needs.preflight.outputs.registry_owner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit_sha }}
+      - name: Verify checked-out commit matches commit_sha
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out $actual but expected $COMMIT_SHA"
+            exit 1
+          fi
+      - name: Refuse existing image tags
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY_OWNER: ${{ needs.preflight.outputs.registry_owner }}
+          GITHUB_ACTOR: ${{ github.actor }}
+        run: node scripts/check-image-tags.mjs --mode build --tag "$COMMIT_SHA"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -178,7 +241,7 @@ jobs:
           context: .
           file: infra/docker/api.Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/wpay-api:${{ inputs.image_tag }}
+          tags: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-api:${{ needs.preflight.outputs.commit_sha }}
           provenance: true
           sbom: true
           cache-from: type=gha,scope=api
@@ -189,7 +252,7 @@ jobs:
           context: .
           file: infra/docker/indexer.Dockerfile
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/wpay-indexer:${{ inputs.image_tag }}
+          tags: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-indexer:${{ needs.preflight.outputs.commit_sha }}
           provenance: true
           sbom: true
           cache-from: type=gha,scope=indexer
@@ -203,7 +266,7 @@ jobs:
             APP=web
             NEXT_PUBLIC_API_URL=${{ vars.API_PUBLIC_URL }}
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/wpay-web:${{ inputs.image_tag }}
+          tags: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-web:${{ needs.preflight.outputs.commit_sha }}
           provenance: true
           sbom: true
           cache-from: type=gha,scope=web
@@ -217,7 +280,7 @@ jobs:
             APP=merchant-dashboard
             NEXT_PUBLIC_API_URL=${{ vars.API_PUBLIC_URL }}
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/wpay-merchant-dashboard:${{ inputs.image_tag }}
+          tags: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-merchant-dashboard:${{ needs.preflight.outputs.commit_sha }}
           provenance: true
           sbom: true
           cache-from: type=gha,scope=merchant-dashboard
@@ -231,27 +294,184 @@ jobs:
             APP=admin-dashboard
             NEXT_PUBLIC_API_URL=${{ vars.API_PUBLIC_URL }}
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/wpay-admin-dashboard:${{ inputs.image_tag }}
+          tags: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-admin-dashboard:${{ needs.preflight.outputs.commit_sha }}
           provenance: true
           sbom: true
-          cache-from: type=gha,scope=admin-dashboard
+      - name: Attest API build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-api
+          subject-digest: ${{ steps.api.outputs.digest }}
+          push-to-registry: true
+      - name: Attest indexer build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-indexer
+          subject-digest: ${{ steps.indexer.outputs.digest }}
+          push-to-registry: true
+      - name: Attest web build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-web
+          subject-digest: ${{ steps.web.outputs.digest }}
+          push-to-registry: true
+      - name: Attest merchant dashboard build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-merchant-dashboard
+          subject-digest: ${{ steps.merchant.outputs.digest }}
+          push-to-registry: true
+      - name: Attest admin dashboard build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ needs.preflight.outputs.registry_owner }}/wpay-admin-dashboard
+          subject-digest: ${{ steps.admin.outputs.digest }}
+          push-to-registry: true
       - name: Sign published images (keyless OIDC)
         run: |
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/wpay-api@${{ steps.api.outputs.digest }}"
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/wpay-indexer@${{ steps.indexer.outputs.digest }}"
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/wpay-web@${{ steps.web.outputs.digest }}"
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/wpay-merchant-dashboard@${{ steps.merchant.outputs.digest }}"
-          cosign sign --yes "ghcr.io/${{ github.repository_owner }}/wpay-admin-dashboard@${{ steps.admin.outputs.digest }}"
+          set -euo pipefail
+          cosign sign --yes "ghcr.io/${REGISTRY_OWNER}/wpay-api@${{ steps.api.outputs.digest }}"
+          cosign sign --yes "ghcr.io/${REGISTRY_OWNER}/wpay-indexer@${{ steps.indexer.outputs.digest }}"
+          cosign sign --yes "ghcr.io/${REGISTRY_OWNER}/wpay-web@${{ steps.web.outputs.digest }}"
+          cosign sign --yes "ghcr.io/${REGISTRY_OWNER}/wpay-merchant-dashboard@${{ steps.merchant.outputs.digest }}"
+          cosign sign --yes "ghcr.io/${REGISTRY_OWNER}/wpay-admin-dashboard@${{ steps.admin.outputs.digest }}"
+
+  resolve-images:
+    name: Resolve immutable image digests
+    needs: [preflight, build-images]
+    if: ${{ !cancelled() && !failure() && needs.preflight.result == 'success' && (needs.build-images.result == 'success' || needs.build-images.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      digests: ${{ steps.resolve.outputs.digests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit_sha }}
+      - name: Verify checked-out commit matches commit_sha
+        env:
+          COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out $actual but expected $COMMIT_SHA"
+            exit 1
+          fi
+      - name: Require existing images and resolve digests
+        id: resolve
+        env:
+          COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+          REGISTRY_OWNER: ${{ needs.preflight.outputs.registry_owner }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY_OWNER: ${{ needs.preflight.outputs.registry_owner }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          USE_EXISTING_IMAGES: ${{ inputs.use_existing_images }}
+        run: |
+          set -euo pipefail
+          if [ "$USE_EXISTING_IMAGES" = "true" ]; then
+            node scripts/check-image-tags.mjs --mode existing --tag "$COMMIT_SHA"
+          fi
+          node scripts/resolve-image-digests.mjs --tag "$COMMIT_SHA"
+
+  verify-images:
+    name: Verify signatures and provenance
+    needs: [preflight, resolve-images]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+      id-token: write
+    outputs:
+      digests: ${{ needs.resolve-images.outputs.digests }}
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit_sha }}
+      - name: Verify checked-out commit matches commit_sha
+        env:
+          COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out $actual but expected $COMMIT_SHA"
+            exit 1
+          fi
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify image signatures, provenance and attestations
+        id: verify
+        env:
+          COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+          REGISTRY_OWNER: ${{ needs.preflight.outputs.registry_owner }}
+          REPOSITORY: ${{ github.repository }}
+          DIGESTS: ${{ needs.resolve-images.outputs.digests }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          pairs="$(node -e 'const d=JSON.parse(process.env.DIGESTS); for (const [k,v] of Object.entries(d)) console.log(`${k}=${v}`)')"
+          for pair in $pairs; do
+            name="${pair%%=*}"
+            digest="${pair#*=}"
+            image="ghcr.io/${REGISTRY_OWNER}/wpay-${name}@${digest}"
+            cosign verify \
+              --certificate-identity-regexp "^https://github.com/${REPOSITORY}/.github/workflows/deploy.yml@.*$" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$image" > /dev/null
+            attestation_file="${RUNNER_TEMP}/attestation-${name}.jsonl"
+            cosign verify-attestation \
+              --type slsaprovenance1 \
+              --certificate-identity-regexp "^https://github.com/${REPOSITORY}/.github/workflows/deploy.yml@.*$" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$image" > "$attestation_file"
+            node scripts/verify-image-provenance.mjs \
+              --file "$attestation_file" \
+              --repository "$REPOSITORY" \
+              --commit "$COMMIT_SHA" \
+              --digest "$digest" \
+              --workflow ".github/workflows/deploy.yml"
+            gh attestation verify "oci://${image}" \
+              --repo "$REPOSITORY" \
+              --signer-workflow "${REPOSITORY}/.github/workflows/deploy.yml" \
+              --source-digest "$COMMIT_SHA" > /dev/null
+            echo "Verified ${name} ${digest}"
+          done
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
   migrate:
-    needs: build-images
+    name: Apply database migrations
+    needs: [preflight, verify-images]
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
+    timeout-minutes: 20
     permissions:
       contents: read
       actions: read
+    env:
+      COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit_sha }}
+      - name: Verify checked-out commit matches commit_sha
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out $actual but expected $COMMIT_SHA"
+            exit 1
+          fi
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with: { version: 12.16.1 }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -278,44 +498,85 @@ jobs:
         run: pnpm db:migrate
 
   deploy:
-    needs: migrate
+    name: Deploy Helm release by digest
+    needs: [preflight, verify-images, migrate]
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+      DIGESTS: ${{ needs.verify-images.outputs.digests }}
+      REGISTRY_OWNER: ${{ needs.preflight.outputs.registry_owner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.commit_sha }}
+      - name: Verify checked-out commit matches commit_sha
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$COMMIT_SHA" ]; then
+            echo "::error::checked out $actual but expected $COMMIT_SHA"
+            exit 1
+          fi
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Configure kubeconfig
         run: |
           mkdir -p ~/.kube
           echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
           chmod 600 ~/.kube/config
-      - name: Verify image signatures
-        env:
-          IMAGE_TAG: ${{ inputs.image_tag }}
-          REGISTRY_OWNER: ${{ github.repository_owner }}
-          REPOSITORY: ${{ github.repository }}
+      - name: Write digest-based Helm values
         run: |
           set -euo pipefail
-          for name in api indexer web merchant-dashboard admin-dashboard; do
-            cosign verify \
-              --certificate-identity-regexp "https://github.com/${REPOSITORY}/.github/workflows/deploy.yml@.*" \
-              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-              "ghcr.io/${REGISTRY_OWNER}/wpay-${name}:${IMAGE_TAG}" > /dev/null
-          done
+          node -e 'const fs=require("node:fs"); const digests=JSON.parse(process.env.DIGESTS); fs.writeFileSync("/tmp/image-digests.json", JSON.stringify({ image: { digests } }, null, 2) + "\n");'
       - name: Helm upgrade
+        id: helm_upgrade
         env:
-          IMAGE_TAG: ${{ inputs.image_tag }}
-          REGISTRY_OWNER: ${{ github.repository_owner }}
+          API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
+          WEB_PUBLIC_URL: ${{ vars.WEB_PUBLIC_URL }}
         run: |
+          set -euo pipefail
           helm upgrade --install wpay helm/wpay \
             --namespace wpay --create-namespace \
             --set image.registry="ghcr.io/${REGISTRY_OWNER}" \
-            --set image.tag="$IMAGE_TAG" \
-            --set config.API_PUBLIC_URL=${{ vars.API_PUBLIC_URL }} \
-            --set config.WEB_PUBLIC_URL=${{ vars.WEB_PUBLIC_URL }} \
+            --set-string image.tag="${COMMIT_SHA}" \
+            --values /tmp/image-digests.json \
+            --set-string config.API_PUBLIC_URL="${API_PUBLIC_URL}" \
+            --set-string config.WEB_PUBLIC_URL="${WEB_PUBLIC_URL}" \
             --wait --timeout 10m
+      - name: Record Helm release revision
+        id: helm_revision
+        run: |
+          set -euo pipefail
+          revision="$(helm history wpay -n wpay --max 1 -o json | node -e 'let s=""; process.stdin.on("data", (d) => { s += d; }).on("end", () => { const rows = JSON.parse(s); const row = Array.isArray(rows) ? rows[rows.length - 1] : null; process.stdout.write(String(row && row.revision !== undefined ? row.revision : "unknown")); });')"
+          echo "revision=${revision}" >> "$GITHUB_OUTPUT"
       - name: Smoke test
+        id: smoke
         env:
           API_PUBLIC_URL: ${{ vars.API_PUBLIC_URL }}
         run: node scripts/smoke-deploy.mjs
+      - name: Write deployment summary
+        if: always()
+        env:
+          SUMMARY_ENVIRONMENT: ${{ inputs.environment }}
+          SUMMARY_COMMIT_SHA: ${{ needs.preflight.outputs.commit_sha }}
+          SUMMARY_MODE: ${{ inputs.use_existing_images && 'existing' || 'build' }}
+          SUMMARY_CHECKS_JSON: ${{ needs.preflight.outputs.checks_json }}
+          SUMMARY_DIGESTS_JSON: ${{ needs.verify-images.outputs.digests }}
+          SUMMARY_COSIGN_RESULT: ${{ needs.verify-images.outputs.verified == 'true' && 'passed' || 'not verified' }}
+          SUMMARY_MIGRATION_RESULT: ${{ needs.migrate.result }}
+          SUMMARY_HELM_RESULT: ${{ steps.helm_upgrade.outcome || 'not run' }}
+          SUMMARY_HELM_REVISION: ${{ steps.helm_revision.outputs.revision }}
+          SUMMARY_SMOKE_RESULT: ${{ steps.smoke.outcome || 'not run' }}
+          SUMMARY_BREAK_GLASS: ${{ inputs.break_glass }}
+          SUMMARY_BREAK_GLASS_APPROVAL: ${{ inputs.break_glass_approval }}
+        run: node scripts/write-deploy-summary.mjs
+      - name: Upload deployment summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deploy-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: deploy-summary.json
+          if-no-files-found: warn

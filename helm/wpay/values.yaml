@@ -1,6 +1,9 @@
 image:
   registry: ghcr.io/example
   tag: latest
+  # Optional per-image digests (e.g. api: sha256:...). A digest takes precedence
+  # over tag for that image, so the deploy workflow can pin immutable releases.
+  digests: {}
   pullPolicy: IfNotPresent
 
 api:

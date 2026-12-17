@@ -6,6 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        **Security vulnerability?** Do not report suspected vulnerabilities or exploit details in this public issue. Follow SECURITY.md and report privately through GitHub private vulnerability reporting: https://github.com/Win-Pay/W-Pay/security/advisories/new. If the form is unavailable, ask a maintainer for a private channel without sharing sensitive details.
+
         Do not include private keys, seed phrases, JWTs, database URLs, customer data or real transaction secrets. Redact addresses and hashes when they identify a private deployment.
   - type: textarea
     id: summary

@@ -21,7 +21,7 @@ spec:
         runAsUser: 1000
       containers:
         - name: {{ $name }}
-          image: "{{ $.Values.image.registry }}/wpay-{{ $name }}:{{ $.Values.image.tag }}"
+          image: "{{ include "wpay.image" (dict "root" $ "key" $name) }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           ports: [{ containerPort: {{ $app.port }} }]
           env:

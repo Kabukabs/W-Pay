@@ -118,8 +118,16 @@ export const ServerEnvSchema = z.object({
   WEB_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
   /** Additional browser origins allowed by CORS, comma-separated. */
   CORS_ORIGINS: z.string().optional(),
+  /** Failed sign-ins per account before a temporary lock. */
+  LOGIN_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(1_000).default(5),
+  /** Per-account lock window in minutes. */
+  LOGIN_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(10_080).default(15),
   WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(6),
   WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(5_000),
+  /** First ledger scanned when no checkpoint exists. */
+  INDEXER_START_LEDGER: z.coerce.number().int().min(0).max(2_147_483_647).default(1),
+  /** Events requested per contract per indexer pass. */
+  INDEXER_BATCH_SIZE: z.coerce.number().int().min(1).max(1_000).default(100),
   /**
    * Automatic settlement mode. `off` never batches, `prepare` creates durable
    * batches and intents for an operator, `execute` also signs and submits with
@@ -145,8 +153,11 @@ export const ServerEnvSchema = z.object({
   REDIS_URL: z.string().url().optional(),
   /** Explicit opt-in required to run production with per-process limits. */
   ALLOW_IN_MEMORY_RATE_LIMIT: z.enum(["0", "1"]).default("0"),
-  /** Express `trust proxy` hop count; defaults to 1 in production behind Caddy/ingress. */
-  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  /**
+   * Express `trust proxy` hop count. Explicit values (including 0) are honored;
+   * when unset it defaults to 1 in production behind Caddy/ingress and 0 otherwise.
+   */
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
   /** SameSite mode for the refresh/CSRF cookies; defaults to `none` in production. */
   REFRESH_COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).optional(),
   /** Optional parent domain for cookies in a first-party deployment. */
@@ -156,6 +167,16 @@ export const ServerEnvSchema = z.object({
 });
 
 export type ServerEnv = z.infer<typeof ServerEnvSchema>;
+
+/**
+ * Resolves the effective Express `trust proxy` hop count. An explicit value,
+ * including 0, always wins; only an unset variable falls back to the
+ * environment default (1 in production, 0 elsewhere).
+ */
+export function resolveTrustProxy(env: Pick<ServerEnv, "NODE_ENV" | "TRUST_PROXY">): number {
+  if (env.TRUST_PROXY !== undefined) return env.TRUST_PROXY;
+  return env.NODE_ENV === "production" ? 1 : 0;
+}
 
 export function parseServerEnv(env: NodeJS.ProcessEnv): {
   env: ServerEnv;

@@ -666,8 +666,11 @@ export class SettlementAutomationService {
     }
     const paymentWhere = Prisma.sql`WHERE ${Prisma.join(filters, " AND ")}`;
 
-    const [totals] = await this.prisma.$queryRaw<
+    // Totals are grouped by token so that base units from different assets
+    // never get added together into one meaningless number.
+    const paymentTotals = await this.prisma.$queryRaw<
       {
+        token: string;
         paymentCount: number;
         gross: string;
         fees: string;
@@ -677,6 +680,7 @@ export class SettlementAutomationService {
       }[]
     >(Prisma.sql`
       SELECT
+        p.token AS token,
         COUNT(*)::int AS "paymentCount",
         COALESCE(SUM(p.amount), 0)::text AS gross,
         COALESCE(SUM(p.fee), 0)::text AS fees,
@@ -685,10 +689,13 @@ export class SettlementAutomationService {
         COALESCE(SUM(COALESCE(p."settlementAmount", 0)), 0)::text AS allocated
       FROM "Payment" p
       ${paymentWhere}
+      GROUP BY p.token
+      ORDER BY p.token ASC
     `);
 
-    const merchants = await this.prisma.$queryRaw<
+    const merchantRows = await this.prisma.$queryRaw<
       {
+        token: string;
         merchantId: string;
         name: string;
         settlementAddress: string;
@@ -700,22 +707,30 @@ export class SettlementAutomationService {
         allocated: string;
       }[]
     >(Prisma.sql`
-      SELECT
-        p."merchantId" AS "merchantId",
-        m.name AS name,
-        m."settlementAddress" AS "settlementAddress",
-        COUNT(*)::int AS "paymentCount",
-        COALESCE(SUM(p.amount), 0)::text AS gross,
-        COALESCE(SUM(p.fee), 0)::text AS fees,
-        COALESCE(SUM(p.refunded), 0)::text AS refunded,
-        COALESCE(SUM(GREATEST(p.net - p.refunded, 0)), 0)::text AS payable,
-        COALESCE(SUM(COALESCE(p."settlementAmount", 0)), 0)::text AS allocated
-      FROM "Payment" p
-      JOIN "Merchant" m ON m.id = p."merchantId"
-      ${paymentWhere}
-      GROUP BY p."merchantId", m.name, m."settlementAddress"
-      ORDER BY m.name ASC
-      LIMIT 200
+      SELECT token, "merchantId", name, "settlementAddress", "paymentCount", gross, fees, refunded, payable, allocated
+      FROM (
+        SELECT
+          p.token AS token,
+          p."merchantId" AS "merchantId",
+          m.name AS name,
+          m."settlementAddress" AS "settlementAddress",
+          COUNT(*)::int AS "paymentCount",
+          COALESCE(SUM(p.amount), 0)::text AS gross,
+          COALESCE(SUM(p.fee), 0)::text AS fees,
+          COALESCE(SUM(p.refunded), 0)::text AS refunded,
+          COALESCE(SUM(GREATEST(p.net - p.refunded, 0)), 0)::text AS payable,
+          COALESCE(SUM(COALESCE(p."settlementAmount", 0)), 0)::text AS allocated,
+          ROW_NUMBER() OVER (
+            PARTITION BY p.token
+            ORDER BY m.name ASC, p."merchantId" ASC
+          ) AS rn
+        FROM "Payment" p
+        JOIN "Merchant" m ON m.id = p."merchantId"
+        ${paymentWhere}
+        GROUP BY p.token, p."merchantId", m.name, m."settlementAddress"
+      ) ranked
+      WHERE rn <= 200
+      ORDER BY token ASC, name ASC, "merchantId" ASC
     `);
 
     const windowFilters: Prisma.Sql[] = [];
@@ -728,20 +743,28 @@ export class SettlementAutomationService {
         ? Prisma.sql`WHERE ${Prisma.join(windowFilters, " AND ")}`
         : Prisma.empty;
     const windowStats = await this.prisma.$queryRaw<
-      { status: string; count: number; total: string }[]
+      { token: string; status: string; count: number; total: string }[]
     >(Prisma.sql`
-      SELECT w.status::text AS status, COUNT(*)::int AS count, COALESCE(SUM(w.total), 0)::text AS total
+      SELECT w.token AS token, w.status::text AS status, COUNT(*)::int AS count, COALESCE(SUM(w.total), 0)::text AS total
       FROM "SettlementWindow" w
       ${windowWhere}
-      GROUP BY w.status
+      GROUP BY w.token, w.status
+      ORDER BY w.token ASC, w.status ASC
     `);
 
     const staleCutoff = new Date(Date.now() - this.settings.alertMinutes * 60_000);
-    const baseWindowFilter = merchantIds
-      ? { merchantId: { in: merchantIds } }
-      : {};
-    const [unallocatedPayments, staleWindows, failedWindows] = await Promise.all([
-      this.prisma.payment.count({
+    const baseWindowFilter = merchantIds ? { merchantId: { in: merchantIds } } : {};
+
+    const [
+      unallocatedPaymentsByToken,
+      staleWindowsByToken,
+      failedWindowsByToken,
+      settledWithoutTxByToken,
+      paidInvoicesWithoutPaymentByToken,
+      executedWithoutTxByToken,
+    ] = await Promise.all([
+      this.prisma.payment.groupBy({
+        by: ["token"],
         where: {
           ...(merchantIds ? { merchantId: { in: merchantIds } } : {}),
           ...(query.token ? { token: query.token } : {}),
@@ -749,16 +772,20 @@ export class SettlementAutomationService {
           settlementWindowId: null,
           settledAt: { not: null, lt: new Date(Date.now() - this.settings.holdHours * 3_600_000) },
         },
+        _count: { _all: true },
       }),
-      this.prisma.settlementWindow.count({
+      this.prisma.settlementWindow.groupBy({
+        by: ["token"],
         where: {
           ...baseWindowFilter,
           ...(query.token ? { token: query.token } : {}),
           status: { in: ["OPEN", "CLOSED"] },
           createdAt: { lt: staleCutoff },
         },
+        _count: { _all: true },
       }),
-      this.prisma.settlementWindow.count({
+      this.prisma.settlementWindow.groupBy({
+        by: ["token"],
         where: {
           ...baseWindowFilter,
           ...(query.token ? { token: query.token } : {}),
@@ -766,88 +793,202 @@ export class SettlementAutomationService {
           status: { in: ["OPEN", "CLOSED"] },
           lastError: { not: null },
         },
+        _count: { _all: true },
       }),
-    ]);
-
-    const [settledWithoutTx, paidInvoicesWithoutPayment, executedWithoutTx] = await Promise.all([
-      this.prisma.payment.count({
+      this.prisma.payment.groupBy({
+        by: ["token"],
         where: {
           ...(merchantIds ? { merchantId: { in: merchantIds } } : {}),
           ...(query.token ? { token: query.token } : {}),
           status: { in: [...ELIGIBLE_STATUSES] },
           OR: [{ txHash: null }, { contractPaymentId: null }],
         },
+        _count: { _all: true },
       }),
-      this.prisma.invoice.count({
+      this.prisma.invoice.groupBy({
+        by: ["token"],
         where: {
           ...(merchantIds ? { merchantId: { in: merchantIds } } : {}),
           ...(query.token ? { token: query.token } : {}),
           status: "PAID",
           paymentId: null,
         },
+        _count: { _all: true },
       }),
-      this.prisma.settlementWindow.count({
+      this.prisma.settlementWindow.groupBy({
+        by: ["token"],
         where: {
           ...baseWindowFilter,
           ...(query.token ? { token: query.token } : {}),
           status: "EXECUTED",
           txHash: null,
         },
+        _count: { _all: true },
       }),
     ]);
 
+    const toCountMap = (rows: { token: string; _count: { _all: number } }[]) => {
+      const map = new Map<string, number>();
+      for (const row of rows) map.set(row.token, row._count._all);
+      return map;
+    };
+    const unallocatedMap = toCountMap(unallocatedPaymentsByToken);
+    const staleMap = toCountMap(staleWindowsByToken);
+    const failedMap = toCountMap(failedWindowsByToken);
+    const settledWithoutTxMap = toCountMap(settledWithoutTxByToken);
+    const paidInvoicesMap = toCountMap(paidInvoicesWithoutPaymentByToken);
+    const executedWithoutTxMap = toCountMap(executedWithoutTxByToken);
+
     const mismatches = await this.prisma.$queryRaw<
-      { id: string; total: string; entryTotal: string }[]
+      { token: string; id: string; total: string; entryTotal: string }[]
     >(Prisma.sql`
-      SELECT w.id, w.total::text AS total, COALESCE(SUM(e.amount), 0)::text AS "entryTotal"
+      SELECT w.token AS token, w.id, w.total::text AS total, COALESCE(SUM(e.amount), 0)::text AS "entryTotal"
       FROM "SettlementWindow" w
       LEFT JOIN "SettlementEntry" e ON e."settlementWindowId" = w.id
       ${windowWhere}
-      GROUP BY w.id, w.total
+      GROUP BY w.token, w.id, w.total
       HAVING w.total <> COALESCE(SUM(e.amount), 0)
-      LIMIT 20
+      LIMIT 200
     `);
 
-    const payable = BigInt(totals?.payable ?? "0");
-    const allocated = BigInt(totals?.allocated ?? "0");
-    return {
+    const tokenSet = new Set<string>();
+    for (const row of paymentTotals) tokenSet.add(row.token);
+    for (const row of windowStats) tokenSet.add(row.token);
+    for (const row of mismatches) tokenSet.add(row.token);
+    for (const rows of [
+      unallocatedPaymentsByToken,
+      staleWindowsByToken,
+      failedWindowsByToken,
+      settledWithoutTxByToken,
+      paidInvoicesWithoutPaymentByToken,
+      executedWithoutTxByToken,
+    ]) {
+      for (const row of rows) tokenSet.add(row.token);
+    }
+    if (query.token) tokenSet.add(query.token);
+    const tokensSorted = [...tokenSet].sort();
+
+    const paymentsByToken = new Map(paymentTotals.map((row) => [row.token, row]));
+    const merchantsByToken = new Map<string, typeof merchantRows>(tokensSorted.map((token) => [token, []]));
+    for (const row of merchantRows) {
+      const list = merchantsByToken.get(row.token);
+      if (list) list.push(row);
+    }
+    const windowStatsByToken = new Map<string, typeof windowStats>(tokensSorted.map((token) => [token, []]));
+    for (const row of windowStats) {
+      const list = windowStatsByToken.get(row.token);
+      if (list) list.push(row);
+    }
+
+    const tokenReports = tokensSorted.map((token) => {
+      const paymentRow = paymentsByToken.get(token);
+      const gross = paymentRow?.gross ?? "0";
+      const fees = paymentRow?.fees ?? "0";
+      const refunded = paymentRow?.refunded ?? "0";
+      const payable = paymentRow?.payable ?? "0";
+      const allocated = paymentRow?.allocated ?? "0";
+      const payableBigInt = BigInt(payable);
+      const allocatedBigInt = BigInt(allocated);
+      const unallocated = (payableBigInt > allocatedBigInt ? payableBigInt - allocatedBigInt : 0n).toString();
+      const tokenMerchantRows = (merchantsByToken.get(token) ?? []).map((row) => ({
+        merchantId: row.merchantId,
+        name: row.name,
+        settlementAddress: row.settlementAddress,
+        paymentCount: row.paymentCount,
+        gross: row.gross,
+        fees: row.fees,
+        refunded: row.refunded,
+        payable: row.payable,
+        allocated: row.allocated,
+      }));
+      const tokenWindowStats = windowStatsByToken.get(token) ?? [];
+      const tokenMismatches = mismatches
+        .filter((row) => row.token === token)
+        .map((row) => ({ id: row.id, total: row.total, entryTotal: row.entryTotal }));
+      return {
+        token,
+        payments: {
+          count: paymentRow?.paymentCount ?? 0,
+          gross,
+          fees,
+          refunded,
+          payable,
+          allocated,
+          unallocated,
+        },
+        merchants: tokenMerchantRows,
+        windows: {
+          byStatus: Object.fromEntries(tokenWindowStats.map((row) => [row.status, row])),
+          stale: staleMap.get(token) ?? 0,
+          failed: failedMap.get(token) ?? 0,
+        },
+        treasury: {
+          feeRevenue: fees,
+          grossVolume: gross,
+          refundedVolume: refunded,
+        },
+        invariants: {
+          settledWithoutTx: settledWithoutTxMap.get(token) ?? 0,
+          paidInvoicesWithoutPayment: paidInvoicesMap.get(token) ?? 0,
+          executedWithoutTx: executedWithoutTxMap.get(token) ?? 0,
+          unallocatedPayments: unallocatedMap.get(token) ?? 0,
+          windowTotalMismatch: tokenMismatches,
+        },
+      };
+    });
+
+    const sumMap = (map: Map<string, number>) => [...map.values()].reduce((sum, value) => sum + value, 0);
+    const globalInvariants = {
+      settledWithoutTx: sumMap(settledWithoutTxMap),
+      paidInvoicesWithoutPayment: sumMap(paidInvoicesMap),
+      executedWithoutTx: sumMap(executedWithoutTxMap),
+      unallocatedPayments: sumMap(unallocatedMap),
+      windowTotalMismatch: mismatches.map((row) => ({
+        token: row.token,
+        id: row.id,
+        total: row.total,
+        entryTotal: row.entryTotal,
+      })),
+    };
+
+    const singleTokenReport = query.token
+      ? tokenReports.find((report) => report.token === query.token) ?? null
+      : null;
+
+    const settings = {
+      mode: this.settings.mode,
+      holdHours: this.settings.holdHours,
+      maxEntries: this.settings.maxEntries,
+      retryMinutes: this.settings.retryMinutes,
+      alertMinutes: this.settings.alertMinutes,
+      executorAvailable: this.executor.available,
+    };
+
+    const base = {
       generatedAt: new Date().toISOString(),
       filters: { merchantId: query.merchantId ?? null, token: query.token ?? null },
-      settings: {
-        mode: this.settings.mode,
-        holdHours: this.settings.holdHours,
-        maxEntries: this.settings.maxEntries,
-        retryMinutes: this.settings.retryMinutes,
-        alertMinutes: this.settings.alertMinutes,
-        executorAvailable: this.executor.available,
-      },
-      payments: {
-        count: totals?.paymentCount ?? 0,
-        gross: totals?.gross ?? "0",
-        fees: totals?.fees ?? "0",
-        refunded: totals?.refunded ?? "0",
-        payable: totals?.payable ?? "0",
-        allocated: totals?.allocated ?? "0",
-        unallocated: (payable > allocated ? payable - allocated : 0n).toString(),
-      },
-      merchants,
-      windows: {
-        byStatus: Object.fromEntries(windowStats.map((row) => [row.status, row])),
-        stale: staleWindows,
-        failed: failedWindows,
-      },
-      treasury: {
-        feeRevenue: totals?.fees ?? "0",
-        grossVolume: totals?.gross ?? "0",
-        refundedVolume: totals?.refunded ?? "0",
-      },
-      invariants: {
-        settledWithoutTx,
-        paidInvoicesWithoutPayment,
-        executedWithoutTx,
-        unallocatedPayments,
-        windowTotalMismatch: mismatches,
-      },
+      settings,
+      tokens: tokenReports,
+      invariants:
+        query.token && singleTokenReport ? singleTokenReport.invariants : globalInvariants,
+    };
+
+    if (query.token && singleTokenReport) {
+      return {
+        ...base,
+        payments: singleTokenReport.payments,
+        merchants: singleTokenReport.merchants,
+        windows: singleTokenReport.windows,
+        treasury: singleTokenReport.treasury,
+      };
+    }
+
+    return {
+      ...base,
+      payments: null,
+      merchants: null,
+      windows: null,
+      treasury: null,
     };
   }
 }

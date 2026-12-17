@@ -146,15 +146,51 @@ the ciphertext plus `.sha256` to storage in a different account/region; keep the
 private key/passphrase offline. Set `BACKUP_RETENTION_DAYS` to prune old
 `wpay-*` artifacts. Managed Postgres PITR is still required for RPO in minutes.
 
-### Gates in the deploy workflow
+### Release workflow inputs and gates
 
-The `migrate` job applies nothing unless both checks pass:
+The manual `Deploy` workflow (`.github/workflows/deploy.yml`) takes these
+inputs:
 
-1. Production only: `backup.yml` succeeded on `main` in the last 24 hours. If it
-   did not, run `gh workflow run backup.yml` and deploy again.
-2. `prisma migrate status` reports an up-to-date schema or only pending
-   migrations. Drift, a failed migration or an unreachable database stops the
-   job; reconcile the history first. Do not edit an applied migration.
+| Input | Meaning |
+| --- | --- |
+| `commit_sha` | Required full 40-character Git SHA of the release commit. |
+| `environment` | `staging` or `production` (environment-gated). |
+| `use_existing_images` | Boolean. Deploy already-built, signed images for `commit_sha` without rebuilding (rollback/hotfix). |
+| `break_glass` | Boolean. Emergency bypass of the CI/security gate only; provenance checks still run. |
+| `break_glass_approval` | Required when `break_glass` is true: the approving maintainer and reference, recorded in the run summary. |
+
+Gates, in order, all fail closed before any later job runs:
+
+1. **Input binding.** `commit_sha` must be a full 40-character SHA. In build
+   mode it must equal the checked-out workflow commit; dispatch the workflow
+   from that commit. Every job checks out `commit_sha` and verifies `HEAD`
+   matches it, so migrations and images come from the same source.
+2. **Required checks.** The target commit must have completed, successful
+   `ci.yml` and `security.yml` runs. Missing, pending or failed runs stop the
+   deploy and the run summary lists each workflow and run URL. The only bypass
+   is `break_glass=true` with a non-empty `break_glass_approval`; that bypass,
+   the approval text and the actual check statuses are written to the job
+   summary and the `deploy-summary.json` artifact.
+3. **No tag overwrite.** Build mode tags images with the commit SHA only and
+   refuses to push if any of the five image tags already exists in GHCR. Use
+   `use_existing_images=true` to deploy previously built images for that commit.
+4. **Signatures and provenance.** Images are signed keylessly and have build
+   provenance attestations. Before migration or deploy, the workflow resolves
+   each tag to its `sha256` digest and verifies `cosign verify`,
+   `cosign verify-attestation` (SLSA provenance binds the digest to the
+   repository, `.github/workflows/deploy.yml` and `commit_sha`) and
+   `gh attestation verify`. A tag or digest without matching provenance stops
+   the run.
+5. **Database safety.** Production only: `backup.yml` succeeded on `main` in the
+   last 24 hours. If it did not, run `gh workflow run backup.yml` and deploy
+   again. `prisma migrate status` must report an up-to-date schema or only
+   pending migrations; drift, a failed migration or an unreachable database
+   stops the job. Do not edit an applied migration.
+6. **Immutable deploy and audit record.** Helm deploys the verified digests
+   (`image.digests.*`), not mutable tags. The job summary and
+   `deploy-summary.json` artifact record the commit, check run URLs, image
+   digests, cosign verification result, migration result, Helm revision, smoke
+   result and any break-glass approval.
 
 ## 3. Images
 
@@ -165,8 +201,10 @@ docker build -f infra/docker/next.Dockerfile --build-arg APP=web \
   --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t ghcr.io/<org>/wpay-web:<sha> .
 ```
 
-The deploy workflow builds and pushes these, then runs `helm upgrade` from a
-protected environment.
+The deploy workflow builds and pushes these tagged with the full commit SHA,
+attaches build provenance and SBOM attestations, signs them keylessly, verifies
+every digest and deploy Helm from a protected environment using `@sha256:...`
+digests. The workflow refuses to reuse an existing tag from another run.
 
 ### Single-host Docker Compose
 
@@ -218,6 +256,22 @@ helm upgrade --install wpay helm/wpay -n wpay \
   --set config.API_PUBLIC_URL=https://api.example.com \
   --set config.WEB_PUBLIC_URL=https://pay.example.com
 ```
+
+For an immutable deploy, set a digest per image (it takes precedence over the
+tag):
+
+```bash
+helm upgrade --install wpay helm/wpay -n wpay \
+  --set image.registry=ghcr.io/<org> \
+  --set image.digests.api=sha256:<digest> \
+  --set image.digests.indexer=sha256:<digest> \
+  --set image.digests.web=sha256:<digest> \
+  --set config.API_PUBLIC_URL=https://api.example.com \
+  --set config.WEB_PUBLIC_URL=https://pay.example.com
+```
+
+The deploy workflow writes a values file with `image.digests` for all five
+images and passes it with `--values`; it does not rely on mutable tags.
 
 `k8s/` contains plain manifests if Helm is not used; they are equivalent.
 
@@ -373,13 +427,46 @@ yet; once the indexer links it, `POST /v1/refunds/:id/approve-transaction`
 returns the settlement-wallet approval transaction (`409 REFUND_NOT_LINKED`
 before the link exists). See [VERCEL.md](VERCEL.md) for the build layout.
 
-## 6. Rollback
+## 6. Rollback and hotfix
+
+Use the same `Deploy` workflow so provenance and (where applicable) CI gates
+still apply:
+
+1. Pick the full 40-character SHA of the release to restore. Images built by
+   this workflow already exist in GHCR under that commit tag with signed
+   provenance.
+2. Dispatch from `main` with `use_existing_images=true` and that `commit_sha`.
+   The workflow checks out the old commit for migrations and deploy, resolves
+   the existing images to digests, verifies signatures and provenance against
+   that commit, and runs the production database gates before Helm deploys the
+   digests. It does not rebuild or overwrite tags.
+3. For a hotfix, commit the fix, wait for `ci.yml` and `security.yml` to pass on
+   that exact commit, then dispatch a build deploy with its full SHA.
 
 ```bash
-helm rollback wpay -n wpay
+gh workflow run deploy.yml --ref main \
+  -f commit_sha=<previous-full-sha> \
+  -f environment=production \
+  -f use_existing_images=true
 ```
 
-Images are immutable by tag; redeploy the previous SHA. Database rollback is a
-restore, not a down-migration — write a restore drill before you need it.
+`helm rollback wpay -n wpay` is an emergency cluster-only fallback when the
+workflow cannot run; it rolls back the Helm revision manifest (which references
+immutable digests) but leaves the audit flow and provenance re-verification to
+the next workflow run. Record any manual rollback in
+[DEPLOYMENT_VERIFICATION.md](DEPLOYMENT_VERIFICATION.md).
+
+Emergency bypass: if CI/security checks for the target commit are red or
+missing and a release cannot wait, dispatch with `break_glass=true` and a
+`break_glass_approval` naming the approving maintainer and reference (for
+example an issue or incident number). The bypass applies only to the
+CI/security gate; input binding, signature and provenance verification,
+backup safety and digest deployment are still mandatory. This also covers a
+rollback whose original CI/security runs have aged out of retention. The
+approval and check statuses are recorded in the run summary and
+`deploy-summary.json`.
+
+Database rollback is a restore, not a down-migration — write a restore drill
+before you need it.
 
 See [DISASTER_RECOVERY.md](DISASTER_RECOVERY.md).

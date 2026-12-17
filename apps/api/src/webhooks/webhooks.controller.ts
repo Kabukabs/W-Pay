@@ -27,8 +27,14 @@ export class WebhooksController {
   }
 
   @Get()
-  list(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId: string) {
-    return this.webhooks.list(user, merchantId);
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query() query: { merchantId?: string; limit?: string; cursor?: string },
+  ) {
+    return this.webhooks.list(user, query.merchantId, {
+      limit: query.limit ? Number(query.limit) : undefined,
+      cursor: query.cursor,
+    });
   }
 
   @Delete(":id")
@@ -38,8 +44,15 @@ export class WebhooksController {
   }
 
   @Get(":id/deliveries")
-  deliveries(@CurrentUser() user: AuthUser, @Param("id") id: string) {
-    return this.webhooks.deliveries(user, id);
+  deliveries(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Query() query: { limit?: string; cursor?: string },
+  ) {
+    return this.webhooks.deliveries(user, id, {
+      limit: query.limit ? Number(query.limit) : undefined,
+      cursor: query.cursor,
+    });
   }
 
   @Post("deliveries/:deliveryId/retry")
