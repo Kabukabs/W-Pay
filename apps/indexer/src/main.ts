@@ -33,12 +33,16 @@ async function main(): Promise<void> {
   let lastRun = new Date();
   let lastError: string | null = null;
   let lastFailures = 0;
+  let lastGaps = 0;
   let contractStates: Record<string, ContractRunState> = {};
   const port = Number(process.env.INDEXER_PORT ?? 4100);
   createServer(async (request, response) => {
     if (request.url === "/health") {
       try {
-        lastFailures = await prisma.indexerFailure.count({ where: { resolvedAt: null } });
+        [lastFailures, lastGaps] = await Promise.all([
+          prisma.indexerFailure.count({ where: { resolvedAt: null } }),
+          prisma.indexerGap.count({ where: { resolvedAt: null } }),
+        ]);
       } catch (error) {
         lastError = error instanceof Error ? error.message : String(error);
       }
@@ -50,6 +54,7 @@ async function main(): Promise<void> {
             lastRun,
             lastError,
             unresolvedFailures: lastFailures,
+            unresolvedGaps: lastGaps,
             contractStates,
           }),
         ),
@@ -58,7 +63,10 @@ async function main(): Promise<void> {
     }
     if (request.url === "/metrics") {
       try {
-        lastFailures = await prisma.indexerFailure.count({ where: { resolvedAt: null } });
+        [lastFailures, lastGaps] = await Promise.all([
+          prisma.indexerFailure.count({ where: { resolvedAt: null } }),
+          prisma.indexerGap.count({ where: { resolvedAt: null } }),
+        ]);
       } catch {
         // A metrics scrape must not fail because Postgres is briefly unavailable.
       }
@@ -69,6 +77,7 @@ async function main(): Promise<void> {
           lastRun,
           lastError,
           unresolvedFailures: lastFailures,
+          unresolvedGaps: lastGaps,
           contractStates,
         }),
       );
