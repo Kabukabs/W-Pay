@@ -1,7 +1,8 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { PrismaService } from "./prisma.service";
 import { clampPageSize } from "@wpay/config";
-import { nextPageCursor, resolvePageCursor, withCursor, type AuthUser } from "./common";
+import { encodeCursor } from "@wpay/shared";
+import { pageCursor, type AuthUser } from "./common";
 import { requestContext } from "./request-context";
 
 /** Append-only audit trail. Failures must never break the request itself. */
@@ -44,17 +45,14 @@ export class AuditService {
 
   async list(query: { limit?: number; action?: string; entity?: string; cursor?: string }) {
     const limit = clampPageSize(query.limit);
-    const baseWhere = {
-      ...(query.action ? { action: query.action } : {}),
-      ...(query.entity ? { entity: query.entity } : {}),
-    };
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.auditLog.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
     const rows = await this.prisma.auditLog.findMany({
-      where: withCursor(baseWhere, anchor),
+      where: {
+        ...(query.action ? { action: query.action } : {}),
+        ...(query.entity ? { entity: query.entity } : {}),
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
+      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => ({
       id: row.id,
@@ -67,6 +65,9 @@ export class AuditService {
       ip: row.ip,
       createdAt: row.createdAt.toISOString(),
     }));
-    return { items, nextCursor: nextPageCursor(rows, limit) };
+    return {
+      items,
+      nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null,
+    };
   }
 }

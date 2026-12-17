@@ -32,8 +32,8 @@ misconfigured (see README); use the `*.vercel.app` origins.
 Read-only re-check on 2026-12-04: `/v1/health` and `/v1/health/ready` remain
 `200`, while `/v1/assets`, `/v1/admin/settlements/automation` and
 `/v1/payment-links/...` return `404` on the hosted API. The hosted code predates
-payment links/assets and settlement automation, and migrations `0008_settlement_automation` and
-`0009_payment_links` are still pending. See [docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md).
+payment links/assets and settlement automation, and migrations `0008` and `0009`
+are still pending. See [docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md).
 
 ## Stellar Testnet contract deployment (verified)
 

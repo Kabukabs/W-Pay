@@ -1,55 +1,37 @@
 "use client";
 
-import { useCallback } from "react";
-import type { WPayApi } from "@wpay/sdk/api";
 import type { AdminMerchant } from "../lib/types";
-import { Badge, Button, Card, EmptyState, PaginationControls, statusTone } from "@wpay/ui";
-import { usePagination } from "@wpay/hooks";
-import { TableRegion } from "../components/TableRegion";
+import { Badge, Button, Card, EmptyState, statusTone } from "@wpay/ui";
 
 export default function Merchants({
-  api,
+  merchants,
   onStatus,
-  refreshKey = 0,
 }: {
-  api: WPayApi;
+  merchants: AdminMerchant[];
   onStatus: (id: string, action: "approve" | "suspend") => Promise<void>;
-  refreshKey?: number;
 }): React.ReactElement {
-  const fetchPage = useCallback(
-    (query: { cursor?: string; limit: number }) => api.admin.merchants.list(query),
-    [api],
-  );
-  const page = usePagination<AdminMerchant>(fetchPage, [api, refreshKey], { limit: 20 });
-
   return (
     <Card title="Merchants">
-      {page.loading && page.items.length === 0 ? (
-        <p className="wp-muted" role="status">
-          Loading merchants…
-        </p>
-      ) : page.items.length === 0 ? (
+      {merchants.length === 0 ? (
         <EmptyState title="No merchants" description="Merchants appear after registration." />
       ) : (
-        <TableRegion label="Merchants table" caption="Registered merchants on this platform">
+        <table className="wp-table">
           <thead>
             <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Status</th>
-              <th scope="col">Fee</th>
-              <th scope="col">Registry id</th>
-              <th scope="col">Created</th>
-              <th scope="col">Actions</th>
+              <th>Name</th>
+              <th>Status</th>
+              <th>Fee</th>
+              <th>Registry id</th>
+              <th>Created</th>
+              <th />
             </tr>
           </thead>
           <tbody>
-            {page.items.map((merchant) => (
+            {merchants.map((merchant) => (
               <tr key={merchant.id}>
                 <td>
                   <div>{merchant.name}</div>
-                  <div className="wp-mono">
-                    {merchant.ownerAddress ? `${merchant.ownerAddress.slice(0, 10)}…` : "—"}
-                  </div>
+                  <div className="wp-mono">{merchant.ownerAddress.slice(0, 10)}…</div>
                 </td>
                 <td>
                   <Badge tone={statusTone(merchant.status)}>{merchant.status}</Badge>
@@ -67,11 +49,7 @@ export default function Merchants({
                       small
                       variant="secondary"
                       onClick={() => {
-                        if (
-                          window.confirm(
-                            `Suspend ${merchant.name}? They can no longer receive payments.`,
-                          )
-                        ) {
+                        if (window.confirm(`Suspend ${merchant.name}? They can no longer receive payments.`)) {
                           void onStatus(merchant.id, "suspend");
                         }
                       }}
@@ -83,18 +61,9 @@ export default function Merchants({
               </tr>
             ))}
           </tbody>
-        </TableRegion>
+        </table>
       )}
-      <PaginationControls
-        itemCount={page.items.length}
-        hasMore={page.hasMore}
-        loading={page.loading}
-        loadingMore={page.loadingMore}
-        error={page.items.length > 0 || page.loaded ? page.error : null}
-        onLoadMore={page.loadMore}
-        onRetry={page.retry}
-        onRefresh={page.refresh}
-      />
     </Card>
   );
 }
+

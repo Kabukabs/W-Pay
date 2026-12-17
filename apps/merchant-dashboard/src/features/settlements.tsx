@@ -1,102 +1,76 @@
 "use client";
 
-import { useCallback } from "react";
+import { useEffect } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
-import {
-  AssetSummary,
-  Badge,
-  Card,
-  EmptyState,
-  PaginationControls,
-  statusTone,
-} from "@wpay/ui";
-import { usePagination } from "@wpay/hooks";
-import { useAssetCatalogue, formatAssetAmount, type AssetCatalogue } from "@wpay/hooks/assets";
-import { TableRegion } from "../components/TableRegion";
-
-interface SettlementRow {
-  id: string;
-  token: string;
-  periodStart: string;
-  periodEnd: string;
-  status: string;
-  total: string;
-}
+import { Alert, Badge, Card, EmptyState, statusTone } from "@wpay/ui";
+import { formatAmount } from "@wpay/hooks/format";
+import { usePanelState } from "@wpay/hooks/tabs";
 
 export default function Settlements({
   api,
   merchantId,
-  assets,
 }: {
   api: WPayApi;
   merchantId: string;
-  assets?: AssetCatalogue;
 }): React.ReactElement {
-  const fallbackAssets = useAssetCatalogue(api);
-  const catalogue = assets ?? fallbackAssets;
-  const fetchPage = useCallback(
-    (query: { cursor?: string; limit: number }) =>
-      api.settlements.list({ merchantId, ...query }),
-    [api, merchantId],
-  );
-  const page = usePagination<SettlementRow>(fetchPage, [api, merchantId], { limit: 20 });
+  const [items, setItems] = usePanelState<
+    Array<{
+      id: string;
+      token: string;
+      periodStart: string;
+      periodEnd: string;
+      status: string;
+      total: string;
+    }>
+  >(`m:${merchantId}:settlements:items`, []);
+  const [error, setError] = usePanelState<string | null>(`m:${merchantId}:settlements:error`, null);
+
+  useEffect(() => {
+    api.settlements
+      .list({ merchantId, limit: 50 })
+      .then((page) => setItems(page.items))
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "failed"));
+  }, [api, merchantId]);
 
   return (
     <Card
       title="Settlement batches"
       description="On-chain settlement windows that include this merchant. Operators open, close and execute them."
     >
-      {page.loading && page.items.length === 0 ? (
-        <p className="wp-muted" role="status">
-          Loading settlements…
-        </p>
-      ) : page.items.length === 0 ? (
+      {error ? <Alert tone="error">{error}</Alert> : null}
+      {items.length === 0 ? (
         <EmptyState
           title="No settlement batches"
           description="Batches created by the platform operator appear here."
         />
       ) : (
-        <TableRegion label="Settlement batches table" caption="Settlement batches for this merchant">
+        <table className="wp-table">
           <thead>
             <tr>
-              <th scope="col">Token</th>
-              <th scope="col">Period</th>
-              <th scope="col">Total</th>
-              <th scope="col">Status</th>
+              <th>Token</th>
+              <th>Period</th>
+              <th>Total</th>
+              <th>Status</th>
             </tr>
           </thead>
           <tbody>
-            {page.items.map((entry) => {
-              const asset = catalogue.resolve(entry.token ?? "");
-              return (
-                <tr key={entry.id}>
-                  <td>
-                    <AssetSummary asset={asset} />
-                  </td>
-                  <td>
-                    {new Date(entry.periodStart).toLocaleDateString()} –{" "}
-                    {new Date(entry.periodEnd).toLocaleDateString()}
-                  </td>
-                  <td>{formatAssetAmount(entry.total, asset)}</td>
-                  <td>
-                    <Badge tone={statusTone(entry.status)}>{entry.status}</Badge>
-                  </td>
-                </tr>
-              );
-            })}
+            {items.map((entry) => (
+              <tr key={entry.id}>
+                <td className="wp-mono">{entry.token.slice(0, 12)}…</td>
+                <td>
+                  {new Date(entry.periodStart).toLocaleDateString()} –{" "}
+                  {new Date(entry.periodEnd).toLocaleDateString()}
+                </td>
+                <td>{formatAmount(entry.total)}</td>
+                <td>
+                  <Badge tone={statusTone(entry.status)}>{entry.status}</Badge>
+                </td>
+              </tr>
+            ))}
           </tbody>
-        </TableRegion>
+        </table>
       )}
-      <PaginationControls
-        itemCount={page.items.length}
-        hasMore={page.hasMore}
-        loading={page.loading}
-        loadingMore={page.loadingMore}
-        error={page.items.length > 0 || page.loaded ? page.error : null}
-        onLoadMore={page.loadMore}
-        onRetry={page.retry}
-        onRefresh={page.refresh}
-      />
     </Card>
   );
 }
+

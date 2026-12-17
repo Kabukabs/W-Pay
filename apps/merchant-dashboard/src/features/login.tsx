@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Brand, Button, Card, Field, Input } from "@wpay/ui";
+import { Alert, Brand, Button, Card, Field, Input } from "@wpay/ui";
 import type { Session } from "@wpay/hooks/session";
 
 export default function Login({ session }: { session: Session }): React.ReactElement {
@@ -25,8 +25,7 @@ export default function Login({ session }: { session: Session }): React.ReactEle
   }
 
   return (
-    <main className="dash-login">
-      <h1 className="wp-sr-only">Merchant sign in</h1>
+    <div className="dash-login">
       <div style={{ marginBottom: 20 }}>
         <Brand />
       </div>
@@ -35,9 +34,10 @@ export default function Login({ session }: { session: Session }): React.ReactEle
           <Field label="Email">
             <Input value={email} onChange={setEmail} type="email" required />
           </Field>
-          <Field label="Password" error={error ?? undefined}>
+          <Field label="Password">
             <Input value={password} onChange={setPassword} type="password" required />
           </Field>
+          {error ? <Alert tone="error">{error}</Alert> : null}
           <Button type="submit" loading={busy}>
             Sign in
           </Button>
@@ -46,7 +46,7 @@ export default function Login({ session }: { session: Session }): React.ReactEle
           <WalletSignIn session={session} label="Sign in with a Stellar wallet instead" />
         </div>
       </Card>
-    </main>
+    </div>
   );
 }
 
@@ -83,14 +83,11 @@ export function WalletSignIn({
 
   return (
     <div className="wp-stack">
-      {error ? (
-        <p className="wp-error-text" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error ? <Alert tone="error">{error}</Alert> : null}
       <Button variant="secondary" onClick={() => void signIn()} loading={busy}>
         {label}
       </Button>
     </div>
   );
 }
+

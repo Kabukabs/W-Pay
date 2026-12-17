@@ -3,41 +3,36 @@
 import { useCallback, useEffect } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { IndexerFailure, IndexerStatus } from "../lib/types";
-import { Alert, Button, Card, EmptyState, PaginationControls, Stat } from "@wpay/ui";
-import { usePagination } from "@wpay/hooks";
+import { Alert, Button, Card, EmptyState, Stat } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
-import { TableRegion } from "../components/TableRegion";
 
 export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElement {
   const [status, setStatus] = usePanelState<IndexerStatus | null>("a:indexer:status", null);
+  const [failures, setFailures] = usePanelState<IndexerFailure[]>("a:indexer:failures", []);
   const [error, setError] = usePanelState<string | null>("a:indexer:error", null);
 
-  const loadStatus = useCallback(async () => {
+  const reload = useCallback(async () => {
     setError(null);
     try {
-      setStatus(await api.raw<IndexerStatus>("GET", "/v1/admin/indexer/status"));
+      const [nextStatus, failurePage] = await Promise.all([
+        api.raw<IndexerStatus>("GET", "/v1/admin/indexer/status"),
+        api.raw<{ items: IndexerFailure[] }>("GET", "/v1/admin/indexer/failures"),
+      ]);
+      setStatus(nextStatus);
+      setFailures(failurePage.items);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "failed to load indexer status");
     }
-  }, [api, setStatus, setError]);
-
-  const fetchFailures = useCallback(
-    (query: { cursor?: string; limit: number }) => api.admin.indexerFailures.list(query),
-    [api],
-  );
-  const failures = usePagination<IndexerFailure>(fetchFailures, [api], { limit: 20 });
+  }, [api]);
 
   useEffect(() => {
-    void loadStatus();
-  }, [loadStatus]);
-  // usePagination performs its own first-page request on mount.
+    void reload();
+  }, [reload]);
 
   async function resolve(id: string): Promise<void> {
-    setError(null);
     try {
-      await api.admin.indexerFailures.resolve(id);
-      failures.refresh();
-      await loadStatus();
+      await api.raw("POST", `/v1/admin/indexer/failures/${id}/resolve`);
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not resolve failure");
     }
@@ -50,14 +45,7 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
         description="Contract checkpoints and unresolved event failures."
       >
         <div className="wp-row" style={{ marginBottom: 12 }}>
-          <Button
-            small
-            variant="secondary"
-            onClick={() => {
-              void loadStatus();
-              failures.refresh();
-            }}
-          >
+          <Button small variant="secondary" onClick={() => void reload()}>
             Refresh
           </Button>
         </div>
@@ -67,55 +55,46 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
           <Stat label="Tracked contracts" value={status?.checkpoints.length ?? "…"} />
         </div>
         {status && status.checkpoints.length > 0 ? (
-          <div style={{ marginTop: 16 }}>
-            <TableRegion label="Indexer checkpoints table" caption="Indexer checkpoints by contract">
-              <thead>
-                <tr>
-                  <th scope="col">Contract</th>
-                  <th scope="col">Last ledger</th>
-                  <th scope="col">Updated</th>
+          <table className="wp-table" style={{ marginTop: 16 }}>
+            <thead>
+              <tr>
+                <th>Contract</th>
+                <th>Last ledger</th>
+                <th>Updated</th>
+              </tr>
+            </thead>
+            <tbody>
+              {status.checkpoints.map((checkpoint) => (
+                <tr key={checkpoint.contractId}>
+                  <td className="wp-mono">{checkpoint.contractId.slice(0, 14)}…</td>
+                  <td>{checkpoint.lastLedger}</td>
+                  <td>{new Date(checkpoint.updatedAt).toLocaleString()}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {status.checkpoints.map((checkpoint) => (
-                  <tr key={checkpoint.contractId}>
-                    <td className="wp-mono">{checkpoint.contractId.slice(0, 14)}…</td>
-                    <td>{checkpoint.lastLedger}</td>
-                    <td>{new Date(checkpoint.updatedAt).toLocaleString()}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </TableRegion>
-          </div>
+              ))}
+            </tbody>
+          </table>
         ) : (
-          <EmptyState
-            title="No checkpoints"
-            description="The indexer writes one per contract after each batch."
-          />
+          <EmptyState title="No checkpoints" description="The indexer writes one per contract after each batch." />
         )}
       </Card>
 
       <Card title="Unresolved events">
-        {failures.loading && failures.items.length === 0 ? (
-          <p className="wp-muted" role="status">
-            Loading indexer failures…
-          </p>
-        ) : failures.items.length === 0 ? (
+        {failures.length === 0 ? (
           <EmptyState title="No failures" description="All observed events were ingested." />
         ) : (
-          <TableRegion label="Unresolved events table" caption="Unresolved indexer event failures">
+          <table className="wp-table">
             <thead>
               <tr>
-                <th scope="col">Contract</th>
-                <th scope="col">Ledger</th>
-                <th scope="col">Kind</th>
-                <th scope="col">Reason</th>
-                <th scope="col">Attempts</th>
-                <th scope="col">Actions</th>
+                <th>Contract</th>
+                <th>Ledger</th>
+                <th>Kind</th>
+                <th>Reason</th>
+                <th>Attempts</th>
+                <th />
               </tr>
             </thead>
             <tbody>
-              {failures.items.map((failure) => (
+              {failures.map((failure) => (
                 <tr key={failure.id}>
                   <td className="wp-mono">{failure.contractId.slice(0, 10)}…</td>
                   <td>{failure.ledger}</td>
@@ -130,19 +109,10 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
                 </tr>
               ))}
             </tbody>
-          </TableRegion>
+          </table>
         )}
-        <PaginationControls
-          itemCount={failures.items.length}
-          hasMore={failures.hasMore}
-          loading={failures.loading}
-          loadingMore={failures.loadingMore}
-          error={failures.items.length > 0 || failures.loaded ? failures.error : null}
-          onLoadMore={failures.loadMore}
-          onRetry={failures.retry}
-          onRefresh={failures.refresh}
-        />
       </Card>
     </div>
   );
 }
+
