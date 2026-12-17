@@ -1,41 +1,54 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { InvoiceRecord, MerchantRecord } from "@wpay/types";
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, statusTone } from "@wpay/ui";
-import { formatAmount } from "@wpay/hooks/format";
+import {
+  Alert,
+  AssetSummary,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  PaginationControls,
+  statusTone,
+} from "@wpay/ui";
+import { usePagination } from "@wpay/hooks";
+import { useAssetCatalogue, formatAssetAmount, type AssetCatalogue } from "@wpay/hooks/assets";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { checkoutBase } from "../lib/checkout";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Invoices({
   api,
   merchant,
+  assets,
 }: {
   api: WPayApi;
   merchant: MerchantRecord;
+  assets?: AssetCatalogue;
 }): React.ReactElement {
-  const [items, setItems] = usePanelState<InvoiceRecord[]>(`m:${merchant.id}:invoices:items`, []);
+  const fallbackAssets = useAssetCatalogue(api);
+  const catalogue = assets ?? fallbackAssets;
   const [amount, setAmount] = usePanelState(`m:${merchant.id}:invoices:amount`, "");
   const [memo, setMemo] = usePanelState(`m:${merchant.id}:invoices:memo`, "");
   const [token, setToken] = usePanelState(`m:${merchant.id}:invoices:token`, "");
   const [days, setDays] = usePanelState(`m:${merchant.id}:invoices:days`, "7");
   const [busy, setBusy] = useState(false);
   const [error, setError] = usePanelState<string | null>(`m:${merchant.id}:invoices:error`, null);
-  const [created, setCreated] = usePanelState<InvoiceRecord | null>(`m:${merchant.id}:invoices:created`, null);
-
-  const reload = useCallback(
-    () =>
-      api.invoices
-        .list({ merchantId: merchant.id, limit: 50 })
-        .then((page) => setItems(page.items))
-        .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "failed")),
-    [api, merchant.id],
+  const [created, setCreated] = usePanelState<InvoiceRecord | null>(
+    `m:${merchant.id}:invoices:created`,
+    null,
   );
 
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  const fetchPage = useCallback(
+    (query: { cursor?: string; limit: number }) =>
+      api.invoices.list({ merchantId: merchant.id, ...query }),
+    [api, merchant.id],
+  );
+  const page = usePagination<InvoiceRecord>(fetchPage, [api, merchant.id], { limit: 20 });
 
   async function create(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -52,7 +65,7 @@ export default function Invoices({
       setCreated(invoice);
       setAmount("");
       setMemo("");
-      await reload();
+      page.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create invoice");
     } finally {
@@ -66,7 +79,7 @@ export default function Invoices({
     }
     try {
       await api.invoices.cancel(id);
-      await reload();
+      page.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not cancel invoice");
     }
@@ -113,46 +126,66 @@ export default function Invoices({
       </Card>
 
       <Card title="Invoices">
-        {items.length === 0 ? (
+        {page.loading && page.items.length === 0 ? (
+          <p className="wp-muted" role="status">
+            Loading invoices…
+          </p>
+        ) : page.items.length === 0 ? (
           <EmptyState title="No invoices yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Invoices table" caption="Invoices issued by this merchant">
             <thead>
               <tr>
-                <th>Number</th>
-                <th>Amount</th>
-                <th>Due</th>
-                <th>Status</th>
-                <th>Transaction</th>
-                <th />
+                <th scope="col">Number</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Asset</th>
+                <th scope="col">Due</th>
+                <th scope="col">Status</th>
+                <th scope="col">Transaction</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((invoice) => (
-                <tr key={invoice.id}>
-                  <td className="wp-mono">{invoice.number}</td>
-                  <td>{formatAmount(invoice.amount)}</td>
-                  <td>{new Date(invoice.dueAt).toLocaleDateString()}</td>
-                  <td>
-                    <Badge tone={statusTone(invoice.status)}>{invoice.status}</Badge>
-                  </td>
-                  <td className="wp-mono">
-                    {invoice.txHash ? `${invoice.txHash.slice(0, 10)}…` : "—"}
-                  </td>
-                  <td>
-                    {invoice.status === "OPEN" ? (
-                      <Button small variant="secondary" onClick={() => void cancel(invoice.id)}>
-                        Cancel
-                      </Button>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
+              {page.items.map((invoice) => {
+                const asset = catalogue.resolve(invoice.token ?? "");
+                return (
+                  <tr key={invoice.id}>
+                    <td className="wp-mono">{invoice.number}</td>
+                    <td>{formatAssetAmount(invoice.amount, asset)}</td>
+                    <td>
+                      <AssetSummary asset={asset} />
+                    </td>
+                    <td>{new Date(invoice.dueAt).toLocaleDateString()}</td>
+                    <td>
+                      <Badge tone={statusTone(invoice.status)}>{invoice.status}</Badge>
+                    </td>
+                    <td className="wp-mono">
+                      {invoice.txHash ? `${invoice.txHash.slice(0, 10)}…` : "—"}
+                    </td>
+                    <td>
+                      {invoice.status === "OPEN" ? (
+                        <Button small variant="secondary" onClick={() => void cancel(invoice.id)}>
+                          Cancel
+                        </Button>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
-          </table>
+          </TableRegion>
         )}
+        <PaginationControls
+          itemCount={page.items.length}
+          hasMore={page.hasMore}
+          loading={page.loading}
+          loadingMore={page.loadingMore}
+          error={page.items.length > 0 || page.loaded ? page.error : null}
+          onLoadMore={page.loadMore}
+          onRetry={page.retry}
+          onRefresh={page.refresh}
+        />
       </Card>
     </div>
   );
 }
-

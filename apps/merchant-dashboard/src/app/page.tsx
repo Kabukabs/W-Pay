@@ -122,10 +122,14 @@ export default function MerchantDashboard(): React.ReactElement {
           <Brand />
           <div className="wp-row">
             <span className="wp-muted">{session.user?.email ?? "merchant"}</span>
-            <Button variant="secondary" small onClick={() => {
-              clearPanelState();
-              session.logout();
-            }}>
+            <Button
+              variant="secondary"
+              small
+              onClick={() => {
+                clearPanelState();
+                session.logout();
+              }}
+            >
               Sign out
             </Button>
           </div>

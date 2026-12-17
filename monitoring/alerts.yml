@@ -41,6 +41,16 @@ groups:
           summary: "W-Pay indexer has unresolved projection failures"
           description: "Events could not be projected for 15 minutes. Inspect /v1/admin/indexer/failures and reconcile before resolving."
 
+      - alert: WPayIndexerContractFailures
+        expr: wpay_indexer_contracts_failed > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "W-Pay indexer contract ingestion is failing"
+          description: "One or more contracts failed to ingest for 5 minutes. Other contracts keep running; check indexer /health perContract and logs for the failing contract."
+
       - alert: WPaySettlementBacklog
         expr: wpay_settlement_oldest_pending_age_seconds > 7200
         for: 15m

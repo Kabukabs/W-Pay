@@ -19,7 +19,7 @@ import type { Request, Response, NextFunction } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import type { ZodSchema } from "zod";
 import type { UserRole } from "@wpay/types";
-import { decodeCursor } from "@wpay/shared";
+import { decodeCursor, encodeCursor } from "@wpay/shared";
 import { APP_CONFIG, type AppConfig } from "./config";
 import { PrismaService } from "./prisma.service";
 import {
@@ -61,6 +61,79 @@ export function pageCursor(
       message: "invalid cursor",
     });
   }
+}
+
+function invalidCursor(): BadRequestException {
+  return new BadRequestException({
+    statusCode: 400,
+    code: "VALIDATION_FAILED",
+    message: "invalid cursor",
+  });
+}
+
+/** Decodes an opaque cursor id, turning malformed input into a 400. */
+export function cursorId(cursor: string | undefined): string | null {
+  if (!cursor) return null;
+  let id: string;
+  try {
+    id = decodeCursor(cursor).trim();
+  } catch {
+    throw invalidCursor();
+  }
+  if (!id || id.length > 128 || /\s/.test(id)) throw invalidCursor();
+  return id;
+}
+
+export interface PageAnchor {
+  id: string;
+  createdAt: Date;
+}
+
+/**
+ * Resolves a cursor to its anchor row so `(createdAt,id)` keyset pagination is
+ * stable even when many rows share the same timestamp. Missing anchors are a
+ * client validation error, never a Prisma error.
+ */
+export async function resolvePageCursor(
+  cursor: string | undefined,
+  find: (id: string) => Promise<{ id: string; createdAt: Date } | null>,
+): Promise<PageAnchor | null> {
+  const id = cursorId(cursor);
+  if (!id) return null;
+  const row = await find(id);
+  if (!row) throw invalidCursor();
+  return { id: row.id, createdAt: row.createdAt };
+}
+
+/** Prisma `where` clause for descending `(createdAt, id)` keyset pagination. */
+export function afterAnchor(anchor: PageAnchor | null): Record<string, unknown> {
+  if (!anchor) return {};
+  return {
+    OR: [
+      { createdAt: { lt: anchor.createdAt } },
+      { createdAt: anchor.createdAt, id: { lt: anchor.id } },
+    ],
+  };
+}
+
+/** Combines base filters with an optional cursor clause so filters stay applied. */
+export function withCursor(
+  where: Record<string, unknown>,
+  anchor: PageAnchor | null,
+): Record<string, unknown> {
+  const condition = afterAnchor(anchor);
+  if (Object.keys(condition).length === 0) return where;
+  return { AND: [where, condition] };
+}
+
+/** Emits the next opaque cursor only when a look-ahead row proved there is more. */
+export function nextPageCursor(
+  rows: Array<{ id: string }>,
+  limit: number,
+): string | null {
+  if (rows.length <= limit) return null;
+  const last = rows[limit - 1];
+  return last ? encodeCursor(last.id) : null;
 }
 
 export const CurrentUser = createParamDecorator(

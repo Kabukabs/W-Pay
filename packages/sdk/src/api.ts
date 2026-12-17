@@ -21,6 +21,7 @@ import type {
   PaymentRecord,
   PublicInvoiceRecord,
   PublicPaymentLinkRecord,
+  PublicSubscriptionPlanRecord,
   RefundRecord,
   RegisterInput,
   RequestRefundInput,
@@ -299,10 +300,10 @@ export class WPayApi {
     intent: (
       id: string,
       action: "release" | "refund" | "dispute" | "resolve",
-      resolveToPayee?: boolean,
+      releaseToPayee?: boolean,
     ) =>
       this.http.request<TransactionIntent>("POST", `/v1/escrows/${id}/${action}`, {
-        resolveToPayee,
+        releaseToPayee,
       }),
   };
 
@@ -311,6 +312,7 @@ export class WPayApi {
       this.http.request<RefundRecord>("POST", "/v1/refunds", input),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<RefundRecord>("/v1/refunds", query),
+    get: (id: string) => this.http.request<RefundRecord>("GET", `/v1/refunds/${id}`),
     requestIntent: (id: string) =>
       this.http.request<TransactionIntent>("POST", `/v1/refunds/${id}/intent`),
     approveIntent: (id: string) =>
@@ -339,6 +341,11 @@ export class WPayApi {
         merchantId,
         ...query,
       }),
+    publicPlan: (id: string) =>
+      this.http.request<PublicSubscriptionPlanRecord>(
+        "GET",
+        `/v1/subscriptions/plans/public/${encodeURIComponent(id)}`,
+      ),
     subscribe: (input: SubscribeInput) =>
       this.http.request<{ subscription: SubscriptionRecord; transaction: TransactionIntent | null }>(
         "POST",
@@ -366,11 +373,14 @@ export class WPayApi {
   webhooks = {
     create: (input: CreateWebhookInput) =>
       this.http.request<WebhookRecord>("POST", "/v1/webhooks", input),
-    list: (merchantId: string) =>
-      this.http.requestPage<WebhookRecord>("/v1/webhooks", { merchantId }),
+    list: (merchantId: string, query: { limit?: number; cursor?: string } = {}) =>
+      this.http.requestPage<WebhookRecord>("/v1/webhooks", { merchantId, ...query }),
     remove: (id: string) => this.http.request<void>("DELETE", `/v1/webhooks/${id}`),
-    deliveries: (id: string) =>
-      this.http.requestPage<WebhookDeliveryRecord>("/v1/webhooks/%s/deliveries".replace("%s", id)),
+    deliveries: (id: string, query: { limit?: number; cursor?: string } = {}) =>
+      this.http.requestPage<WebhookDeliveryRecord>(
+        `/v1/webhooks/${encodeURIComponent(id)}/deliveries`,
+        query,
+      ),
     retry: (deliveryId: string) =>
       this.http.request<WebhookDeliveryRecord>(
         "POST",
@@ -381,7 +391,8 @@ export class WPayApi {
   apiKeys = {
     create: (input: CreateApiKeyInput) =>
       this.http.request<ApiKeyRecord>("POST", "/v1/api-keys", input),
-    list: () => this.http.requestPage<ApiKeyRecord>("/v1/api-keys"),
+    list: (query: { limit?: number; cursor?: string } = {}) =>
+      this.http.requestPage<ApiKeyRecord>("/v1/api-keys", query),
     revoke: (id: string) => this.http.request<void>("DELETE", `/v1/api-keys/${id}`),
   };
 
@@ -395,6 +406,25 @@ export class WPayApi {
         query: { action?: string; entity?: string; limit?: number; cursor?: string } = {},
       ) => this.http.requestPage<AuditLogRecord>("/v1/admin/audit-logs", query),
     },
+    indexerFailures: {
+      list: (query: { limit?: number; cursor?: string } = {}) =>
+        this.http.requestPage<{
+          id: string;
+          contractId: string;
+          eventIndex: number;
+          txHash: string;
+          ledger: number;
+          kind: string;
+          reason: string;
+          attempts: number;
+          createdAt: string;
+        }>("/v1/admin/indexer/failures", query),
+      resolve: (id: string) =>
+        this.http.request<{ resolved: true }>(
+          "POST",
+          `/v1/admin/indexer/failures/${encodeURIComponent(id)}/resolve`,
+        ),
+    },
   };
 
   analytics = {
@@ -405,7 +435,14 @@ export class WPayApi {
   };
 
   notifications = {
-    list: (query: { merchantId?: string; unreadOnly?: boolean } = {}) =>
+    list: (
+      query: {
+        merchantId?: string;
+        unreadOnly?: boolean;
+        limit?: number;
+        cursor?: string;
+      } = {},
+    ) =>
       this.http.requestPage<{
         id: string;
         title: string;

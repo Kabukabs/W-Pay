@@ -19,7 +19,7 @@ import type { Response } from "express";
 import { z } from "zod";
 import type { TransactionIntent, UserRole } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
-import { encodeCursor } from "@wpay/shared";
+
 import { Prisma, serializeBigInts } from "@wpay/database";
 import type { ContractName } from "@wpay/config";
 import { Indexer } from "@wpay/indexer/indexer";
@@ -35,8 +35,10 @@ import {
   Roles,
   ZodPipe,
   generateApiKey,
-  pageCursor,
+  nextPageCursor,
+  resolvePageCursor,
   requireMerchantAccess,
+  withCursor,
   type AuthUser,
 } from "../common";
 import { Inject } from "@nestjs/common";
@@ -263,18 +265,21 @@ export class PlatformService {
 
   async settlements(user: AuthUser, query: { merchantId?: string; limit?: number; cursor?: string }) {
     const limit = clampPageSize(query.limit);
+    const baseWhere: Prisma.SettlementWindowWhereInput = {
+      ...(query.merchantId ? { merchantId: query.merchantId } : {}),
+      ...(user.role === "ADMIN" || user.role === "OPERATOR"
+        ? {}
+        : user.viaApiKey
+          ? { merchantId: user.scopedMerchantId ?? "__no_merchant_scope__" }
+          : { merchant: { ownerUserId: user.id } }),
+    };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.settlementWindow.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.settlementWindow.findMany({
-      where: {
-        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-        ...(user.role === "ADMIN" || user.role === "OPERATOR"
-          ? {}
-          : user.viaApiKey
-            ? { merchantId: user.scopedMerchantId ?? "__no_merchant_scope__" }
-            : { merchant: { ownerUserId: user.id } }),
-      },
+      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.SettlementWindowWhereInput,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => ({
       id: row.id,
@@ -284,10 +289,7 @@ export class PlatformService {
       status: row.status,
       total: row.total.toString(),
     }));
-    return {
-      items,
-      nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null,
-    };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async createSettlementBatch(
@@ -538,23 +540,26 @@ export class PlatformService {
     };
   }
 
-  async listApiKeys(user: AuthUser) {
+  async listApiKeys(user: AuthUser, query: { limit?: number; cursor?: string } = {}) {
+    const limit = clampPageSize(query.limit);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.apiKey.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.apiKey.findMany({
-      where: { userId: user.id },
+      where: withCursor({ userId: user.id }, anchor) as Prisma.ApiKeyWhereInput,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
     });
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        prefix: row.prefix,
-        merchantId: row.merchantId,
-        createdAt: row.createdAt.toISOString(),
-        lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
-        revokedAt: row.revokedAt?.toISOString() ?? null,
-      })),
-      nextCursor: null,
-    };
+    const items = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      name: row.name,
+      prefix: row.prefix,
+      merchantId: row.merchantId,
+      createdAt: row.createdAt.toISOString(),
+      lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+      revokedAt: row.revokedAt?.toISOString() ?? null,
+    }));
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async revokeApiKey(user: AuthUser, id: string): Promise<void> {
@@ -564,7 +569,11 @@ export class PlatformService {
     await this.audit.record(user, "api_key.revoked", "ApiKey", id, {});
   }
 
-  async notifications(user: AuthUser, query: { merchantId?: string; unreadOnly?: boolean }) {
+  async notifications(
+    user: AuthUser,
+    query: { merchantId?: string; unreadOnly?: boolean; limit?: number; cursor?: string },
+  ) {
+    const limit = clampPageSize(query.limit);
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
     let merchantScope: Prisma.NotificationWhereInput;
     if (query.merchantId) {
@@ -579,17 +588,25 @@ export class PlatformService {
     } else {
       merchantScope = { merchant: { ownerUserId: user.id } };
     }
+    const baseWhere: Prisma.NotificationWhereInput = {
+      AND: [
+        { OR: [{ userId: user.id }, merchantScope] },
+        ...(query.unreadOnly ? [{ readAt: null }] : []),
+      ],
+    };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.notification.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.notification.findMany({
-      where: {
-        AND: [
-          { OR: [{ userId: user.id }, merchantScope] },
-          ...(query.unreadOnly ? [{ readAt: null }] : []),
-        ],
-      },
+      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.NotificationWhereInput,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take: 50,
+      take: limit + 1,
     });
-    return { items: serializeBigInts(rows), nextCursor: null };
+    const items = rows.slice(0, limit);
+    return {
+      items: serializeBigInts(items),
+      nextCursor: nextPageCursor(rows, limit),
+    };
   }
 
   async markRead(user: AuthUser, id: string): Promise<void> {
@@ -790,8 +807,14 @@ export class ApiKeysController {
   }
 
   @Get()
-  list(@CurrentUser() user: AuthUser) {
-    return this.platform.listApiKeys(user);
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query() query: { limit?: string; cursor?: string },
+  ) {
+    return this.platform.listApiKeys(user, {
+      limit: query.limit ? Number(query.limit) : undefined,
+      cursor: query.cursor,
+    });
   }
 
   @Delete(":id")
@@ -809,11 +832,20 @@ export class NotificationsController {
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; unreadOnly?: string },
+    @Query()
+    query: {
+      merchantId?: string;
+      unreadOnly?: string;
+      limit?: string;
+      cursor?: string;
+    },
   ) {
+    const unreadOnly = query.unreadOnly === "true" || query.unreadOnly === "1";
     return this.platform.notifications(user, {
       merchantId: query.merchantId,
-      unreadOnly: query.unreadOnly === "true",
+      unreadOnly,
+      limit: query.limit ? Number(query.limit) : undefined,
+      cursor: query.cursor,
     });
   }
 
@@ -844,8 +876,8 @@ export class AdminController {
     return new Indexer(this.prisma, {
       rpcUrl: this.config.env.STELLAR_RPC_URL ?? this.config.network.rpcUrl,
       contracts: this.config.contracts,
-      startLedger: Number(process.env.INDEXER_START_LEDGER ?? 1),
-      batchSize: Number(process.env.INDEXER_BATCH_SIZE ?? 100),
+      startLedger: this.config.env.INDEXER_START_LEDGER,
+      batchSize: this.config.env.INDEXER_BATCH_SIZE,
     });
   }
 
@@ -906,27 +938,28 @@ export class AdminController {
 
   @Roles("OPERATOR" as UserRole)
   @Get("indexer/failures")
-  async indexerFailures(@Query("limit") limit?: string) {
-    const take = Math.min(Math.max(Number(limit ?? 50), 1), 200);
+  async indexerFailures(@Query() query: { limit?: string; cursor?: string }) {
+    const limit = clampPageSize(query.limit ? Number(query.limit) : undefined);
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.indexerFailure.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.indexerFailure.findMany({
-      where: { resolvedAt: null },
+      where: withCursor({ resolvedAt: null }, anchor) as Prisma.IndexerFailureWhereInput,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-      take,
+      take: limit + 1,
     });
-    return {
-      items: rows.map((row) => ({
-        id: row.id,
-        contractId: row.contractId,
-        eventIndex: row.eventIndex,
-        txHash: row.txHash,
-        ledger: row.ledger,
-        kind: row.kind,
-        reason: row.reason,
-        attempts: row.attempts,
-        createdAt: row.createdAt.toISOString(),
-      })),
-      nextCursor: null,
-    };
+    const items = rows.slice(0, limit).map((row) => ({
+      id: row.id,
+      contractId: row.contractId,
+      eventIndex: row.eventIndex,
+      txHash: row.txHash,
+      ledger: row.ledger,
+      kind: row.kind,
+      reason: row.reason,
+      attempts: row.attempts,
+      createdAt: row.createdAt.toISOString(),
+    }));
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   @Roles("OPERATOR" as UserRole)
@@ -988,11 +1021,16 @@ export class AdminController {
     @Query() query: { status?: string; limit?: string; cursor?: string },
   ) {
     const limit = clampPageSize(query.limit ? Number(query.limit) : undefined);
+    const baseWhere: Prisma.MerchantWhereInput = query.status
+      ? { status: query.status as Prisma.MerchantWhereInput["status"] }
+      : {};
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.merchant.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
     const rows = await this.prisma.merchant.findMany({
-      where: query.status ? { status: query.status as never } : {},
+      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.MerchantWhereInput,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => ({
       id: row.id,
@@ -1004,10 +1042,7 @@ export class AdminController {
       registryId: row.registryId?.toString() ?? null,
       createdAt: row.createdAt.toISOString(),
     }));
-    return {
-      items,
-      nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null,
-    };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 }
 

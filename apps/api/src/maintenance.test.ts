@@ -13,8 +13,13 @@ const indexerResults = [
   { fetched: 3, inserted: 2, skipped: 0, applied: 1, failed: 0, lastLedger: 42 },
 ];
 
+const indexerOptions: Record<string, unknown>[] = [];
+
 vi.mock("@wpay/indexer/indexer", () => ({
   Indexer: class {
+    constructor(_prisma: unknown, options: Record<string, unknown>) {
+      indexerOptions.push(options);
+    }
     async runOnce() {
       return indexerResults;
     }
@@ -28,7 +33,11 @@ function service(overrides: { drain?: () => Promise<number> } = {}) {
     { invoice: { updateMany } } as unknown as PrismaService,
     { drain } as unknown as WebhooksService,
     {
-      env: { STELLAR_RPC_URL: "https://rpc.example" },
+      env: {
+        STELLAR_RPC_URL: "https://rpc.example",
+        INDEXER_START_LEDGER: 42,
+        INDEXER_BATCH_SIZE: 250,
+      },
       network: { rpcUrl: "https://fallback.example" },
       contracts: { paymentRouter: "C_PAYMENT" },
     } as unknown as AppConfig,
@@ -50,12 +59,14 @@ afterEach(() => {
 
 describe("MaintenanceService", () => {
   it("drains webhooks and summarizes the indexer pass", async () => {
+    indexerOptions.length = 0;
     const { instance } = service();
     await expect(instance.run()).resolves.toMatchObject({
       ok: true,
       webhooks: { delivered: 2, error: null },
       indexer: { contracts: 1, fetched: 3, inserted: 2, applied: 1, failed: 0 },
     });
+    expect(indexerOptions[0]).toMatchObject({ startLedger: 42, batchSize: 250 });
   });
 
   it("reports a webhook failure without skipping the indexer", async () => {

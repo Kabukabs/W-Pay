@@ -17,13 +17,20 @@ export interface IndexerOptions {
   logger?: (message: string) => void;
 }
 
+export type IngestStatus = "succeeded" | "failed" | "skipped";
+
 export interface IngestResult {
+  contract: ContractName;
+  contractId: string;
+  status: IngestStatus;
   fetched: number;
   inserted: number;
   skipped: number;
   applied: number;
   failed: number;
   lastLedger: number;
+  /** Sanitized failure detail, set only when status is "failed". */
+  error?: string;
 }
 
 export interface RetryResult {
@@ -133,10 +140,59 @@ export class Indexer {
     }
     const results: IngestResult[] = [];
     for (const [name, contractId] of Object.entries(this.options.contracts)) {
-      if (!contractId) continue;
-      results.push(await this.ingestContract(name as ContractName, contractId));
+      const contractName = name as ContractName;
+      if (!contractId) {
+        results.push({
+          contract: contractName,
+          contractId: "",
+          status: "skipped",
+          fetched: 0,
+          inserted: 0,
+          skipped: 0,
+          applied: 0,
+          failed: 0,
+          lastLedger: 0,
+        });
+        continue;
+      }
+      try {
+        results.push(await this.ingestContract(contractName, contractId));
+      } catch (error) {
+        // One contract's failure must not stall the others: record it and move
+        // on. The failed contract keeps its old checkpoint, so the next tick
+        // retries from the last successfully applied event.
+        const message = safeErrorMessage(error);
+        this.log(
+          `${contractName} (${contractId}): ingestion failed: ${message}; continuing with remaining contracts`,
+        );
+        const lastLedger = await this.currentCheckpointLedger(contractId);
+        results.push({
+          contract: contractName,
+          contractId,
+          status: "failed",
+          fetched: 0,
+          inserted: 0,
+          skipped: 0,
+          applied: 0,
+          failed: 0,
+          lastLedger: lastLedger ?? this.options.startLedger,
+          error: message,
+        });
+      }
     }
     return results;
+  }
+
+  /** Last durable ledger for a contract, without letting a lookup error escape. */
+  private async currentCheckpointLedger(contractId: string): Promise<number | null> {
+    try {
+      const checkpoint = await this.prisma.indexerCheckpoint.findUnique({
+        where: { contractId },
+      });
+      return checkpoint?.lastLedger ?? null;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -342,7 +398,17 @@ export class Indexer {
         `${contractId}: fetched=${events.length} inserted=${inserted} skipped=${skipped} applied=${applied} mode=${usedCursor ? "cursor" : "ledger"}`,
       );
     }
-    return { fetched: events.length, inserted, skipped, applied, failed, lastLedger };
+    return {
+      contract: name,
+      contractId,
+      status: "succeeded",
+      fetched: events.length,
+      inserted,
+      skipped,
+      applied,
+      failed,
+      lastLedger,
+    };
   }
 
   /**
@@ -599,6 +665,16 @@ function describeError(error: unknown): string {
     return String((error as { message: unknown }).message);
   }
   return String(error);
+}
+
+/** Bounds and scrubs upstream error text before it reaches logs or health. */
+export function safeErrorMessage(error: unknown, maxLength = 300): string {
+  const message = describeError(error)
+    .replace(/\/\/[^/\s@]+@/g, "//***@")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (message.length === 0) return "unknown error";
+  return message.length > maxLength ? `${message.slice(0, maxLength - 1)}…` : message;
 }
 
 /** Parses Soroban RPC's "startLedger must be within the ledger range: A - B". */

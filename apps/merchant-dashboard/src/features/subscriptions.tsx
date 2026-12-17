@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type {
   MerchantRecord,
@@ -8,45 +8,72 @@ import type {
   SubscriptionRecord,
   TransactionIntent,
 } from "@wpay/types";
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, statusTone } from "@wpay/ui";
-import { formatAmount } from "@wpay/hooks/format";
+import {
+  Alert,
+  AssetSummary,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Field,
+  Input,
+  PaginationControls,
+  statusTone,
+} from "@wpay/ui";
+import { usePagination } from "@wpay/hooks";
+import { useAssetCatalogue, formatAssetAmount, type AssetCatalogue } from "@wpay/hooks/assets";
 import { freighterAddress, signWithFreighter } from "@wpay/hooks/freighter";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Subscriptions({
   api,
   merchant,
+  assets,
 }: {
   api: WPayApi;
   merchant: MerchantRecord;
+  assets?: AssetCatalogue;
 }): React.ReactElement {
-  const [plans, setPlans] = usePanelState<SubscriptionPlanRecord[]>(`m:${merchant.id}:subscriptions:plans`, []);
-  const [subscriptions, setSubscriptions] = usePanelState<SubscriptionRecord[]>(`m:${merchant.id}:subscriptions:subscriptions`, []);
+  const fallbackAssets = useAssetCatalogue(api);
+  const catalogue = assets ?? fallbackAssets;
   const [token, setToken] = usePanelState(`m:${merchant.id}:subscriptions:token`, "");
   const [amount, setAmount] = usePanelState(`m:${merchant.id}:subscriptions:amount`, "");
-  const [intervalSecs, setIntervalSecs] = usePanelState(`m:${merchant.id}:subscriptions:intervalSecs`, "2592000");
+  const [intervalSecs, setIntervalSecs] = usePanelState(
+    `m:${merchant.id}:subscriptions:intervalSecs`,
+    "2592000",
+  );
   const [busy, setBusy] = useState(false);
   const [signing, setSigning] = useState(false);
-  const [intent, setIntent] = usePanelState<TransactionIntent | null>(`m:${merchant.id}:subscriptions:intent`, null);
-  const [error, setError] = usePanelState<string | null>(`m:${merchant.id}:subscriptions:error`, null);
-  const [notice, setNotice] = usePanelState<string | null>(`m:${merchant.id}:subscriptions:notice`, null);
+  const [intent, setIntent] = usePanelState<TransactionIntent | null>(
+    `m:${merchant.id}:subscriptions:intent`,
+    null,
+  );
+  const [error, setError] = usePanelState<string | null>(
+    `m:${merchant.id}:subscriptions:error`,
+    null,
+  );
+  const [notice, setNotice] = usePanelState<string | null>(
+    `m:${merchant.id}:subscriptions:notice`,
+    null,
+  );
 
-  const reload = useCallback(async () => {
-    try {
-      const [planPage, subPage] = await Promise.all([
-        api.subscriptions.listPlans(merchant.id),
-        api.subscriptions.list({ merchantId: merchant.id, limit: 50 }),
-      ]);
-      setPlans(planPage.items);
-      setSubscriptions(subPage.items);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "failed to load subscriptions");
-    }
-  }, [api, merchant.id]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  const fetchPlans = useCallback(
+    (query: { cursor?: string; limit: number }) =>
+      api.subscriptions.listPlans(merchant.id, query),
+    [api, merchant.id],
+  );
+  const fetchSubscriptions = useCallback(
+    (query: { cursor?: string; limit: number }) =>
+      api.subscriptions.list({ merchantId: merchant.id, ...query }),
+    [api, merchant.id],
+  );
+  const plans = usePagination<SubscriptionPlanRecord>(fetchPlans, [api, merchant.id], { limit: 20 });
+  const subscriptions = usePagination<SubscriptionRecord>(
+    fetchSubscriptions,
+    [api, merchant.id],
+    { limit: 20 },
+  );
 
   async function createPlan(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -67,7 +94,7 @@ export default function Subscriptions({
           : "Plan saved. Configure CONTRACT_SUBSCRIPTION_MANAGER_ID and a merchant registry id to create it on chain.",
       );
       setAmount("");
-      await reload();
+      plans.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create plan");
     } finally {
@@ -92,7 +119,8 @@ export default function Subscriptions({
       }
       setNotice(`Plan created on chain: ${submitted.hash}`);
       setIntent(null);
-      await reload();
+      plans.refresh();
+      subscriptions.refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not sign plan transaction");
     } finally {
@@ -137,54 +165,84 @@ export default function Subscriptions({
       </Card>
 
       <Card title="Plans">
-        {plans.length === 0 ? (
+        {plans.loading && plans.items.length === 0 ? (
+          <p className="wp-muted" role="status">
+            Loading plans…
+          </p>
+        ) : plans.items.length === 0 ? (
           <EmptyState title="No plans yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Subscription plans table" caption="Subscription plans for this merchant">
             <thead>
               <tr>
-                <th>Amount</th>
-                <th>Interval</th>
-                <th>On-chain id</th>
-                <th>Active</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Asset</th>
+                <th scope="col">Interval</th>
+                <th scope="col">On-chain id</th>
+                <th scope="col">Active</th>
               </tr>
             </thead>
             <tbody>
-              {plans.map((plan) => (
-                <tr key={plan.id}>
-                  <td>{formatAmount(plan.amount)}</td>
-                  <td>{Math.round(plan.intervalSecs / 86_400)} days</td>
-                  <td className="wp-mono">{plan.planIdOnChain ?? "pending indexer"}</td>
-                  <td>
-                    <Badge tone={plan.active ? "success" : "danger"}>
-                      {plan.active ? "ACTIVE" : "INACTIVE"}
-                    </Badge>
-                  </td>
-                </tr>
-              ))}
+              {plans.items.map((plan) => {
+                const asset = catalogue.resolve(plan.token ?? "");
+                return (
+                  <tr key={plan.id}>
+                    <td>{formatAssetAmount(plan.amount, asset)}</td>
+                    <td>
+                      <AssetSummary asset={asset} />
+                    </td>
+                    <td>{Math.round(plan.intervalSecs / 86_400)} days</td>
+                    <td className="wp-mono">{plan.planIdOnChain ?? "pending indexer"}</td>
+                    <td>
+                      <Badge tone={plan.active ? "success" : "danger"}>
+                        {plan.active ? "ACTIVE" : "INACTIVE"}
+                      </Badge>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
-          </table>
+          </TableRegion>
         )}
+        <PaginationControls
+          itemCount={plans.items.length}
+          hasMore={plans.hasMore}
+          loading={plans.loading}
+          loadingMore={plans.loadingMore}
+          error={plans.items.length > 0 || plans.loaded ? plans.error : null}
+          onLoadMore={plans.loadMore}
+          onRetry={plans.retry}
+          onRefresh={plans.refresh}
+        />
       </Card>
 
       <Card title="Subscriptions">
-        {subscriptions.length === 0 ? (
+        {subscriptions.loading && subscriptions.items.length === 0 ? (
+          <p className="wp-muted" role="status">
+            Loading subscriptions…
+          </p>
+        ) : subscriptions.items.length === 0 ? (
           <EmptyState title="No subscribers yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion
+            label="Subscriptions table"
+            caption="Subscriptions to this merchant's plans"
+          >
             <thead>
               <tr>
-                <th>Subscriber</th>
-                <th>Prepaid</th>
-                <th>Next due</th>
-                <th>Status</th>
+                <th scope="col">Subscriber</th>
+                <th scope="col">Prepaid</th>
+                <th scope="col">Next due</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
             <tbody>
-              {subscriptions.map((subscription) => (
+              {subscriptions.items.map((subscription) => (
                 <tr key={subscription.id}>
-                  <td className="wp-mono">{subscription.subscriber.slice(0, 10)}…</td>
-                  <td>{formatAmount(subscription.prepaid)}</td>
+                  <td className="wp-mono">
+                    {subscription.subscriber ? `${subscription.subscriber.slice(0, 10)}…` : "—"}
+                  </td>
+                  <td>{formatAssetAmount(subscription.prepaid, null)}</td>
                   <td>{new Date(subscription.nextDueAt).toLocaleDateString()}</td>
                   <td>
                     <Badge tone={statusTone(subscription.status)}>{subscription.status}</Badge>
@@ -192,10 +250,19 @@ export default function Subscriptions({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
+        <PaginationControls
+          itemCount={subscriptions.items.length}
+          hasMore={subscriptions.hasMore}
+          loading={subscriptions.loading}
+          loadingMore={subscriptions.loadingMore}
+          error={subscriptions.items.length > 0 || subscriptions.loaded ? subscriptions.error : null}
+          onLoadMore={subscriptions.loadMore}
+          onRetry={subscriptions.retry}
+          onRefresh={subscriptions.refresh}
+        />
       </Card>
     </div>
   );
 }
-

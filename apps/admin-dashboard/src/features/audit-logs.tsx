@@ -1,30 +1,22 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { AuditLog } from "../lib/types";
-import { Alert, Button, Card, EmptyState, Input } from "@wpay/ui";
+import { Button, Card, EmptyState, Input, PaginationControls } from "@wpay/ui";
+import { usePagination } from "@wpay/hooks";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement {
-  const [items, setItems] = usePanelState<AuditLog[]>("a:audit:items", []);
   const [action, setAction] = usePanelState("a:audit:action", "");
-  const [error, setError] = usePanelState<string | null>("a:audit:error", null);
 
-  const reload = useCallback(async () => {
-    setError(null);
-    try {
-      const query = action ? `?action=${encodeURIComponent(action)}` : "";
-      const page = await api.raw<{ items: AuditLog[] }>("GET", `/v1/admin/audit-logs${query}`);
-      setItems(page.items);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "failed to load audit logs");
-    }
-  }, [api, action]);
-
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  const fetchPage = useCallback(
+    (query: { cursor?: string; limit: number }) =>
+      api.admin.auditLogs.list({ action: action || undefined, ...query }),
+    [api, action],
+  );
+  const page = usePagination<AuditLog>(fetchPage, [api, action], { limit: 20 });
 
   return (
     <Card
@@ -32,36 +24,48 @@ export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement
       description="Append-only record of administrative and money-moving actions."
     >
       <div className="wp-row" style={{ marginBottom: 12 }}>
-        <Input value={action} onChange={setAction} placeholder="Filter by action" />
-        <Button small variant="secondary" onClick={() => void reload()}>
+        <Input
+          value={action}
+          onChange={setAction}
+          placeholder="Filter by action"
+          ariaLabel="Filter by action"
+        />
+        <Button small variant="secondary" onClick={page.refresh}>
           Refresh
         </Button>
       </div>
-      {error ? <Alert tone="error">{error}</Alert> : null}
-      {items.length === 0 ? (
+      {page.loading && page.items.length === 0 ? (
+        <p className="wp-muted" role="status">
+          Loading audit logs…
+        </p>
+      ) : page.items.length === 0 ? (
         <EmptyState title="No audit entries" />
       ) : (
-        <table className="wp-table">
+        <TableRegion label="Audit log table" caption="Administrative audit log entries">
           <thead>
             <tr>
-              <th>When</th>
-              <th>Action</th>
-              <th>Entity</th>
-              <th>Actor</th>
-              <th>Metadata</th>
+              <th scope="col">When</th>
+              <th scope="col">Action</th>
+              <th scope="col">Entity</th>
+              <th scope="col">Actor</th>
+              <th scope="col">Metadata</th>
             </tr>
           </thead>
           <tbody>
-            {items.map((entry) => (
+            {page.items.map((entry) => (
               <tr key={entry.id}>
                 <td>{new Date(entry.createdAt).toLocaleString()}</td>
                 <td className="wp-mono">{entry.action}</td>
                 <td>
                   {entry.entity}
-                  {entry.entityId ? <div className="wp-mono">{entry.entityId.slice(0, 10)}…</div> : null}
+                  {entry.entityId ? (
+                    <div className="wp-mono">{entry.entityId.slice(0, 10)}…</div>
+                  ) : null}
                 </td>
                 <td className="wp-mono">
-                  {entry.actorAddress ? `${entry.actorAddress.slice(0, 8)}…` : entry.actorId ?? "system"}
+                  {entry.actorAddress
+                    ? `${entry.actorAddress.slice(0, 8)}…`
+                    : entry.actorId ?? "system"}
                 </td>
                 <td className="wp-mono" style={{ maxWidth: 320, overflowWrap: "anywhere" }}>
                   {entry.metadata ? JSON.stringify(entry.metadata) : "—"}
@@ -69,9 +73,18 @@ export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement
               </tr>
             ))}
           </tbody>
-        </table>
+        </TableRegion>
       )}
+      <PaginationControls
+        itemCount={page.items.length}
+        hasMore={page.hasMore}
+        loading={page.loading}
+        loadingMore={page.loadingMore}
+        error={page.items.length > 0 || page.loaded ? page.error : null}
+        onLoadMore={page.loadMore}
+        onRetry={page.retry}
+        onRefresh={page.refresh}
+      />
     </Card>
   );
 }
-

@@ -25,7 +25,7 @@ have independent release histories before they are actually published.
 | TypeScript SDK / shared packages | Repository release (currently `private`) | Same SemVer rules as the API; breaking signatures require a major bump (or minor while `0.y.z`). |
 | Soroban contracts | Repository release + crate version + WASM SHA-256 | Contract state, event and authorization semantics are compatibility boundaries; a redeploy is required for changed WASM. |
 | Database migrations | Repository release + migration name | Numbered migrations are append-only; deploy migrations before code that depends on them. |
-| Apps / container images | Repository release + immutable git SHA image tag (`deploy.yml` input `image_tag`) | Images are immutable per tag; rollback redeploys the previous SHA. |
+| Apps / container images | Repository release + immutable git SHA image tag/digest (`deploy.yml` input `commit_sha`) | Images are tagged with the full commit SHA and deployed by digest; rollback redeploys a previous verified commit with `use_existing_images=true`. |
 
 While on `0.y.z`, minor versions may contain breaking changes, but every
 breaking change must still be labelled explicitly in the changelog with the
@@ -91,6 +91,30 @@ There is no automated publish/release workflow in the repository today.
 If a release must be withdrawn, add a `### Changed` or `### Security` note in
 the next release and update the release record; do not delete the tag or
 rewrite historical changelog entries silently.
+
+## Release deployment integrity
+
+Releases from `.github/workflows/deploy.yml` are bound to a full 40-character
+commit SHA and immutable image digests:
+
+- Build mode requires the input `commit_sha` to equal the dispatched commit.
+  All jobs (build, migrate, deploy) check out that same SHA.
+- The target commit must have successful `ci.yml` and `security.yml` runs.
+  Missing, pending or failed runs block the deploy. The only bypass is an
+explicit `break_glass=true` with a documented `break_glass_approval`, which is
+recorded in the run summary.
+- Images are pushed with the commit SHA as tag, refused if the tag already
+exists, signed keylessly, and attested with build provenance. Before migration
+or deploy, signatures and SLSA provenance are verified for every digest and
+must bind the digest to this repository, `deploy.yml` and `commit_sha`.
+- Helm deploys `image.digests` (`@sha256:...`), not a mutable tag. The deploy
+summary and `deploy-summary.json` artifact record commit, checks, digests,
+cosign result, migration result, Helm revision and any break-glass approval.
+
+Rollback and hotfix use the same workflow: dispatch with `commit_sha` of the
+previous verified release and `use_existing_images=true` (rollback), or merge a
+fix, wait for green CI/security on its commit and build normally (hotfix). See
+[DEPLOYMENT.md](DEPLOYMENT.md#6-rollback-and-hotfix).
 
 ## Who updates hosted deployment notes
 

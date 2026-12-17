@@ -1,8 +1,15 @@
 import { createServer } from "node:http";
 import { networkConfig, parseServerEnv } from "@wpay/config";
 import { prisma } from "@wpay/database";
+import {
+  buildHealthSnapshot,
+  renderMetrics,
+  updateContractStates,
+  type ContractRunState,
+} from "./health";
 import { Indexer } from "./indexer";
 import { LeaderLock } from "./leader";
+import { buildIndexerOptions } from "./runtime-config";
 
 /**
  * Long-running indexer with a tiny health endpoint.
@@ -19,18 +26,14 @@ async function main(): Promise<void> {
     );
   }
   const network = networkConfig(env.STELLAR_NETWORK);
-  const indexer = new Indexer(prisma, {
-    rpcUrl: env.STELLAR_RPC_URL ?? network.rpcUrl,
-    contracts,
-    startLedger: Number(process.env.INDEXER_START_LEDGER ?? 1),
-    batchSize: Number(process.env.INDEXER_BATCH_SIZE ?? 100),
-  });
+  const indexer = new Indexer(prisma, buildIndexerOptions(env, contracts, network));
 
   const lock = new LeaderLock(process.env.DATABASE_URL ?? "");
   let leader = false;
   let lastRun = new Date();
   let lastError: string | null = null;
   let lastFailures = 0;
+  let contractStates: Record<string, ContractRunState> = {};
   const port = Number(process.env.INDEXER_PORT ?? 4100);
   createServer(async (request, response) => {
     if (request.url === "/health") {
@@ -41,14 +44,15 @@ async function main(): Promise<void> {
       }
       response.setHeader("content-type", "application/json");
       response.end(
-        JSON.stringify({
-          status: lastError || lastFailures > 0 ? "degraded" : "ok",
-          role: leader ? "leader" : "follower",
-          lastRun: lastRun.toISOString(),
-          lastError,
-          unresolvedFailures: lastFailures,
-          contracts: Object.keys(contracts).length,
-        }),
+        JSON.stringify(
+          buildHealthSnapshot({
+            leader,
+            lastRun,
+            lastError,
+            unresolvedFailures: lastFailures,
+            contractStates,
+          }),
+        ),
       );
       return;
     }
@@ -60,9 +64,13 @@ async function main(): Promise<void> {
       }
       response.setHeader("content-type", "text/plain; version=0.0.4");
       response.end(
-        `# TYPE wpay_indexer_last_run_timestamp_seconds gauge\nwpay_indexer_last_run_timestamp_seconds ${Math.floor(lastRun.getTime() / 1000)}\n` +
-          `# TYPE wpay_indexer_unresolved_failures gauge\nwpay_indexer_unresolved_failures ${lastFailures}\n` +
-          `# TYPE wpay_indexer_leader gauge\nwpay_indexer_leader ${leader ? 1 : 0}\n`,
+        renderMetrics({
+          leader,
+          lastRun,
+          lastError,
+          unresolvedFailures: lastFailures,
+          contractStates,
+        }),
       );
       return;
     }
@@ -89,13 +97,31 @@ async function main(): Promise<void> {
         return;
       }
       const results = await indexer.runOnce();
+      const now = new Date();
+      contractStates = updateContractStates(contractStates, results, now);
+      const failedResults = results.filter((result) => result.status === "failed");
+      const skippedResults = results.filter((result) => result.status === "skipped");
       const inserted = results.reduce((sum, result) => sum + result.inserted, 0);
       const applied = results.reduce((sum, result) => sum + result.applied, 0);
       const failed = results.reduce((sum, result) => sum + result.failed, 0);
       if (inserted > 0 || applied > 0 || failed > 0) {
         console.log(`[indexer] inserted=${inserted} applied=${applied} failed=${failed}`);
       }
-      lastError = null;
+      if (failedResults.length > 0) {
+        lastError = `${failedResults.length} contract(s) failed: ${failedResults
+          .map((result) => result.contract)
+          .join(", ")}`;
+        console.error(`[indexer] ${lastError}`);
+      } else {
+        lastError = null;
+      }
+      if (skippedResults.length > 0) {
+        console.warn(
+          `[indexer] skipped contracts without an id: ${skippedResults
+            .map((result) => result.contract)
+            .join(", ")}`,
+        );
+      }
     } catch (error) {
       lastError = error instanceof Error ? error.message : String(error);
       console.error(`[indexer] run failed: ${lastError}`);

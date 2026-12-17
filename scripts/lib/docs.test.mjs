@@ -91,7 +91,7 @@ test("docs check finds broken links, anchors and unclosed fences", () => {
 
 test("docs check accepts valid relative links and ignores fenced examples", () => {
   const root = makeRepo({
-    "README.md": "# Readme\n\n[Guide](docs/GUIDE.md#start-here)\n",
+    "README.md": "# Readme\n\n[Guide](docs/GUIDE.md#start-here) and slug `/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/` plus `[not](missing.md)`\n",
     "examples/README.md": "# Examples\n\n[Guide](../docs/GUIDE.md)\n",
     "docs/GUIDE.md": "# Guide\n\n## Start here\n\n```md\n[Ignored](missing.md)\n```\n",
   });

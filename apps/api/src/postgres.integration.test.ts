@@ -843,6 +843,41 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
 
   describe("refunds", () => {
     let refundId = "";
+    let payerToken = "";
+    let strangerToken = "";
+    let scopedKey = "";
+
+    beforeAll(async () => {
+      const register = async (label: string, wallet: string) => {
+        const email = `${label}.${run}@wpay.test`;
+        const registered = await json<{ user: { id: string } }>(harness.baseUrl, "/auth/register", {
+          method: "POST",
+          body: { email, password: "correct-horse-battery" },
+        });
+        expect(registered.status).toBe(201);
+        created.users.push(registered.body.user.id);
+        await harness.prisma.user.update({
+          where: { id: registered.body.user.id },
+          data: { stellarAddress: wallet },
+        });
+        const login = await json<{ accessToken: string }>(harness.baseUrl, "/auth/login", {
+          method: "POST",
+          body: { email, password: "correct-horse-battery" },
+        });
+        expect(login.status).toBe(201);
+        return login.body.accessToken;
+      };
+      payerToken = await register("refund-payer", payer);
+      strangerToken = await register("refund-stranger", address());
+      const key = await json<{ key: string; id: string }>(harness.baseUrl, "/api-keys", {
+        method: "POST",
+        token: adminToken,
+        body: { name: `refund-key-${run}`, merchantId },
+      });
+      expect(key.status).toBe(201);
+      created.apiKeys.push(key.body.id);
+      scopedKey = key.body.key;
+    }, 60_000);
 
     it("requests a refund within the unrefunded amount", async () => {
       const response = await json<{ id: string; status: string }>(harness.baseUrl, "/refunds", {
@@ -884,6 +919,70 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
         body: { reason: "late rejection" },
       });
       expect(response.status).toBe(409);
+    });
+
+    it("lets the payer list and fetch their own refund", async () => {
+      const list = await json<{ items: { id: string }[] }>(harness.baseUrl, "/refunds", {
+        token: payerToken,
+      });
+      expect(list.status).toBe(200);
+      expect(list.body.items.some((entry) => entry.id === refundId)).toBe(true);
+
+      const filtered = await json<{ items: { id: string }[] }>(
+        harness.baseUrl,
+        `/refunds?merchantId=${merchantId}&status=APPROVED`,
+        { token: payerToken },
+      );
+      expect(filtered.status).toBe(200);
+      expect(filtered.body.items.map((entry) => entry.id)).toContain(refundId);
+
+      const detail = await json<{ id: string; payerAddress: string; token: string }>(
+        harness.baseUrl,
+        `/refunds/${refundId}`,
+        { token: payerToken },
+      );
+      expect(detail.status).toBe(200);
+      expect(detail.body.id).toBe(refundId);
+      expect(detail.body.payerAddress).toBe(payer);
+      expect(typeof detail.body.token).toBe("string");
+    });
+
+    it("lets merchant owners, scoped API keys and staff fetch the refund", async () => {
+      const owner = await json<{ id: string }>(harness.baseUrl, `/refunds/${refundId}`, {
+        token: userToken,
+      });
+      expect(owner.status).toBe(200);
+      expect(owner.body.id).toBe(refundId);
+
+      const apiKey = await json<{ id: string }>(harness.baseUrl, `/refunds/${refundId}`, {
+        headers: { "x-api-key": scopedKey },
+      });
+      expect(apiKey.status).toBe(200);
+      expect(apiKey.body.id).toBe(refundId);
+
+      const staff = await json<{ id: string }>(harness.baseUrl, `/refunds/${refundId}`, {
+        token: adminToken,
+      });
+      expect(staff.status).toBe(200);
+      expect(staff.body.id).toBe(refundId);
+    });
+
+    it("hides the refund from another payer", async () => {
+      const list = await json<{ items: { id: string }[] }>(harness.baseUrl, "/refunds", {
+        token: strangerToken,
+      });
+      expect(list.status).toBe(200);
+      expect(list.body.items.some((entry) => entry.id === refundId)).toBe(false);
+
+      const detail = await json(harness.baseUrl, `/refunds/${refundId}`, {
+        token: strangerToken,
+      });
+      expect(detail.status).toBe(403);
+
+      const missing = await json(harness.baseUrl, "/refunds/missing-refund", {
+        token: payerToken,
+      });
+      expect(missing.status).toBe(404);
     });
   });
 
