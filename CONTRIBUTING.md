@@ -17,6 +17,16 @@ cargo fmt --all --manifest-path packages/contracts/Cargo.toml -- --check
 
 Describe in the PR what you ran; do not claim checks you did not run.
 
+## Security and conduct reports
+
+Do not report suspected security vulnerabilities in public issues or pull
+requests. Follow [SECURITY.md](SECURITY.md) and report privately through
+GitHub private vulnerability reporting at
+<https://github.com/Win-Pay/W-Pay/security/advisories/new>. Never include
+private keys, seed phrases, API tokens, database URLs, refresh cookies or real
+customer data in a report, issue or commit. Code of Conduct concerns use the
+private process in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
 ## Rules
 
 - **No fabricated state.** Never mark something deployed, tested or audited

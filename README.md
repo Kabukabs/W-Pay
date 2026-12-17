@@ -436,7 +436,11 @@ claimed.
   route that triggers background catch-up work.
 
 Please read [SECURITY.md](SECURITY.md) and [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
-Do not open public issues for vulnerabilities.
+Do not open public issues for vulnerabilities or post exploit details publicly.
+Report suspected vulnerabilities privately through GitHub private vulnerability
+reporting at
+<https://github.com/Win-Pay/W-Pay/security/advisories/new>. Code of Conduct
+concerns use the private process in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## Contributing
 
