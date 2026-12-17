@@ -5,6 +5,7 @@ import type { WPayApi } from "@wpay/sdk/api";
 import type { AuditLog } from "../lib/types";
 import { Alert, Button, Card, EmptyState, Input } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement {
   const [items, setItems] = usePanelState<AuditLog[]>("a:audit:items", []);
@@ -41,14 +42,15 @@ export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement
       {items.length === 0 ? (
         <EmptyState title="No audit entries" />
       ) : (
-        <table className="wp-table">
+        <TableRegion label="Audit log table" caption="Administrative audit entries">
+
           <thead>
             <tr>
-              <th>When</th>
-              <th>Action</th>
-              <th>Entity</th>
-              <th>Actor</th>
-              <th>Metadata</th>
+              <th scope="col">When</th>
+              <th scope="col">Action</th>
+              <th scope="col">Entity</th>
+              <th scope="col">Actor</th>
+              <th scope="col">Metadata</th>
             </tr>
           </thead>
           <tbody>
@@ -69,7 +71,7 @@ export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement
               </tr>
             ))}
           </tbody>
-        </table>
+        </TableRegion>
       )}
     </Card>
   );

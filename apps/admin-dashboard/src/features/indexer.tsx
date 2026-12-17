@@ -5,6 +5,7 @@ import type { WPayApi } from "@wpay/sdk/api";
 import type { IndexerFailure, IndexerStatus } from "../lib/types";
 import { Alert, Button, Card, EmptyState, Stat } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElement {
   const [status, setStatus] = usePanelState<IndexerStatus | null>("a:indexer:status", null);
@@ -55,14 +56,15 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
           <Stat label="Tracked contracts" value={status?.checkpoints.length ?? "…"} />
         </div>
         {status && status.checkpoints.length > 0 ? (
-          <table className="wp-table" style={{ marginTop: 16 }}>
-            <thead>
-              <tr>
-                <th>Contract</th>
-                <th>Last ledger</th>
-                <th>Updated</th>
-              </tr>
-            </thead>
+          <div style={{ marginTop: 16 }}>
+            <TableRegion label="Indexer checkpoints table" caption="Indexer contract checkpoints">
+              <thead>
+                <tr>
+                  <th scope="col">Contract</th>
+                  <th scope="col">Last ledger</th>
+                  <th scope="col">Updated</th>
+                </tr>
+              </thead>
             <tbody>
               {status.checkpoints.map((checkpoint) => (
                 <tr key={checkpoint.contractId}>
@@ -71,8 +73,9 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
                   <td>{new Date(checkpoint.updatedAt).toLocaleString()}</td>
                 </tr>
               ))}
-            </tbody>
-          </table>
+              </tbody>
+            </TableRegion>
+          </div>
         ) : (
           <EmptyState title="No checkpoints" description="The indexer writes one per contract after each batch." />
         )}
@@ -82,15 +85,15 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
         {failures.length === 0 ? (
           <EmptyState title="No failures" description="All observed events were ingested." />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Indexer failures table" caption="Unresolved indexer events">
             <thead>
               <tr>
-                <th>Contract</th>
-                <th>Ledger</th>
-                <th>Kind</th>
-                <th>Reason</th>
-                <th>Attempts</th>
-                <th />
+                <th scope="col">Contract</th>
+                <th scope="col">Ledger</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Reason</th>
+                <th scope="col">Attempts</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
@@ -109,7 +112,7 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

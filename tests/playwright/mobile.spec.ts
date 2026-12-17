@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { expectNoHorizontalOverflow, expectTouchTarget } from "./helpers";
 
 const API = "http://localhost:4100";
-const INVOICE_NUMBER = "INV-MOBILE-1";
+const INVOICE_NUMBER = "INV-202612-A1B2C3D4E5F60718";
 const CHECKOUT_URL = `http://localhost:3100/?invoice=${INVOICE_NUMBER}`;
 const NOW = new Date().toISOString();
 const INVOICE = {
@@ -132,7 +132,7 @@ test("shows a lookup error and recovers on the next lookup", async ({ page }) =>
   });
   await page.goto("/");
   await expectMobileForm(page);
-  await page.getByLabel("Invoice number").fill("INV-MISSING");
+  await page.getByLabel("Invoice number").fill("INV-202612-BADBAD");
   await page.getByRole("button", { name: "Look up" }).click();
   await expect(page.getByText(/Invoice was not found/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Copy payment link" })).toHaveCount(0);

@@ -11,6 +11,7 @@ import {
   UnauthorizedException,
 } from "@nestjs/common";
 import { Indexer } from "@wpay/indexer/indexer";
+import { createNotification } from "@wpay/database";
 import { timingSafeEqual } from "node:crypto";
 import { APP_CONFIG, type AppConfig } from "./config";
 import { PrismaService } from "./prisma.service";
@@ -75,12 +76,7 @@ export class MaintenanceService {
     let expiredInvoices = 0;
     let invoiceError: string | null = null;
     try {
-      expiredInvoices = (
-        await this.prisma.invoice.updateMany({
-          where: { status: "OPEN", dueAt: { lt: new Date() } },
-          data: { status: "EXPIRED" },
-        })
-      ).count;
+      expiredInvoices = await this.expireInvoices(new Date());
     } catch (error) {
       invoiceError = describeError(error);
       this.logger.warn(`invoice expiry sweep failed: ${invoiceError}`);
@@ -133,6 +129,70 @@ export class MaintenanceService {
       settlement,
       durationMs: Date.now() - started,
     };
+  }
+
+  /**
+   * Expires overdue open invoices one conditional update at a time so each
+   * actual OPEN -> EXPIRED transition can emit an in-app notification. A
+   * notification failure never fails the sweep or the maintenance pass.
+   */
+  private async expireInvoices(now: Date): Promise<number> {
+    const invoices = this.prisma.invoice as unknown as {
+      findMany?: (args: {
+        where: { status: "OPEN"; dueAt: { lt: Date } };
+        select: { id: true; merchantId: true; number: true; amount: true; dueAt: true };
+      }) => Promise<
+        Array<{
+          id: string;
+          merchantId: string;
+          number: string;
+          amount: bigint | string;
+          dueAt: Date;
+        }>
+      >;
+      updateMany: (args: {
+        where: Record<string, unknown>;
+        data: Record<string, unknown>;
+      }) => Promise<{ count: number }>;
+    };
+    if (typeof invoices.findMany !== "function") {
+      return (
+        await invoices.updateMany({
+          where: { status: "OPEN", dueAt: { lt: now } },
+          data: { status: "EXPIRED" },
+        })
+      ).count;
+    }
+    const candidates = await invoices.findMany({
+      where: { status: "OPEN", dueAt: { lt: now } },
+      select: { id: true, merchantId: true, number: true, amount: true, dueAt: true },
+    });
+    let expired = 0;
+    for (const invoice of candidates) {
+      const result = await invoices.updateMany({
+        where: { id: invoice.id, status: "OPEN", dueAt: { lt: now } },
+        data: { status: "EXPIRED" },
+      });
+      if (result.count === 0) continue;
+      expired += result.count;
+      await createNotification(this.prisma, {
+        type: "invoice.expired",
+        title: "Invoice expired",
+        body: `Invoice ${invoice.number} expired without payment.`,
+        merchantId: invoice.merchantId,
+        entityType: "Invoice",
+        entityId: invoice.id,
+        metadata: {
+          invoiceId: invoice.id,
+          number: invoice.number,
+          merchantId: invoice.merchantId,
+          amount: invoice.amount.toString(),
+          dueAt: invoice.dueAt.toISOString(),
+        },
+        dedupeKey: `invoice.expired:${invoice.id}`,
+      });
+    }
+    return expired;
   }
 }
 

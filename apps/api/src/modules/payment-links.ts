@@ -26,6 +26,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize, describeAsset } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
+import { createNotification } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
 import { APP_CONFIG, type AppConfig } from "../config";
@@ -263,7 +264,7 @@ export class PaymentLinksService {
     const dueAt =
       row.expiresAt ?? new Date(now.getTime() + LINK_INVOICE_TTL_HOURS * 60 * 60 * 1000);
 
-    let invoice: { number: string } | null = null;
+    let invoice: { id: string; number: string } | null = null;
     for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS && !invoice; attempt += 1) {
       try {
         invoice = await this.prisma.$transaction(async (tx) => {
@@ -301,6 +302,24 @@ export class PaymentLinksService {
     if (!invoice) throw new ConflictException("could not allocate a unique invoice number; retry");
     await this.audit.record(null, "payment_link.redeemed", "PaymentLink", row.id, {
       invoiceNumber: invoice.number,
+    });
+    await createNotification(this.prisma, {
+      type: "payment_link.redeemed",
+      title: "Payment link redeemed",
+      body: `Payment link ${row.slug} was redeemed and invoice ${invoice.number} was issued.`,
+      merchantId: row.merchantId,
+      entityType: "PaymentLink",
+      entityId: row.id,
+      metadata: {
+        paymentLinkId: row.id,
+        merchantId: row.merchantId,
+        slug: row.slug,
+        invoiceId: invoice.id,
+        invoiceNumber: invoice.number,
+        amount: row.amount.toString(),
+        token: row.token,
+      },
+      dedupeKey: `payment_link.redeemed:${row.id}:${invoice.id}`,
     });
     return this.invoices.publicInvoice(invoice.number);
   }

@@ -118,6 +118,48 @@ export const webhookEvents = [
 export const WebhookEventSchema = z.enum(webhookEvents);
 export type WebhookEvent = z.infer<typeof WebhookEventSchema>;
 
+export const notificationEventTypes = [
+  "payment.settled",
+  "payment.failed",
+  "invoice.paid",
+  "invoice.cancelled",
+  "invoice.expired",
+  "refund.requested",
+  "refund.approved",
+  "refund.rejected",
+  "escrow.funded",
+  "escrow.released",
+  "escrow.refunded",
+  "escrow.disputed",
+  "escrow.resolved",
+  "payment_link.redeemed",
+  "merchant.approved",
+  "merchant.suspended",
+  "merchant.reactivated",
+  "merchant.closed",
+  "settlement.delayed",
+  "settlement.failed",
+  "general",
+] as const;
+export const NotificationEventTypeSchema = z.enum(notificationEventTypes);
+export type NotificationEventType = z.infer<typeof NotificationEventTypeSchema>;
+
+/** In-app inbox record returned by GET /v1/notifications. */
+export interface NotificationRecord {
+  id: string;
+  userId: string | null;
+  merchantId: string | null;
+  channel: string;
+  type: NotificationEventType | string;
+  title: string;
+  body: string;
+  readAt: string | null;
+  entityType: string | null;
+  entityId: string | null;
+  metadata: unknown;
+  createdAt: string;
+}
+
 const email = z.string().email().max(320);
 const password = z.string().min(10).max(128);
 

@@ -155,6 +155,8 @@ export type Projection =
       type: "escrow.status";
       contractEscrowId: string;
       status: "RELEASED" | "REFUNDED" | "DISPUTED";
+      /** True when an arbiter resolution (rather than a direct action) settled a dispute. */
+      resolved?: boolean;
       txHash: string;
       ledger: number;
     }
@@ -391,6 +393,7 @@ export function planEvent(contractName: ContractName, event: DecodedEvent): Proj
           type: "escrow.status",
           contractEscrowId,
           status: releaseToPayee ? "RELEASED" : "REFUNDED",
+          resolved: true,
           txHash,
           ledger,
         };

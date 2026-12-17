@@ -21,7 +21,8 @@ also linked from Swagger at `/v1/docs`.
 > contracts live on Testnet.** The API runs on Vercel at
 > https://wpay-api-six.vercel.app on Neon Postgres and Upstash Redis. Seven
 > migrations were applied at that deployment; the repository now contains nine.
-> `0008_settlement_automation` and `0009_payment_links` must be applied with
+> `0008_settlement_automation`, `0009_payment_links` and
+> `0010_notification_events` must be applied with
 > `prisma migrate deploy` before automatic settlement and payment links can run
 > in production, and the new code has not been redeployed. A direct check on
 > 2026-12-04 returned `404` for `/v1/admin/settlements/automation`, `/v1/assets`
@@ -161,7 +162,7 @@ redeploying them needs `SOROBAN_SOURCE_SECRET` and
 | --- | --- |
 | 16 Soroban contracts | Implemented in Rust; 157 tests (155 behaviour + 2 resource benchmarks) were recorded on the last Rust run, while the current source contains 153 `#[test]` attributes and the suite was not re-run on 2026-12-04 (no Rust toolchain). Builds to `wasm32v1-none`; **all 16 deployed to Testnet** |
 | REST API (NestJS) | Implemented and hosted on Vercel: auth with HttpOnly refresh cookies, CSRF headers, rotating tokens and per-account lockout, merchants, payments, invoices, escrows, refunds, subscriptions, settlements, treasury, webhooks, analytics, audit, health, metrics; 217 tests including real Postgres/Redis integration |
-| Database (Postgres + Prisma) | Schema, 9 migrations (including refresh-token families, indexer cursor, settlement automation and payment links), client, seed; transactions and rollbacks covered by integration tests; hosted on Neon with 7 migrations applied, 0008 and 0009 pending |
+| Database (Postgres + Prisma) | Schema, 10 migrations (including refresh-token families, indexer cursor, settlement automation, payment links and notification events), client, seed; transactions and rollbacks covered by integration tests; hosted on Neon with 7 migrations applied, 0008–0010 pending |
 | Indexer | Soroban RPC event ingestion with durable cursors, idempotent persistence, checkpoints, dead-letter retry with admin visibility, historical replay and consistency reporting, health/metrics, payment/refund/escrow/settlement projections — implemented; runs as a 15-minute GitHub Actions + daily Vercel cron catch-up, **not** as a 5-second worker |
 | Settlement automation | Opt-in `off`/`prepare`/`execute` worker invoked by maintenance: atomic payment claims, refund-aware amounts, hold period, bounded resumable Soroban execution, exponential backoff, in-app alerts, retry endpoint and reconciliation report. The real API worker executed window 4 on Testnet on 2026-11-22 with four `SUCCESS` Soroban transactions; a later stable pass created no duplicate batch. The hosted API is still on the pre-automation build |
 | TypeScript SDK | API client with automatic refresh retry, Soroban gateway, contract call builders, wallet adapters, tests |

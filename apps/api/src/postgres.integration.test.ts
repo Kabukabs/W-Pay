@@ -125,6 +125,8 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
   let harness: Harness;
   let adminToken = "";
   let adminId = "";
+  let operatorToken = "";
+  let operatorId = "";
   let userToken = "";
   let merchantId = "";
   let paymentId = "";
@@ -151,6 +153,23 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     });
     expect(login.status).toBe(201);
     adminToken = login.body.accessToken;
+
+    const operatorEmail = `operator.${run}@wpay.test`;
+    const operatorRegistered = await json<{ accessToken: string; user: { id: string } }>(
+      harness.baseUrl,
+      "/auth/register",
+      { method: "POST", body: { email: operatorEmail, password: "correct-horse-battery" } },
+    );
+    expect(operatorRegistered.status).toBe(201);
+    operatorId = operatorRegistered.body.user.id;
+    created.users.push(operatorId);
+    await harness.prisma.user.update({ where: { id: operatorId }, data: { role: "OPERATOR" } });
+    const operatorLogin = await json<{ accessToken: string }>(harness.baseUrl, "/auth/login", {
+      method: "POST",
+      body: { email: operatorEmail, password: "correct-horse-battery" },
+    });
+    expect(operatorLogin.status).toBe(201);
+    operatorToken = operatorLogin.body.accessToken;
 
     const merchantUser = await json<{ accessToken: string; user: { id: string } }>(
       harness.baseUrl,
@@ -642,6 +661,77 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
         token: adminToken,
       });
       expect(response.status).toBe(404);
+    });
+  });
+
+  describe("role matrix", () => {
+    it("allows OPERATOR read/prep routes and denies ADMIN-only mutations with 403", async () => {
+      const allowed = [
+        "/admin/audit-logs",
+        "/admin/merchants",
+        "/admin/indexer/status",
+        "/admin/indexer/failures",
+        "/treasury/overview",
+        "/settlements",
+      ];
+      for (const path of allowed) {
+        const response = await json(harness.baseUrl, path, { token: operatorToken });
+        expect(response.status, `${path} for OPERATOR`).not.toBe(403);
+      }
+
+      const resolve = await json(harness.baseUrl, "/admin/indexer/failures/missing/resolve", {
+        method: "POST",
+        token: operatorToken,
+      });
+      expect(resolve.status).toBe(404);
+
+      const batch = await json(harness.baseUrl, "/settlements/batches", {
+        method: "POST",
+        token: operatorToken,
+        body: {},
+      });
+      expect(batch.status).toBe(400);
+
+      const restricted = [
+        { path: "/admin/pause", body: {} },
+        { path: "/admin/unpause", body: {} },
+        { path: "/admin/indexer/replay", body: { contract: "not-configured" } },
+        { path: "/treasury/withdraw-intent", body: {} },
+        { path: "/settlements/missing/cancel-intent", body: {} },
+        { path: "/admin/settlements/missing/retry", body: {} },
+      ];
+      for (const entry of restricted) {
+        const response = await json(harness.baseUrl, entry.path, {
+          method: "POST",
+          token: operatorToken,
+          body: entry.body,
+        });
+        expect(response.status, `${entry.path} for OPERATOR`).toBe(403);
+      }
+    });
+
+    it("lets ADMIN pass the guard for ADMIN-only routes", async () => {
+      const replay = await json<{ message: string }>(harness.baseUrl, "/admin/indexer/replay", {
+        method: "POST",
+        token: adminToken,
+        body: { contract: "not-configured" },
+      });
+      expect(replay.status).toBe(400);
+      expect(replay.body.message).toContain("not configured");
+
+      const withdraw = await json(harness.baseUrl, "/treasury/withdraw-intent", {
+        method: "POST",
+        token: adminToken,
+        body: {},
+      });
+      expect(withdraw.status).toBe(400);
+
+      const pause = await json(harness.baseUrl, "/admin/pause", {
+        method: "POST",
+        token: userToken,
+        body: {},
+      });
+      expect(pause.status).toBe(403);
     });
   });
 

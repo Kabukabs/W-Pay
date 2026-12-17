@@ -4,8 +4,9 @@ Base URL: `${API_PUBLIC_URL}/v1` (local default `http://localhost:4000/v1`). Req
 and response bodies are JSON unless noted.
 
 The hosted deployment has 7 migrations applied; migrations
-`0008_settlement_automation` and `0009_payment_links` are pending on hosted,
-while the repository contains 9 migrations. Every amount is a decimal string of
+`0008_settlement_automation`, `0009_payment_links` and
+`0010_notification_events` are pending on hosted, while the repository contains
+10 migrations. Every amount is a decimal string of
 base units (stroops for 7-decimal assets); for example `"10000000"` is `1.0000000`
 XLM. Amounts are strings because Soroban uses `i128`, which exceeds JavaScript's
 safe integer range.
@@ -18,19 +19,16 @@ safe integer range.
 - **Pagination, errors, idempotency, auth:** see the sections below. All paths in
   this document include the `/v1` global prefix.
 - **Hosted migration status:** this reference describes the repository code,
-  which has 9 migrations. The hosted database baseline is 7 migrations;
-  `0008_settlement_automation` and `0009_payment_links` are pending and not
-  applied there, so hosted behavior may lag this reference until redeployed.
+  which has 10 migrations. The hosted database baseline is 7 migrations;
+  `0008_settlement_automation`, `0009_payment_links` and
+  `0010_notification_events` are pending and not applied there, so hosted
+  behavior may lag this reference until redeployed.
 
-> **Hosted database:** the repository contains 9 migrations, including
-> `0008_settlement_automation` and `0009_payment_links`. The hosted Neon database
-> was last migrated at 7 migrations; both are pending there until
-> `pnpm db:migrate` runs against the unpooled URL.
-
-> **Hosted database:** the repository contains 9 migrations, including
-> `0008_settlement_automation` and `0009_payment_links`. The hosted Neon database
-> was last migrated at 7 migrations; both are pending there until
-> `pnpm db:migrate` runs against the unpooled URL.
+> **Hosted database:** the repository contains 10 migrations, including
+> `0008_settlement_automation`, `0009_payment_links` and
+> `0010_notification_events`. The hosted Neon database was last migrated at 7
+> migrations; all three are pending there until `pnpm db:migrate` runs against
+> the unpooled URL.
 
 ## Authentication
 
@@ -210,7 +208,7 @@ Paginated list endpoints return the shared `Page<T>` envelope:
   will be updated to the resolved behavior when that fix lands.
 - Endpoints that are **not** cursor paginated return
   `{ "items": [...], "nextCursor": null }` with a documented fixed cap:
-  webhooks (`GET /webhooks`, deliveries), API keys, notifications (50),
+  webhooks (`GET /webhooks`, deliveries), API keys,
   subscription plans (100), admin audit logs (default 50, max 200), admin
   indexer failures (default 50, max 200), admin merchants (100), and admin
   settlement automation (default 50, max 200).
@@ -261,6 +259,7 @@ types are in [`packages/types/src/index.ts`](../packages/types/src/index.ts) and
 | `RefundRecord` | `id`, `paymentId`, `merchantId`, `payerAddress`, `amount`, `reason`, `status` (`PENDING`/`APPROVED`/`REJECTED`), `contractRefundId`, `txHash`, `createdAt`, `decidedAt`. |
 | `SubscriptionPlanRecord` | `id`, `merchantId`, `token`, `amount`, `intervalSecs`, `active`, `planIdOnChain`, `createdAt`. |
 | `SubscriptionRecord` | `id`, `planId`, `subscriber`, `prepaid`, `cyclesCharged`, `nextDueAt`, `status` (`ACTIVE`/`CANCELLED`/`LAPSED`), `createdAt`. |
+| `NotificationRecord` | `id`, `userId` (string or `null`), `merchantId` (string or `null`), `channel` (`in_app`), `type` (lifecycle event type or `general`), `title`, `body`, `readAt` (ISO string or `null`), `entityType`, `entityId`, `metadata` (JSON-safe object or `null`), `createdAt`. The internal dedupe key is never returned. |
 
 Common validation primitives in
 [`packages/types/src/index.ts`](../packages/types/src/index.ts):
@@ -901,10 +900,11 @@ curl -s -X POST "$API/v1/webhooks" \
 
 #### `POST /v1/webhooks/deliveries/:deliveryId/retry`
 
-- **Auth:** Required; caller must have merchant access via the delivery endpoint's merchant.
+- **Auth:** Required; caller must have merchant access via the delivery endpoint's merchant. Staff (`ADMIN` / `OPERATOR`) with access are also allowed.
 - **Body:** none.
-- **Success:** `201` — updated `WebhookDeliveryRecord` with `status: "PENDING"`, `attempts: 0`, `lastError: null`, and `nextAttemptAt` set to now.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`delivery not found`).
+- **Allowed source state:** only `FAILED` deliveries (dead-lettered after `WEBHOOK_MAX_ATTEMPTS`). A `PENDING` delivery may be queued or claimed in flight, and a `DELIVERED` delivery is terminal; both return `409` without modifying the row or its claim timestamp. A crashed worker's `PENDING` claim becomes reclaimable automatically after the 60-second claim lease expires (`nextAttemptAt` passes), so manual retry is not needed for stuck claims.
+- **Success:** `201` — updated `WebhookDeliveryRecord` with `status: "PENDING"` and `nextAttemptAt` set to now. Diagnostic history is preserved across the requeue: `attempts` is not reset, and `lastError`/`responseStatus` remain until the next attempt records its own result. The retry writes an audit log entry (`action: "webhook.delivery.retry"`, entity `WebhookDelivery`) containing the actor, delivery ID, endpoint ID, merchant ID, and previous status/attempts/lastError/responseStatus. The update is conditional on the `FAILED` state, so concurrent retry calls or a retry/worker race can requeue at most once and cannot create concurrent delivery attempts.
+- **Errors:** `403 FORBIDDEN` (no merchant access), `404 NOT_FOUND` (`delivery not found`), `409 CONFLICT` (`delivery has already been delivered and cannot be retried` / `delivery is already pending or in flight; wait for the current attempt to finish`).
 - **SDK:** [`api.webhooks.retry`](../packages/sdk/src/api.ts).
 
 Delivery details: each attempt POSTs JSON
@@ -1086,21 +1086,51 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 - **Errors:** `404 NOT_FOUND` (`api key not found`).
 - **SDK:** [`api.apiKeys.revoke`](../packages/sdk/src/api.ts).
 
+In-app notifications are recorded for payment, invoice, refund, escrow,
+payment-link, merchant, and settlement lifecycle events. Delivery is
+in-app only: email, push, and pager channels are explicitly out of scope, and
+`channel` is always `"in_app"`. Notification writes are best effort and
+idempotent: each event carries an internal dedupe key (not returned by the API)
+so retries, concurrent state transitions, and indexer replays do not create
+duplicates, while a notification storage failure is logged and never fails the
+underlying payment, refund, invoice, escrow, merchant, or settlement action.
+Event types are `payment.settled`, `payment.failed`, `invoice.paid`,
+`invoice.cancelled`, `invoice.expired`, `refund.requested`, `refund.approved`,
+`refund.rejected`, `escrow.funded`, `escrow.released`, `escrow.refunded`,
+`escrow.disputed`, `escrow.resolved`, `payment_link.redeemed`,
+`merchant.approved`, `merchant.suspended`, `merchant.reactivated`,
+`merchant.closed`, `settlement.delayed`, `settlement.failed`, and `general` for
+legacy/generic rows. Each record may include `entityType`/`entityId` and
+JSON-safe `metadata` linking it to the related payment, invoice, refund,
+escrow, payment link, merchant, or settlement. The merchant and admin
+dashboards render the shared inbox UI (unread badge, pagination, refresh,
+mark-read, mark-all-read, loading/empty/error states); `@wpay/sdk` exposes the
+typed client methods.
+
 #### `GET /v1/notifications`
 
 - **Auth:** Required (JWT bearer or API key). With `merchantId`, caller must have merchant access; without it, staff see all, scoped API keys see their merchant, and other users see their own notifications plus notifications for owned merchants.
-- **Query:** `merchantId` (optional), `unreadOnly` (optional; only literal `"true"` enables the unread filter).
-- **Success:** `200` — `{ "items": Notification[], "nextCursor": null }`, newest first, fixed cap 50. Notification fields include `id`, `userId`, `merchantId`, `channel`, `title`, `body`, `readAt`, `createdAt`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found).
+- **Query:** `merchantId` (optional), `unreadOnly` (optional; `"true"` or `"1"` enables the unread filter), `limit` (1–100, default 20), `cursor`.
+- **Success:** `200` — `Page<NotificationRecord>`, newest first, cursor pagination with ownership scoping preserved. Fields: `id`, `userId`, `merchantId`, `channel`, `type`, `title`, `body`, `readAt`, `entityType`, `entityId`, `metadata`, `createdAt`.
+- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found).
 - **SDK:** [`api.notifications.list`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/notifications/:id/read`
 
-- **Auth:** Required (JWT bearer or API key); must be the notification's user, have access to its merchant, or be staff.
+- **Auth:** Required (JWT bearer or API key); must be the notification's user, have access to its merchant, or be staff (`ADMIN`/`OPERATOR`).
 - **Body:** none.
-- **Success:** `201` — `{ "read": true }`; sets `readAt` to now.
-- **Errors:** `404 NOT_FOUND` (`notification not found`) when missing or unauthorized to hide existence.
+- **Success:** `201` — `{ "read": true }`; sets `readAt` to now (repeating the request is safe).
+- **Errors:** `403 FORBIDDEN` (merchant access denied), `404 NOT_FOUND` (`notification not found`) when missing or unauthorized to hide existence.
 - **SDK:** [`api.notifications.markRead`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/notifications/read-all`
+
+- **Auth:** Required (JWT bearer or API key). Marks only unread notifications visible to the caller using the same scope as `GET /v1/notifications`: staff see all, scoped API keys see their merchant, and other users see their own notifications plus notifications for owned merchants.
+- **Query:** `merchantId` (optional; caller must have merchant access; `404` when missing).
+- **Body:** none.
+- **Success:** `201` — `{ "read": <count> }`, the number of previously unread rows updated; already-read rows are untouched and repeating the call returns `{ "read": 0 }`.
+- **Errors:** `403 FORBIDDEN` (merchant access denied), `404 NOT_FOUND` (merchant not found).
+- **SDK:** [`api.notifications.markAllRead`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/admin/pause`
 

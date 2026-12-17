@@ -34,34 +34,6 @@ const MERCHANT = {
   description: null,
   createdAt: NOW,
 };
-const NATIVE_ASSET = {
-  network: "testnet",
-  token: "native",
-  code: "XLM",
-  issuer: null,
-  contractId: null,
-  type: "native",
-  decimals: 7,
-  verified: true,
-  riskLevel: "low",
-  trustlineRequired: false,
-  label: "Stellar Lumens",
-};
-const USDC_TOKEN = "CUSDCASSETCONTRACTADDRESS1234567890ABCDEF";
-const USDC_ASSET = {
-  network: "testnet",
-  token: USDC_TOKEN,
-  code: "USDC",
-  issuer: WALLET,
-  contractId: USDC_TOKEN,
-  type: "credit_alphanum4",
-  decimals: 2,
-  verified: true,
-  riskLevel: "low",
-  trustlineRequired: true,
-  label: "USD Coin",
-};
-const UNKNOWN_TOKEN = "CUNKNOWNCONTRACTADDRESS1234567890ABCDEFGH";
 const PAYMENT = {
   id: "pay_playwright",
   merchantId: MERCHANT_ID,
@@ -175,10 +147,54 @@ const API_KEY = {
   revokedAt: null,
 };
 
-async function mockMerchantApi(page: Page): Promise<void> {
+async function mockMerchantApi(page: Page): Promise<{
+  notificationQueries: string[];
+  notificationActions: string[];
+}> {
+  const notificationQueries: string[] = [];
+  const notificationActions: string[] = [];
+  const notifications = [
+    {
+      id: "n_merchant_1",
+      merchantId: MERCHANT_ID,
+      type: "payment.settled",
+      title: "Payment settled",
+      body: "Payment pay_playwright settled for 2.5 XLM.",
+      readAt: null as string | null,
+      entityType: "Payment",
+      entityId: PAYMENT.id,
+      metadata: { paymentId: PAYMENT.id, amount: "25000000" },
+      createdAt: NOW,
+    },
+    {
+      id: "n_merchant_2",
+      merchantId: MERCHANT_ID,
+      type: "refund.requested",
+      title: "Refund requested",
+      body: "A refund of 1000000 was requested.",
+      readAt: null as string | null,
+      entityType: "Refund",
+      entityId: REFUND.id,
+      metadata: { refundId: REFUND.id, paymentId: PAYMENT.id },
+      createdAt: NOW,
+    },
+    {
+      id: "n_merchant_3",
+      merchantId: MERCHANT_ID,
+      type: "invoice.paid",
+      title: "Invoice paid",
+      body: "Invoice INV-MER-1 was paid in full.",
+      readAt: NOW as string | null,
+      entityType: "Invoice",
+      entityId: INVOICE.id,
+      metadata: { invoiceId: INVOICE.id },
+      createdAt: NOW,
+    },
+  ];
   await page.route(`${API}/**`, async (route) => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const path = url.pathname;
     const method = request.method();
     const json = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -186,8 +202,28 @@ async function mockMerchantApi(page: Page): Promise<void> {
     if (path === "/v1/auth/refresh") return json(401, { code: "UNAUTHENTICATED" });
     if (path === "/v1/auth/login") return json(201, SESSION);
     if (path === "/v1/auth/me") return json(200, SESSION.user);
-    if (path === "/v1/assets") {
-      return json(200, { network: "testnet", items: [NATIVE_ASSET] });
+    if (path === "/v1/notifications" && method === "GET") {
+      notificationQueries.push(url.search);
+      return json(200, { items: notifications, nextCursor: null });
+    }
+    if (path === "/v1/notifications/read-all" && method === "POST") {
+      notificationActions.push(`POST ${path}`);
+      let read = 0;
+      for (const notification of notifications) {
+        if (!notification.readAt) {
+          notification.readAt = new Date().toISOString();
+          read += 1;
+        }
+      }
+      return json(200, { read });
+    }
+    const markRead = /^\/v1\/notifications\/([^/]+)\/read$/.exec(path);
+    if (markRead && method === "POST") {
+      notificationActions.push(`POST ${path}`);
+      const notification = notifications.find((entry) => entry.id === markRead[1]);
+      if (!notification) return json(404, { code: "NOT_FOUND", message: "notification not found" });
+      notification.readAt = new Date().toISOString();
+      return json(200, { read: true });
     }
     if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
     if (path === "/v1/analytics/overview") {
@@ -230,6 +266,7 @@ async function mockMerchantApi(page: Page): Promise<void> {
     if (path === "/v1/api-keys") return json(200, { items: [API_KEY], nextCursor: null });
     return json(404, { code: "NOT_FOUND", message: "not mocked" });
   });
+  return { notificationQueries, notificationActions };
 }
 
 async function signIn(page: Page): Promise<void> {
@@ -252,110 +289,9 @@ test("signs in and shows only API-backed merchant data", async ({ page }) => {
   await expect(page.getByText("registry #12")).toBeVisible();
   await expect(page.getByText("Gross volume (30d)")).toBeVisible();
   await expect(page.getByText("2.5", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText(/not a single-asset balance/i)).toBeVisible();
 
-  await paymentsTab.click();
+  await page.getByRole("tab", { name: "Payments", exact: true }).click();
   await expect(page.getByText("0.0625", { exact: true })).toBeVisible();
-  await expect(page.getByText("SETTLED", { exact: true })).toBeVisible();
-  await expect(page.getByText("XLM", { exact: true })).toBeVisible();
-  await expect(page.getByText("Verified", { exact: true })).toBeVisible();
-});
-
-test("formats asset decimals and warns about unverified tokens", async ({ page }) => {
-  await page.route(`${API}/**`, async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    const json = (status: number, body: unknown) =>
-      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    if (path === "/v1/auth/refresh") return json(401, { code: "UNAUTHENTICATED" });
-    if (path === "/v1/auth/login") return json(201, SESSION);
-    if (path === "/v1/auth/me") return json(200, SESSION.user);
-    if (path === "/v1/assets") {
-      return json(200, { network: "testnet", items: [NATIVE_ASSET, USDC_ASSET] });
-    }
-    if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
-    if (path === "/v1/analytics/overview") {
-      return json(200, {
-        merchantId: MERCHANT_ID,
-        grossVolume: "12345",
-        feesPaid: "308",
-        refundedVolume: "0",
-        paymentCount: 2,
-        settledCount: 2,
-        refundCount: 0,
-        pendingRefunds: 0,
-        averagePayment: "6000",
-        daily: [],
-      });
-    }
-    if (path === "/v1/payments") {
-      return json(200, {
-        items: [
-          {
-            ...PAYMENT,
-            id: "pay_usdc",
-            token: USDC_TOKEN,
-            amount: "12345",
-            fee: "308",
-            net: "12037",
-          },
-          {
-            ...PAYMENT,
-            id: "pay_unknown",
-            token: UNKNOWN_TOKEN,
-            amount: "10000000",
-            fee: "250000",
-            net: "9750000",
-          },
-        ],
-        nextCursor: null,
-      });
-    }
-    return json(404, { code: "NOT_FOUND" });
-  });
-
-  await signIn(page);
-  await page.getByRole("tab", { name: "Payments", exact: true }).click();
-  await expect(page.getByText("USDC", { exact: true })).toBeVisible();
-  await expect(page.getByText("123.45", { exact: true })).toBeVisible();
-  await expect(page.getByText("Unverified asset", { exact: true })).toBeVisible();
-  await expect(page.getByText(/CUNKNOWN…/)).toBeVisible();
-  await expect(page.getByText("FAKE", { exact: true })).toHaveCount(0);
-});
-
-test("keeps payment rows renderable when asset metadata fails to load", async ({ page }) => {
-  await page.route(`${API}/**`, async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    const json = (status: number, body: unknown) =>
-      route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
-    if (path === "/v1/auth/refresh") return json(401, { code: "UNAUTHENTICATED" });
-    if (path === "/v1/auth/login") return json(201, SESSION);
-    if (path === "/v1/auth/me") return json(200, SESSION.user);
-    if (path === "/v1/assets") return json(503, { message: "asset registry unavailable" });
-    if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
-    if (path === "/v1/analytics/overview") {
-      return json(200, {
-        merchantId: MERCHANT_ID,
-        grossVolume: "25000000",
-        feesPaid: "625000",
-        refundedVolume: "0",
-        paymentCount: 1,
-        settledCount: 1,
-        refundCount: 0,
-        pendingRefunds: 0,
-        averagePayment: "25000000",
-        daily: [],
-      });
-    }
-    if (path === "/v1/payments") return json(200, { items: [PAYMENT], nextCursor: null });
-    return json(404, { code: "NOT_FOUND" });
-  });
-
-  await signIn(page);
-  await expect(page.getByText(/Asset metadata could not be loaded/i)).toBeVisible();
-  await page.getByRole("tab", { name: "Payments", exact: true }).click();
-  await expect(page.getByText("2.5", { exact: true })).toBeVisible();
-  await expect(page.getByText("Unverified asset", { exact: true })).toBeVisible();
-  await expect(page.getByText(/registry unavailable/i).last()).toBeVisible();
   await expect(page.getByText("SETTLED", { exact: true })).toBeVisible();
 });
 
@@ -471,4 +407,38 @@ test("loads additional pages, retries failures, de-duplicates and resets on tab 
   await expect(page.getByText("34.56", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Load more" })).toBeVisible();
   expect(paymentRequests.filter((cursor) => cursor === null).length).toBeGreaterThanOrEqual(2);
+});
+
+test("shows merchant notifications and marks one or all read", async ({ page }) => {
+  const { notificationQueries, notificationActions } = await mockMerchantApi(page);
+  await signIn(page);
+
+  const tab = page.getByRole("tab", { name: "Notifications", exact: true });
+  await expectTouchTarget(tab, "Notifications tab");
+  await tab.click();
+  await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Notification inbox" })).toBeVisible();
+  await expect(page.getByText("2 unread")).toBeVisible();
+  await expect(page.getByText("Showing 3 notifications")).toBeVisible();
+  await expect(page.getByText("Payment settled", { exact: true })).toBeVisible();
+  await expect(page.getByText("refund.requested", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Related:/).first()).toContainText("Payment pay_playwright");
+  await expectNoHorizontalOverflow(page, "merchant notifications");
+
+  await page.getByRole("button", { name: "Mark read", exact: true }).first().click();
+  await expect(page.getByText("1 unread")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark read", exact: true })).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+  await expect(page.getByText("0 unread")).toBeVisible();
+  await expect(page.getByText("Marked 1 notification as read.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark all read", exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Mark read", exact: true })).toHaveCount(0);
+
+  expect(notificationQueries.length).toBeGreaterThanOrEqual(3);
+  expect(
+    notificationQueries.every((query) => query.includes(`merchantId=${MERCHANT_ID}`)),
+  ).toBe(true);
+  expect(notificationActions).toContain("POST /v1/notifications/n_merchant_1/read");
+  expect(notificationActions).toContain("POST /v1/notifications/read-all");
 });

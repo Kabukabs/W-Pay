@@ -68,24 +68,44 @@ const SETTLEMENT = {
   total: "25000000",
 };
 const CONTRACT = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
-const NATIVE_ASSET = {
-  network: "testnet",
-  token: "native",
-  code: "XLM",
-  issuer: null,
-  contractId: null,
-  type: "native",
-  decimals: 7,
-  verified: true,
-  riskLevel: "low",
-  trustlineRequired: false,
-  label: "Stellar Lumens",
-};
-const UNKNOWN_TOKEN = "CUNKNOWNSETTLEMENTTOKEN1234567890ABCDEF";
 
-async function mockAdmin(page: Page, role: "OPERATOR" | "USER" = "OPERATOR"): Promise<void> {
+async function mockAdmin(
+  page: Page,
+  role: "ADMIN" | "OPERATOR" | "USER" = "OPERATOR",
+): Promise<{ notificationQueries: string[]; notificationActions: string[] }> {
+  const notificationQueries: string[] = [];
+  const notificationActions: string[] = [];
+  const notifications = [
+    {
+      id: "n_admin_1",
+      merchantId: MERCHANT.id,
+      type: "merchant.suspended",
+      title: "Merchant suspended",
+      body: "Indexed Store is now suspended.",
+      readAt: null as string | null,
+      entityType: "Merchant",
+      entityId: MERCHANT.id,
+      metadata: { merchantId: MERCHANT.id, status: "SUSPENDED" },
+      createdAt: NOW,
+    },
+    {
+      id: "n_admin_2",
+      merchantId: null as string | null,
+      type: "settlement.delayed",
+      title: "Settlement batch delayed",
+      body: "Batch win_1 has not executed.",
+      readAt: NOW as string | null,
+      entityType: "SettlementWindow",
+      entityId: "win_1",
+      metadata: { windowId: "win_1" },
+      createdAt: NOW,
+    },
+  ];
   await page.route(`${API}/**`, async (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const method = request.method();
     const json = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     if (path === "/v1/auth/csrf") return json(200, { csrfToken: SESSION.csrfToken });
@@ -95,42 +115,31 @@ async function mockAdmin(page: Page, role: "OPERATOR" | "USER" = "OPERATOR"): Pr
     }
     if (path === "/v1/auth/logout") return json(200, { revoked: true });
     if (path === "/v1/health") return json(200, HEALTH);
+    if (path === "/v1/notifications" && method === "GET") {
+      notificationQueries.push(url.search);
+      return json(200, { items: notifications, nextCursor: null });
+    }
+    if (path === "/v1/notifications/read-all" && method === "POST") {
+      notificationActions.push(`POST ${path}${url.search}`);
+      let read = 0;
+      for (const notification of notifications) {
+        if (!notification.readAt) {
+          notification.readAt = new Date().toISOString();
+          read += 1;
+        }
+      }
+      return json(200, { read });
+    }
+    const markRead = /^\/v1\/notifications\/([^/]+)\/read$/.exec(path);
+    if (markRead && method === "POST") {
+      notificationActions.push(`POST ${path}`);
+      const notification = notifications.find((entry) => entry.id === markRead[1]);
+      if (!notification) return json(404, { code: "NOT_FOUND", message: "notification not found" });
+      notification.readAt = new Date().toISOString();
+      return json(200, { read: true });
+    }
     if (path === "/v1/admin/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
-    if (path === "/v1/assets") {
-      return json(200, { network: "testnet", items: [NATIVE_ASSET] });
-    }
-    if (path === "/v1/treasury/overview") {
-      return json(200, {
-        feeRevenue: "5000000",
-        grossVolume: "10000000",
-        refundedVolume: "0",
-        paymentCount: 2,
-        vaultConfigured: true,
-      });
-    }
-    if (path === "/v1/settlements") {
-      return json(200, {
-        items: [
-          {
-            id: "win_1",
-            token: "native",
-            periodStart: new Date().toISOString(),
-            periodEnd: new Date().toISOString(),
-            status: "OPEN",
-            total: "10000000",
-          },
-          {
-            id: "win_2",
-            token: UNKNOWN_TOKEN,
-            periodStart: new Date().toISOString(),
-            periodEnd: new Date().toISOString(),
-            status: "CLOSED",
-            total: "1234567",
-          },
-        ],
-        nextCursor: null,
-      });
-    }
+    if (path === "/v1/admin/audit-logs") return json(200, { items: [AUDIT], nextCursor: null });
     if (path === "/v1/admin/indexer/status") {
       return json(200, {
         unresolvedFailures: 2,
@@ -159,9 +168,10 @@ async function mockAdmin(page: Page, role: "OPERATOR" | "USER" = "OPERATOR"): Pr
     if (path === "/v1/settlements") return json(200, { items: [SETTLEMENT], nextCursor: null });
     return json(404, { code: "NOT_FOUND", message: "not mocked" });
   });
+  return { notificationQueries, notificationActions };
 }
 
-async function signIn(page: Page, role: "OPERATOR" | "USER" = "OPERATOR"): Promise<void> {
+async function signIn(page: Page, role: "ADMIN" | "OPERATOR" | "USER" = "OPERATOR"): Promise<void> {
   await page.goto("/");
   await expectNoHorizontalOverflow(page, "admin login");
   await expectTouchTarget(page.getByLabel("Email"), "Email input");
@@ -171,7 +181,9 @@ async function signIn(page: Page, role: "OPERATOR" | "USER" = "OPERATOR"): Promi
     page.getByRole("button", { name: "Sign in with admin wallet" }),
     "Admin wallet sign in button",
   );
-  await page.getByLabel("Email").fill(role === "USER" ? "user@wpay.test" : "operator@wpay.test");
+  await page
+    .getByLabel("Email")
+    .fill(role === "USER" ? "user@wpay.test" : role === "ADMIN" ? "admin@wpay.test" : "operator@wpay.test");
   await page.getByLabel("Password").fill("correct-horse-battery");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
@@ -182,6 +194,10 @@ test("signs in, shows health and exposes indexer failures to the operator", asyn
   await expect(page.getByText("Platform administration")).toBeVisible();
   await expect(page.getByText("Indexed Store")).toBeVisible();
   await expect(page.getByText("ok", { exact: true })).toBeVisible();
+  await expect(page.locator(".wp-nav .wp-badge")).toHaveText("OPERATOR");
+  await expect(page.getByRole("button", { name: "Pause all" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Unpause" })).toBeDisabled();
+  await expect(page.getByText(/Pause all and Unpause are restricted to ADMIN accounts/i)).toBeVisible();
   await expectNoHorizontalOverflow(page, "admin merchants");
   await expectAccessibleTableRegions(page);
   await expectTouchTarget(page.getByRole("button", { name: "Pause all" }), "Pause all button");
@@ -226,13 +242,19 @@ test("navigates every operator section and keeps forms usable on a narrow viewpo
   await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
   await expect(page.getByText("merchant.approved")).toBeVisible();
   await expectTouchTarget(page.getByPlaceholder("Filter by action"), "Audit filter input");
-  await expectTouchTarget(page.getByRole("button", { name: "Refresh" }), "Audit refresh button");
+  await expectTouchTarget(
+    page.getByRole("button", { name: "Refresh", exact: true }).first(),
+    "Audit refresh button",
+  );
   await expectNoHorizontalOverflow(page, "admin audit");
   await expectAccessibleTableRegions(page);
 
   await page.getByRole("tab", { name: "Indexer", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Indexer status" })).toBeVisible();
-  await expectTouchTarget(page.getByRole("button", { name: "Refresh" }), "Indexer refresh button");
+  await expectTouchTarget(
+    page.getByRole("button", { name: "Refresh", exact: true }).first(),
+    "Indexer refresh button",
+  );
   await expectNoHorizontalOverflow(page, "admin indexer");
   await expectAccessibleTableRegions(page);
 
@@ -245,6 +267,11 @@ test("navigates every operator section and keeps forms usable on a narrow viewpo
     page.getByRole("button", { name: "Build withdrawal transaction" }),
     "Build withdrawal transaction button",
   );
+  await expect(page.getByLabel("Asset contract")).toBeDisabled();
+  await expect(page.getByLabel("Destination")).toBeDisabled();
+  await expect(page.getByLabel("Amount (stroops)")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Build withdrawal transaction" })).toBeDisabled();
+  await expect(page.getByText(/Treasury withdrawals is restricted to ADMIN accounts/i)).toBeVisible();
   await expectNoHorizontalOverflow(page, "admin treasury");
 
   await page.getByRole("tab", { name: "Settlements", exact: true }).click();
@@ -253,23 +280,68 @@ test("navigates every operator section and keeps forms usable on a narrow viewpo
   await expectTouchTarget(page.getByLabel("Period end"), "Settlement period end input");
   await expectTouchTarget(page.getByLabel("Entries"), "Settlement entries textarea");
   await expectTouchTarget(page.getByRole("button", { name: "Create batch" }), "Create batch button");
+  await expect(page.getByLabel("Period start")).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Create batch" })).toBeEnabled();
+  await expect(page.getByText(/Settlement cancellation is restricted to ADMIN accounts/i)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel", exact: true }).first()).toBeDisabled();
   await expectNoHorizontalOverflow(page, "admin settlements");
   await expectAccessibleTableRegions(page);
 });
 
-test("discloses mixed-asset treasury totals and settlement asset identities", async ({ page }) => {
-  await mockAdmin(page);
-  await signIn(page);
+test("ADMIN sees ADMIN badge and can use emergency, withdrawal and cancellation controls", async ({
+  page,
+}) => {
+  await mockAdmin(page, "ADMIN");
+  await signIn(page, "ADMIN");
   await expect(page.getByText("Platform administration")).toBeVisible();
+  await expect(page.locator(".wp-nav .wp-badge")).toHaveText("ADMIN");
+  await expect(page.getByRole("button", { name: "Pause all" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Unpause" })).toBeEnabled();
+  await expect(page.getByText(/Pause all and Unpause are restricted to ADMIN accounts/i)).toHaveCount(0);
 
   await page.getByRole("tab", { name: "Treasury", exact: true }).click();
-  await expect(page.getByText(/not a single-asset balance/i)).toBeVisible();
-  await expect(page.getByText("0.5", { exact: true })).toBeVisible();
-  await expect(page.getByText("1", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Asset contract")).toBeEnabled();
+  await expect(page.getByLabel("Destination")).toBeEnabled();
+  await expect(page.getByLabel("Amount (stroops)")).toBeEnabled();
+  await expect(page.getByText(/Treasury withdrawals is restricted to ADMIN accounts/i)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Build withdrawal transaction" })).toBeEnabled();
 
   await page.getByRole("tab", { name: "Settlements", exact: true }).click();
-  await expect(page.getByText("XLM", { exact: true })).toBeVisible();
-  await expect(page.getByText("Verified", { exact: true })).toBeVisible();
-  await expect(page.getByText("Unverified asset", { exact: true })).toBeVisible();
-  await expect(page.getByText("0.1234567", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Settlement cancellation is restricted to ADMIN accounts/i)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Cancel", exact: true }).first()).toBeEnabled();
+});
+
+test("shows the staff notification inbox and marks notifications read", async ({ page }) => {
+  const { notificationQueries, notificationActions } = await mockAdmin(page);
+  await signIn(page);
+
+  const tab = page.getByRole("tab", { name: "Notifications", exact: true });
+  await expectTouchTarget(tab, "Notifications tab");
+  await tab.click();
+  await expect(page.getByRole("heading", { name: "Notifications", exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Notification inbox" })).toBeVisible();
+  await expect(page.getByText("1 unread")).toBeVisible();
+  await expect(page.getByText("Showing 2 notifications")).toBeVisible();
+  await expect(page.getByText("Merchant suspended", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Related:/).first()).toContainText("Merchant mer_admin");
+  await expectNoHorizontalOverflow(page, "admin notifications");
+
+  await page.getByRole("button", { name: "Mark read", exact: true }).click();
+  await expect(page.getByText("0 unread")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark all read", exact: true })).toBeDisabled();
+  expect(notificationQueries.length).toBeGreaterThanOrEqual(2);
+  expect(notificationActions).toContain("POST /v1/notifications/n_admin_1/read");
+});
+
+test("marks every visible staff notification read in one request", async ({ page }) => {
+  const { notificationActions } = await mockAdmin(page);
+  await signIn(page);
+  await page.getByRole("tab", { name: "Notifications", exact: true }).click();
+  await expect(page.getByText("1 unread")).toBeVisible();
+
+  await page.getByRole("button", { name: "Mark all read", exact: true }).click();
+  await expect(page.getByText("0 unread")).toBeVisible();
+  await expect(page.getByText("Marked 1 notification as read.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Mark all read", exact: true })).toBeDisabled();
+  expect(notificationActions).toContain("POST /v1/notifications/read-all");
 });

@@ -5,6 +5,7 @@ import type { WPayApi } from "@wpay/sdk/api";
 import { Alert, Badge, Card, EmptyState, statusTone } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Settlements({
   api,
@@ -44,13 +45,13 @@ export default function Settlements({
           description="Batches created by the platform operator appear here."
         />
       ) : (
-        <table className="wp-table">
+        <TableRegion label="Settlement batches table" caption="Merchant settlement batches">
           <thead>
             <tr>
-              <th>Token</th>
-              <th>Period</th>
-              <th>Total</th>
-              <th>Status</th>
+              <th scope="col">Token</th>
+              <th scope="col">Period</th>
+              <th scope="col">Total</th>
+              <th scope="col">Status</th>
             </tr>
           </thead>
           <tbody>
@@ -68,7 +69,7 @@ export default function Settlements({
               </tr>
             ))}
           </tbody>
-        </table>
+        </TableRegion>
       )}
     </Card>
   );

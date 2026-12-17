@@ -12,6 +12,7 @@ import {
   PageHeader,
   Select,
   Spinner,
+  Tabs,
   statusTone,
 } from "@wpay/ui";
 import { useSession, type SessionUser } from "@wpay/hooks/session";
@@ -20,10 +21,15 @@ import { LazyPanel, PanelLoading } from "../components/LazyPanel";
 import Login from "../features/login";
 import Onboarding from "../features/onboarding";
 import { MERCHANT_TABS, type Tab } from "../lib/tabs";
+import { resolveCheckoutBase, type CheckoutBaseResolution } from "../lib/checkout";
 
 const OverviewPanel = dynamic(() => import("../features/overview"), {
   ssr: false,
   loading: () => <PanelLoading label="Overview" />,
+});
+const NotificationsPanel = dynamic(() => import("../features/notifications"), {
+  ssr: false,
+  loading: () => <PanelLoading label="Notifications" />,
 });
 const PaymentsPanel = dynamic(() => import("../features/payments"), {
   ssr: false,
@@ -61,6 +67,11 @@ export default function MerchantDashboard(): React.ReactElement {
   const [tab, setTab] = useState<Tab>("overview");
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [checkout, setCheckout] = useState<CheckoutBaseResolution | null>(null);
+
+  useEffect(() => {
+    setCheckout(resolveCheckoutBase());
+  }, []);
 
   const merchant = useMemo(
     () => merchants.find((entry) => entry.id === merchantId) ?? null,
@@ -149,6 +160,7 @@ export default function MerchantDashboard(): React.ReactElement {
         />
 
         {error ? <Alert tone="error">{error}</Alert> : null}
+        {checkout && !checkout.ok ? <Alert tone="error">{checkout.error}</Alert> : null}
 
         {!loaded ? (
           <Card title="Loading merchant account…">Contacting the W-Pay API.</Card>
@@ -163,24 +175,26 @@ export default function MerchantDashboard(): React.ReactElement {
               </Badge>
             </div>
 
-            <div className="dash-tabs" role="tablist" aria-label="Merchant sections">
-              {MERCHANT_TABS.map((entry) => (
-                <button
-                  key={entry}
-                  role="tab"
-                  aria-selected={tab === entry}
-                  className="dash-tab"
-                  data-active={tab === entry}
-                  onClick={() => setTab(entry)}
-                >
-                  {entry[0]!.toUpperCase() + entry.slice(1)}
-                </button>
-              ))}
-            </div>
-
+            <Tabs<Tab>
+              label="Merchant sections"
+              idPrefix="merchant"
+              className="dash-tabs"
+              tabClassName="dash-tab"
+              tabs={MERCHANT_TABS.map((entry) => ({
+                id: entry,
+                label: entry[0]!.toUpperCase() + entry.slice(1),
+              }))}
+              value={tab}
+              onChange={setTab}
+            >
             {tab === "overview" ? (
               <LazyPanel>
                 <OverviewPanel api={session.api} merchantId={merchant.id} />
+              </LazyPanel>
+            ) : null}
+            {tab === "notifications" ? (
+              <LazyPanel>
+                <NotificationsPanel api={session.api} merchantId={merchant.id} />
               </LazyPanel>
             ) : null}
             {tab === "payments" ? (
@@ -190,12 +204,20 @@ export default function MerchantDashboard(): React.ReactElement {
             ) : null}
             {tab === "invoices" ? (
               <LazyPanel>
-                <InvoicesPanel api={session.api} merchant={merchant} />
+                <InvoicesPanel
+                  api={session.api}
+                  merchant={merchant}
+                  checkout={checkout ?? undefined}
+                />
               </LazyPanel>
             ) : null}
             {tab === "links" ? (
               <LazyPanel>
-                <PaymentLinksPanel api={session.api} merchant={merchant} />
+                <PaymentLinksPanel
+                  api={session.api}
+                  merchant={merchant}
+                  checkout={checkout ?? undefined}
+                />
               </LazyPanel>
             ) : null}
             {tab === "refunds" ? (
@@ -218,6 +240,7 @@ export default function MerchantDashboard(): React.ReactElement {
                 <DevelopersPanel api={session.api} merchantId={merchant.id} />
               </LazyPanel>
             ) : null}
+            </Tabs>
           </>
         ) : (
           <Onboarding session={session} onCreated={loadMerchants} />

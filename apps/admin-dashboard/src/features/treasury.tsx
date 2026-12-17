@@ -2,19 +2,23 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
-import type { TransactionIntent } from "@wpay/types";
+import type { TransactionIntent, UserRole } from "@wpay/types";
 import type { TreasuryOverview } from "../lib/types";
 import { Alert, Button, Card, Field, Input, Stat } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { adminCapabilities, adminOnlyReason, treasuryWithdrawDisabled } from "../lib/permissions";
 
 export default function TreasuryPanel({
   api,
+  role,
   onIntent,
 }: {
   api: WPayApi;
+  role?: UserRole | string | null;
   onIntent: (intent: TransactionIntent, after: () => Promise<void>) => void;
 }): React.ReactElement {
+  const canWithdraw = adminCapabilities(role).treasuryWithdrawal;
   const [overview, setOverview] = usePanelState<TreasuryOverview | null>("a:treasury:overview", null);
   const [token, setToken] = usePanelState("a:treasury:token", "");
   const [to, setTo] = usePanelState("a:treasury:to", "");
@@ -36,6 +40,10 @@ export default function TreasuryPanel({
 
   async function withdraw(event: React.FormEvent): Promise<void> {
     event.preventDefault();
+    if (!canWithdraw) {
+      setError(adminOnlyReason("Treasury withdrawals", role));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -76,17 +84,49 @@ export default function TreasuryPanel({
         title="Withdraw fees"
         description="Only ADMIN accounts with a linked Stellar wallet can build a withdrawal. The API never signs it."
       >
+        {!canWithdraw ? (
+          <div id="treasury-admin-only" style={{ marginBottom: 12 }}>
+            <Alert tone="info">
+              {adminOnlyReason("Treasury withdrawals", role)} Treasury overview data remains
+              available to OPERATOR accounts.
+            </Alert>
+          </div>
+        ) : null}
         <form onSubmit={withdraw} className="wp-stack">
           <Field label="Asset contract">
-            <Input value={token} onChange={setToken} placeholder="C… token contract" required />
+            <Input
+              value={token}
+              onChange={setToken}
+              placeholder="C… token contract"
+              required
+              disabled={!canWithdraw}
+            />
           </Field>
           <Field label="Destination">
-            <Input value={to} onChange={setTo} placeholder="G… destination" required />
+            <Input
+              value={to}
+              onChange={setTo}
+              placeholder="G… destination"
+              required
+              disabled={!canWithdraw}
+            />
           </Field>
           <Field label="Amount (stroops)">
-            <Input value={amount} onChange={setAmount} placeholder="1000000" required />
+            <Input
+              value={amount}
+              onChange={setAmount}
+              placeholder="1000000"
+              required
+              disabled={!canWithdraw}
+            />
           </Field>
-          <Button type="submit" loading={busy} disabled={!overview?.vaultConfigured}>
+          <Button
+            type="submit"
+            loading={busy}
+            disabled={treasuryWithdrawDisabled(role, overview?.vaultConfigured)}
+            title={canWithdraw ? undefined : adminOnlyReason("Treasury withdrawals", role)}
+            ariaDescribedBy={canWithdraw ? undefined : "treasury-admin-only"}
+          >
             Build withdrawal transaction
           </Button>
           {!overview?.vaultConfigured && overview ? (

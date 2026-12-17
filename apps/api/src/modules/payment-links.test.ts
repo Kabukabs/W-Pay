@@ -55,8 +55,10 @@ function build(options: { link?: Record<string, unknown>; claimCount?: number } 
     ...data,
   }));
   const updateMany = vi.fn(async () => ({ count: options.claimCount ?? 1 }));
+  const notification = { create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: "n_1", ...data })) };
   const prisma = {
     merchant: { findUnique: vi.fn(async () => MERCHANT) },
+    notification,
     paymentLink: {
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({ ...row, ...data })),
       findUnique: vi.fn(async () => row),
@@ -83,7 +85,7 @@ function build(options: { link?: Record<string, unknown>; claimCount?: number } 
     invoices as unknown as InvoicesService,
     config,
   );
-  return { service, prisma, audit, invoices, updateMany };
+  return { service, prisma, audit, invoices, updateMany, notification };
 }
 
 beforeEach(() => {
@@ -194,6 +196,37 @@ describe("PaymentLinksService.redeem", () => {
       "pl_1",
       { invoiceNumber: invoice.number },
     );
+  });
+
+  it("emits a payment_link.redeemed notification with the issued invoice relation", async () => {
+    const { service, notification } = build();
+    const invoice = await service.redeem("pay-abc123");
+    expect(notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        type: "payment_link.redeemed",
+        merchantId: "m_1",
+        entityType: "PaymentLink",
+        entityId: "pl_1",
+        dedupeKey: "payment_link.redeemed:pl_1:inv_1",
+        metadata: expect.objectContaining({
+          paymentLinkId: "pl_1",
+          merchantId: "m_1",
+          slug: "pay-abc123",
+          invoiceId: "inv_1",
+          invoiceNumber: invoice.number,
+          amount: "5000",
+          token: TOKEN,
+        }),
+      }),
+    });
+  });
+
+  it("still redeems the link when notification storage fails", async () => {
+    const { service, notification, updateMany } = build();
+    notification.create.mockRejectedValueOnce(new Error("notification store down"));
+    const invoice = await service.redeem("pay-abc123");
+    expect(invoice.number).toMatch(/^INV-\d{6}-[0-9A-F]{16}$/);
+    expect(updateMany).toHaveBeenCalledOnce();
   });
 
   it("retries redemption with a fresh number when the generated invoice number collides", async () => {

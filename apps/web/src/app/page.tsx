@@ -10,21 +10,13 @@ import { formatAmount } from "@wpay/hooks/format";
 import type { FreighterLike } from "@wpay/hooks/freighter";
 import { useSession } from "@wpay/hooks/session";
 import AssetSummary from "../components/AssetSummary";
-import QrBoundary from "../components/QrBoundary";
 import { assetLabel, explorerUrl, formatDate, shortAddress } from "../lib/checkout";
+import {
+  clearPendingCheckout,
+  readPendingCheckout,
+  savePendingCheckout,
+} from "../lib/checkout-recovery";
 import { safeHttpUrl } from "../lib/safe-url";
-import QrBoundary from "../components/QrBoundary";
-
-const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
-  ssr: false,
-  loading: () => (
-    <div className="checkout-qr">
-      <p className="wp-muted" role="status">
-        Loading QR code…
-      </p>
-    </div>
-  ),
-});
 
 const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
   ssr: false,
@@ -74,6 +66,44 @@ export default function CheckoutPage(): React.ReactElement {
   const awaitingConfirm = Boolean(txHash) && phase === "confirming";
   const explorer = txHash ? explorerUrl(txHash, networkPassphrase) : null;
 
+  // Poll open invoices so a payer sees on-chain settlement without refreshing.
+  useEffect(() => {
+    if (!invoice || invoice.status !== "OPEN" || expired || busy) return;
+    if (phase === "signing" || phase === "submitting" || phase === "confirming") return;
+    let active = true;
+    const timer = window.setInterval(() => {
+      void api.invoices
+        .public(invoice.number)
+        .then((latest) => {
+          if (!active || latest.status === "OPEN") return;
+          setInvoice(latest);
+          if (latest.txHash) setTxHash(latest.txHash);
+          if (latest.status === "PAID") {
+            setPhase("confirmed");
+            clearPendingCheckout(latest.number);
+          }
+        })
+        .catch(() => undefined);
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [api, busy, expired, invoice, phase]);
+
+  // A restored or ambiguous transaction stays recoverable: retry confirmation
+  // with the same hash instead of asking for another wallet signature.
+  useEffect(() => {
+    if (!invoice || invoice.status !== "OPEN" || !txHash || phase !== "confirming" || busy) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void confirmExisting(txHash);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoice, txHash, phase, busy]);
+
   async function lookupNumber(value: string): Promise<void> {
     setError(null);
     setTxHash(null);
@@ -84,8 +114,18 @@ export default function CheckoutPage(): React.ReactElement {
     try {
       const found = await api.invoices.public(value.trim().toUpperCase());
       setInvoice(found);
+      if (found.status === "PAID" || found.paidAt) {
+        clearPendingCheckout(found.number);
+        if (found.txHash) setTxHash(found.txHash);
+        setPhase("confirmed");
+        return;
+      }
       if (found.txHash) setTxHash(found.txHash);
-      if (found.paidAt) setPhase("confirmed");
+      const pending = found.status === "OPEN" ? readPendingCheckout(found.number) : null;
+      if (pending) {
+        setTxHash(pending.txHash);
+        setPhase("confirming");
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "invoice lookup failed");
     } finally {
@@ -178,6 +218,7 @@ export default function CheckoutPage(): React.ReactElement {
       const confirmed = await api.invoices.confirmPayment(invoice.number, hash);
       setInvoice({ ...invoice, ...confirmed });
       if (confirmed.txHash) setTxHash(confirmed.txHash);
+      clearPendingCheckout(invoice.number);
       setPhase("confirmed");
     } catch (cause) {
       // The transaction is already on chain; never ask for a second signature.
@@ -231,6 +272,7 @@ export default function CheckoutPage(): React.ReactElement {
       // the transaction landed, confirmation can still target the real tx.
       signedHash = transactionHashFromXdr(signed.signedTxXdr, intent.networkPassphrase);
       setTxHash(signedHash);
+      savePendingCheckout(invoice.number, signedHash);
 
       setPhase("submitting");
       let submitted: { hash: string; status: string; ledger?: number | null };
@@ -247,10 +289,12 @@ export default function CheckoutPage(): React.ReactElement {
         );
       }
       setTxHash(submitted.hash);
+      savePendingCheckout(invoice.number, submitted.hash);
       setLedger(submitted.ledger ?? null);
       if (submitted.status === "FAILED") {
         // The ledger rejected it, so a fresh intent is safe.
         signedHash = null;
+        clearPendingCheckout(invoice.number);
         setTxHash(null);
         setPhase("idle");
         throw new Error(`transaction failed on chain (${submitted.hash})`);
@@ -265,6 +309,7 @@ export default function CheckoutPage(): React.ReactElement {
       const confirmed = await api.invoices.confirmPayment(invoice.number, submitted.hash);
       setInvoice({ ...invoice, ...confirmed });
       if (confirmed.txHash) setTxHash(confirmed.txHash);
+      clearPendingCheckout(invoice.number);
       setPhase("confirmed");
     } catch (cause) {
       setPhase(signedHash ? "confirming" : "idle");
@@ -526,14 +571,23 @@ export default function CheckoutPage(): React.ReactElement {
               </Button>
             </div>
 
-            {busy && phase !== "idle" ? (
-              <p className="wp-muted" role="status">
-                {phase === "signing"
-                  ? "Waiting for your wallet to sign the transaction…"
-                  : phase === "submitting"
-                    ? "Submitting the signed transaction to Stellar…"
-                    : "Confirming the transaction on chain…"}
-              </p>
+            {awaitingConfirm || (busy && phase !== "idle" && phase !== "confirmed") ? (
+              <div className="checkout-gap-sm">
+                <p className="wp-muted" role="status">
+                  {phase === "signing"
+                    ? "Waiting for your wallet to sign the transaction…"
+                    : phase === "submitting"
+                      ? "Submitting the signed transaction to Stellar…"
+                      : "Confirming payment on chain."}
+                </p>
+                {awaitingConfirm && txHash ? (
+                  <p className="checkout-pending-hash">
+                    <span className="wp-mono" title={txHash}>
+                      {txHash}
+                    </span>
+                  </p>
+                ) : null}
+              </div>
             ) : null}
           </Card>
         </div>

@@ -18,6 +18,11 @@ if (process.env.NODE_ENV !== "production") {
 
 export { Prisma, PrismaClient } from "@prisma/client";
 export type * from "@prisma/client";
+export {
+  createNotification,
+  type NotificationCreateResult,
+  type NotificationInput,
+} from "./notifications";
 
 /** dto -> database: decimal string to BigInt, rejecting nonsense. */
 export function toDbAmount(value: string): bigint {

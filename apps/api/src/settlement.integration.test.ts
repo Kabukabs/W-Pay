@@ -452,7 +452,7 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
       amount: 1_000n,
       net: 900n,
     });
-    const paidB = await createPayment({
+    await createPayment({
       merchantId: merchantA.id,
       token: tokenB,
       amount: 2_000n,

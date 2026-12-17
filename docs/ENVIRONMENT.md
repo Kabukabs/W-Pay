@@ -103,9 +103,15 @@ configuration error; it never silently falls back to localhost. Each app has an
 `.env.example` and `vercel.json`; see [VERCEL.md](VERCEL.md).
 
 `VITE_API_URL` is the equivalent for the mobile PWA. The merchant dashboard and
-mobile app copy a checkout link built from `NEXT_PUBLIC_CHECKOUT_URL` /
-`VITE_CHECKOUT_URL` (default `https://wpay-web.vercel.app`, localhost fallback
-`http://localhost:3000`), so set it whenever the checkout app is hosted elsewhere.
+mobile app build checkout links from `NEXT_PUBLIC_CHECKOUT_URL` /
+`VITE_CHECKOUT_URL`. On localhost and 127.0.0.1 the merchant dashboard falls back
+to `http://localhost:3000` when `NEXT_PUBLIC_CHECKOUT_URL` is unset; every other
+origin fails closed with an actionable error instead of linking or copying a
+hosted fallback. `NEXT_PUBLIC_CHECKOUT_URL` is therefore **required in
+production** and must be an absolute `http(s)` base URL without credentials,
+query string, or fragment. The mobile app is not changed by that fail-closed
+rule; set `VITE_CHECKOUT_URL` explicitly whenever the checkout app is hosted
+elsewhere.
 
 The API returns `networkPassphrase` and `contractId` inside every transaction
 intent, so the browser does not need `NEXT_PUBLIC_STELLAR_NETWORK`,

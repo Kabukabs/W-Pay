@@ -26,6 +26,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
+import { createNotification } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -188,6 +189,32 @@ export class MerchantsService {
 
     const updated = await this.prisma.merchant.update({ where: { id }, data: { status } });
     await this.audit.record(user, `merchant.${status.toLowerCase()}`, "Merchant", id, {});
+    const eventType =
+      status === "SUSPENDED"
+        ? "merchant.suspended"
+        : row.status === "SUSPENDED"
+          ? "merchant.reactivated"
+          : "merchant.approved";
+    const label =
+      eventType === "merchant.suspended"
+        ? "Merchant suspended"
+        : eventType === "merchant.reactivated"
+          ? "Merchant reactivated"
+          : "Merchant approved";
+    await createNotification(this.prisma, {
+      type: eventType,
+      title: label,
+      body: `${updated.name} is now ${status.toLowerCase()}.`,
+      merchantId: id,
+      entityType: "Merchant",
+      entityId: id,
+      metadata: {
+        merchantId: id,
+        previousStatus: row.status,
+        status,
+      },
+      dedupeKey: `${eventType}:${id}:${updated.updatedAt?.toISOString?.() ?? Date.now()}`,
+    });
     return { merchant: toMerchantRecord(updated), transaction: null };
   }
 

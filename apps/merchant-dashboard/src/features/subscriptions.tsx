@@ -12,6 +12,7 @@ import { Alert, Badge, Button, Card, EmptyState, Field, Input, statusTone } from
 import { formatAmount } from "@wpay/hooks/format";
 import { freighterAddress, signWithFreighter } from "@wpay/hooks/freighter";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Subscriptions({
   api,
@@ -140,13 +141,13 @@ export default function Subscriptions({
         {plans.length === 0 ? (
           <EmptyState title="No plans yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Subscription plans table" caption="Merchant subscription plans">
             <thead>
               <tr>
-                <th>Amount</th>
-                <th>Interval</th>
-                <th>On-chain id</th>
-                <th>Active</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Interval</th>
+                <th scope="col">On-chain id</th>
+                <th scope="col">Active</th>
               </tr>
             </thead>
             <tbody>
@@ -163,7 +164,7 @@ export default function Subscriptions({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
 
@@ -171,13 +172,13 @@ export default function Subscriptions({
         {subscriptions.length === 0 ? (
           <EmptyState title="No subscribers yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Subscriptions table" caption="Merchant subscriptions">
             <thead>
               <tr>
-                <th>Subscriber</th>
-                <th>Prepaid</th>
-                <th>Next due</th>
-                <th>Status</th>
+                <th scope="col">Subscriber</th>
+                <th scope="col">Prepaid</th>
+                <th scope="col">Next due</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
             <tbody>
@@ -192,7 +193,7 @@ export default function Subscriptions({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

@@ -32,7 +32,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma } from "@wpay/database";
+import { createNotification, Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -489,6 +489,22 @@ export class RefundsService {
       paymentId: payment.id,
       amount: input.amount,
     });
+    await createNotification(this.prisma, {
+      type: "refund.requested",
+      title: "Refund requested",
+      body: `A refund of ${row.amount.toString()} was requested for payment ${payment.id}.`,
+      merchantId: payment.merchantId,
+      entityType: "Refund",
+      entityId: row.id,
+      metadata: {
+        refundId: row.id,
+        paymentId: payment.id,
+        merchantId: payment.merchantId,
+        amount: row.amount.toString(),
+        reason: row.reason,
+      },
+      dedupeKey: `refund.requested:${row.id}`,
+    });
     return toRefund(row, payment.token);
   }
 
@@ -590,6 +606,22 @@ export class RefundsService {
       paymentId: row.paymentId,
       amount: row.amount.toString(),
     });
+    await createNotification(this.prisma, {
+      type: "refund.approved",
+      title: "Refund approved",
+      body: `A refund of ${row.amount.toString()} for payment ${row.paymentId} was approved.`,
+      merchantId: row.merchantId,
+      entityType: "Refund",
+      entityId: id,
+      metadata: {
+        refundId: id,
+        paymentId: row.paymentId,
+        merchantId: row.merchantId,
+        amount: row.amount.toString(),
+        reason: row.reason,
+      },
+      dedupeKey: `refund.approved:${id}`,
+    });
     return { refund: toRefund(updated, row.payment.token), transaction };
   }
 
@@ -659,6 +691,22 @@ export class RefundsService {
       data: { status: "REJECTED", decidedAt: new Date(), reason: `${row.reason} (rejected: ${reason})` },
     });
     await this.audit.record(user, "refund.rejected", "Refund", id, { reason });
+    await createNotification(this.prisma, {
+      type: "refund.rejected",
+      title: "Refund rejected",
+      body: `A refund of ${row.amount.toString()} for payment ${row.paymentId} was rejected.`,
+      merchantId: row.merchantId,
+      entityType: "Refund",
+      entityId: id,
+      metadata: {
+        refundId: id,
+        paymentId: row.paymentId,
+        merchantId: row.merchantId,
+        amount: row.amount.toString(),
+        reason,
+      },
+      dedupeKey: `refund.rejected:${id}`,
+    });
     return toRefund(updated, row.payment.token);
   }
 }

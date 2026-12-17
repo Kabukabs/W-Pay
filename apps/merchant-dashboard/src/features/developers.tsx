@@ -5,6 +5,7 @@ import type { ApiKeyRecord, WPayApi, WebhookRecord } from "@wpay/sdk/api";
 import type { WebhookEvent } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Developers({
   api,
@@ -126,13 +127,13 @@ export default function Developers({
           {endpoints.length === 0 ? (
             <EmptyState title="No webhook endpoints" />
           ) : (
-            <table className="wp-table">
+            <TableRegion label="Webhook endpoints table" caption="Merchant webhook endpoints">
               <thead>
                 <tr>
-                  <th>URL</th>
-                  <th>Events</th>
-                  <th>Active</th>
-                  <th />
+                  <th scope="col">URL</th>
+                  <th scope="col">Events</th>
+                  <th scope="col">Active</th>
+                  <th scope="col" />
                 </tr>
               </thead>
               <tbody>
@@ -157,7 +158,7 @@ export default function Developers({
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </TableRegion>
           )}
         </div>
       </Card>
@@ -181,13 +182,13 @@ export default function Developers({
           {keys.length === 0 ? (
             <EmptyState title="No active API keys" />
           ) : (
-            <table className="wp-table">
+            <TableRegion label="API keys table" caption="Merchant API keys">
               <thead>
                 <tr>
-                  <th>Name</th>
-                  <th>Prefix</th>
-                  <th>Last used</th>
-                  <th />
+                  <th scope="col">Name</th>
+                  <th scope="col">Prefix</th>
+                  <th scope="col">Last used</th>
+                  <th scope="col" />
                 </tr>
               </thead>
               <tbody>
@@ -204,7 +205,7 @@ export default function Developers({
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </TableRegion>
           )}
         </div>
       </Card>

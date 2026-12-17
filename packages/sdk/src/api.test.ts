@@ -181,6 +181,69 @@ describe("WPayApi", () => {
     expect(init?.body).toBeUndefined();
   });
 
+  it("lists notifications with filters and cursor pagination", async () => {
+    const { api, fetchImpl } = client(() =>
+      jsonResponse({
+        items: [
+          {
+            id: "n_1",
+            merchantId: "m_1",
+            type: "payment.settled",
+            title: "Payment settled",
+            body: "Payment p_1 settled.",
+            readAt: null,
+            entityType: "Payment",
+            entityId: "p_1",
+            metadata: { paymentId: "p_1" },
+            createdAt: "2026-12-17T00:00:00.000Z",
+          },
+        ],
+        nextCursor: "n_1",
+      }),
+    );
+    const page = await api.notifications.list({
+      merchantId: "m_1",
+      unreadOnly: true,
+      limit: 20,
+      cursor: "n_0",
+    });
+    expect(page.items[0]?.id).toBe("n_1");
+    expect(page.nextCursor).toBe("n_1");
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(init?.method).toBe("GET");
+    expect(init?.body).toBeUndefined();
+    expect(String(url)).toBe(
+      "https://api.wpay.test/v1/notifications?merchantId=m_1&unreadOnly=true&limit=20&cursor=n_0",
+    );
+  });
+
+  it("marks one notification read with an encoded id and no body", async () => {
+    const { api, fetchImpl } = client(() => jsonResponse({ read: true }));
+    const result = await api.notifications.markRead("notif/1");
+    expect(result).toEqual({ read: true });
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeUndefined();
+    expect(String(url)).toBe("https://api.wpay.test/v1/notifications/notif%2F1/read");
+  });
+
+  it("marks all visible notifications read with an optional merchant scope", async () => {
+    const { api, fetchImpl } = client(() => jsonResponse({ read: 3 }));
+    await expect(api.notifications.markAllRead({ merchantId: "m_1" })).resolves.toEqual({ read: 3 });
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeUndefined();
+    expect(String(url)).toBe(
+      "https://api.wpay.test/v1/notifications/read-all?merchantId=m_1",
+    );
+
+    const unscoped = client(() => jsonResponse({ read: 0 }));
+    await expect(unscoped.api.notifications.markAllRead()).resolves.toEqual({ read: 0 });
+    expect(String(unscoped.fetchImpl.mock.calls[0]![0])).toBe(
+      "https://api.wpay.test/v1/notifications/read-all",
+    );
+  });
+
   it("exposes health", async () => {
     const { api } = client(() =>
       jsonResponse({

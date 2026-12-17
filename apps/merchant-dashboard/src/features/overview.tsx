@@ -5,6 +5,7 @@ import type { AnalyticsOverview, WPayApi } from "@wpay/sdk/api";
 import { Alert, Card, EmptyState, Stat } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Overview({ api, merchantId }: { api: WPayApi; merchantId: string }): React.ReactElement {
   const [data, setData] = usePanelState<AnalyticsOverview | null>(`m:${merchantId}:overview:data`, null);
@@ -34,12 +35,12 @@ export default function Overview({ api, merchantId }: { api: WPayApi; merchantId
         {data.daily.length === 0 ? (
           <EmptyState title="No settled payments yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Daily volume table" caption="Daily settled payment volume">
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Volume</th>
-                <th>Payments</th>
+                <th scope="col">Date</th>
+                <th scope="col">Volume</th>
+                <th scope="col">Payments</th>
               </tr>
             </thead>
             <tbody>
@@ -51,7 +52,7 @@ export default function Overview({ api, merchantId }: { api: WPayApi; merchantId
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

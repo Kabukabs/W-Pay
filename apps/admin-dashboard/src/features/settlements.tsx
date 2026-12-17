@@ -2,23 +2,29 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
-import type { TransactionIntent } from "@wpay/types";
+import type { TransactionIntent, UserRole } from "@wpay/types";
 import type { SettlementRow } from "../lib/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Textarea, statusTone } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { adminCapabilities, adminOnlyReason, settlementCancelDisabled } from "../lib/permissions";
+import { TableRegion } from "../components/TableRegion";
 
 export default function SettlementsPanel({
   api,
+  role,
   onIntent,
 }: {
   api: WPayApi;
+  role?: UserRole | string | null;
   onIntent: (
     intent: TransactionIntent,
     description: string,
     after: () => Promise<void>,
   ) => void;
 }): React.ReactElement {
+  const canCancel = adminCapabilities(role).settlementCancellation;
+  const cancelDisabled = settlementCancelDisabled(role);
   const [items, setItems] = usePanelState<SettlementRow[]>("a:settlements:items", []);
   const [token, setToken] = usePanelState("a:settlements:token", "");
   const [periodStart, setPeriodStart] = usePanelState("a:settlements:periodStart", "");
@@ -151,6 +157,10 @@ export default function SettlementsPanel({
   }
 
   async function cancel(id: string): Promise<void> {
+    if (!canCancel) {
+      setError(adminOnlyReason("Settlement cancellation", role));
+      return;
+    }
     if (!window.confirm("Cancel this settlement window? It will no longer be executable.")) {
       return;
     }
@@ -207,17 +217,25 @@ export default function SettlementsPanel({
       </Card>
 
       <Card title="Settlement windows">
+        {!canCancel ? (
+          <div id="settlement-cancel-admin-only" style={{ marginBottom: 12 }}>
+            <Alert tone="info">
+              {adminOnlyReason("Settlement cancellation", role)} Batch creation, linking and
+              settlement intent preparation remain available to OPERATOR accounts.
+            </Alert>
+          </div>
+        ) : null}
         {items.length === 0 ? (
           <EmptyState title="No settlement windows" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Settlement windows table" caption="Settlement batches">
             <thead>
               <tr>
-                <th>Token</th>
-                <th>Period</th>
-                <th>Total</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th scope="col">Token</th>
+                <th scope="col">Period</th>
+                <th scope="col">Total</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -256,7 +274,20 @@ export default function SettlementsPanel({
                           </Button>
                         ) : null}
                         {row.status !== "EXECUTED" ? (
-                          <Button small variant="danger" onClick={() => void cancel(row.id)}>
+                          <Button
+                            small
+                            variant="danger"
+                            onClick={() => void cancel(row.id)}
+                            disabled={cancelDisabled}
+                            title={
+                              cancelDisabled
+                                ? adminOnlyReason("Settlement cancellation", role)
+                                : undefined
+                            }
+                            ariaDescribedBy={
+                              cancelDisabled ? "settlement-cancel-admin-only" : undefined
+                            }
+                          >
                             Cancel
                           </Button>
                         ) : null}
@@ -266,7 +297,7 @@ export default function SettlementsPanel({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

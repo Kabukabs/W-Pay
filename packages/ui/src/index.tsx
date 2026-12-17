@@ -4,9 +4,7 @@ import {
   cloneElement,
   isValidElement,
   useId,
-  useRef,
   type CSSProperties,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
 
@@ -22,6 +20,8 @@ export function Button(props: {
   loading?: boolean;
   small?: boolean;
   style?: CSSProperties;
+  title?: string;
+  ariaDescribedBy?: string;
 }): ReactNode {
   const classes = ["wp-btn"];
   if (props.variant === "secondary") classes.push("wp-btn-secondary");
@@ -34,6 +34,8 @@ export function Button(props: {
       onClick={props.onClick}
       disabled={props.disabled || props.loading}
       aria-busy={props.loading || undefined}
+      aria-describedby={props.ariaDescribedBy}
+      title={props.title}
       style={props.style}
     >
       {props.loading ? <span className="wp-spinner" aria-hidden /> : null}
@@ -435,6 +437,204 @@ export function Brand(): ReactNode {
         W<span className="wp-brand-accent">Pay</span>
       </span>
     </span>
+  );
+}
+
+export interface NotificationInboxItem {
+  id: string;
+  type: string;
+  title: string;
+  body: string;
+  readAt: string | null;
+  entityType?: string | null;
+  entityId?: string | null;
+  metadata?: unknown;
+  createdAt: string;
+}
+
+/**
+ * Accessible in-app inbox presentation shared by merchant and admin dashboards.
+ * Fetching, pagination and mutation state stay with each dashboard feature.
+ */
+export function NotificationInbox(props: {
+  items: NotificationInboxItem[];
+  loading?: boolean;
+  error?: string | null;
+  hasMore: boolean;
+  loadingMore?: boolean;
+  onLoadMore: () => void;
+  onRetry: () => void;
+  onRefresh: () => void;
+  onMarkRead: (id: string) => void;
+  onMarkAllRead: () => void;
+  markingId?: string | null;
+  markingAll?: boolean;
+  actionError?: string | null;
+  notice?: string | null;
+  title?: string;
+  description?: string;
+  emptyTitle?: string;
+  emptyDescription?: string;
+}): ReactNode {
+  const loading = props.loading ?? false;
+  const loadingMore = props.loadingMore ?? false;
+  const markingId = props.markingId ?? null;
+  const markingAll = props.markingAll ?? false;
+  const unreadCount = props.items.filter((item) => !item.readAt).length;
+  const initialError = Boolean(props.error) && props.items.length === 0 && !loading;
+  const busy = loading || loadingMore;
+
+  return (
+    <Card
+      title={props.title ?? "Notifications"}
+      description={
+        props.description ??
+        "In-app lifecycle events for payments, refunds, invoices, escrows, payment links and merchants. Email and push delivery are not configured."
+      }
+    >
+      <div className="wp-row wp-between" style={{ marginBottom: 12 }}>
+        <div className="wp-row">
+          <span role="status" aria-live="polite">
+            <Badge tone={unreadCount > 0 ? "warning" : "neutral"}>{unreadCount} unread</Badge>
+          </span>
+          {props.items.length > 0 ? (
+            <span className="wp-muted">
+              Showing {props.items.length} {props.items.length === 1 ? "notification" : "notifications"}
+            </span>
+          ) : null}
+        </div>
+        <div className="wp-row">
+          <Button
+            small
+            variant="secondary"
+            onClick={props.onRefresh}
+            loading={loading}
+            disabled={busy}
+          >
+            Refresh
+          </Button>
+          <Button
+            small
+            onClick={props.onMarkAllRead}
+            loading={markingAll}
+            disabled={busy || markingAll || unreadCount === 0}
+            title={unreadCount === 0 ? "No unread notifications" : "Mark every visible notification as read"}
+          >
+            Mark all read
+          </Button>
+        </div>
+      </div>
+
+      {props.actionError ? <Alert tone="error">{props.actionError}</Alert> : null}
+      {props.notice ? <Alert tone="success">{props.notice}</Alert> : null}
+
+      {loading && props.items.length === 0 ? (
+        <p className="wp-muted" role="status">
+          Loading notifications…
+        </p>
+      ) : initialError ? (
+        <div className="wp-row" style={{ marginBottom: 12 }}>
+          <Alert tone="error">{props.error}</Alert>
+          <Button small variant="secondary" onClick={props.onRetry}>
+            Retry
+          </Button>
+        </div>
+      ) : props.items.length === 0 ? (
+        <EmptyState
+          title={props.emptyTitle ?? "No notifications yet"}
+          description={
+            props.emptyDescription ??
+            "Payment, refund, invoice, escrow, payment link and merchant events will appear here."
+          }
+        />
+      ) : (
+        <ul
+          aria-label="Notification inbox"
+          style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 10 }}
+        >
+          {props.items.map((item) => {
+            const unread = !item.readAt;
+            const metadata =
+              item.metadata !== null && item.metadata !== undefined
+                ? typeof item.metadata === "string"
+                  ? item.metadata
+                  : JSON.stringify(item.metadata)
+                : null;
+            return (
+              <li
+                key={item.id}
+                data-notification-id={item.id}
+                data-read={unread ? "false" : "true"}
+                aria-label={`${item.title}${unread ? ", unread" : ", read"}`}
+                style={{
+                  border: "1px solid var(--wp-border, #e2e8f0)",
+                  borderRadius: 10,
+                  padding: 12,
+                  display: "grid",
+                  gap: 6,
+                }}
+              >
+                <div className="wp-row wp-between">
+                  <div className="wp-row" style={{ flexWrap: "wrap" }}>
+                    <Badge tone={unread ? "warning" : "neutral"}>
+                      {unread ? "Unread" : "Read"}
+                    </Badge>
+                    <Badge tone="neutral">{item.type}</Badge>
+                    <strong>{item.title}</strong>
+                  </div>
+                  <time dateTime={item.createdAt} className="wp-muted">
+                    {new Date(item.createdAt).toLocaleString()}
+                  </time>
+                </div>
+                <p style={{ margin: 0 }}>{item.body}</p>
+                <div className="wp-row" style={{ flexWrap: "wrap" }}>
+                  {item.entityType || item.entityId ? (
+                    <span className="wp-muted">
+                      Related:{" "}
+                      <span className="wp-mono">
+                        {item.entityType ?? "Entity"}
+                        {item.entityId ? ` ${item.entityId}` : ""}
+                      </span>
+                    </span>
+                  ) : null}
+                  {metadata ? (
+                    <span className="wp-muted">
+                      Metadata:{" "}
+                      <code className="wp-mono" style={{ overflowWrap: "anywhere" }}>
+                        {metadata}
+                      </code>
+                    </span>
+                  ) : null}
+                  {unread ? (
+                    <Button
+                      small
+                      variant="secondary"
+                      loading={markingId === item.id}
+                      disabled={markingId !== null || markingAll || busy}
+                      title={`Mark "${item.title}" as read`}
+                      onClick={() => props.onMarkRead(item.id)}
+                    >
+                      Mark read
+                    </Button>
+                  ) : null}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <PaginationControls
+        itemCount={props.items.length}
+        hasMore={props.hasMore}
+        loading={loading}
+        loadingMore={loadingMore}
+        error={props.items.length > 0 ? props.error : null}
+        onLoadMore={props.onLoadMore}
+        onRetry={props.onRetry}
+        endLabel="All notifications loaded"
+      />
+    </Card>
   );
 }
 

@@ -6,15 +6,23 @@ import type { InvoiceRecord, MerchantRecord } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, statusTone } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
-import { checkoutBase } from "../lib/checkout";
+import { TableRegion } from "../components/TableRegion";
+import {
+  invoiceCheckoutUrl,
+  resolveCheckoutBase,
+  type CheckoutBaseResolution,
+} from "../lib/checkout";
 
 export default function Invoices({
   api,
   merchant,
+  checkout,
 }: {
   api: WPayApi;
   merchant: MerchantRecord;
+  checkout?: CheckoutBaseResolution;
 }): React.ReactElement {
+  const checkoutResolution = checkout ?? resolveCheckoutBase();
   const [items, setItems] = usePanelState<InvoiceRecord[]>(`m:${merchant.id}:invoices:items`, []);
   const [amount, setAmount] = usePanelState(`m:${merchant.id}:invoices:amount`, "");
   const [memo, setMemo] = usePanelState(`m:${merchant.id}:invoices:memo`, "");
@@ -73,12 +81,15 @@ export default function Invoices({
   }
 
   const checkoutUrl = created
-    ? `${checkoutBase()}/?invoice=${encodeURIComponent(created.number)}`
+    ? invoiceCheckoutUrl(checkoutResolution, created.number)
     : null;
 
   return (
     <div className="wp-stack">
       <Card title="Create invoice">
+        {checkoutResolution.error ? (
+          <Alert tone="error">{checkoutResolution.error}</Alert>
+        ) : null}
         <form onSubmit={create} className="wp-stack">
           <div className="wp-grid">
             <Field label="Amount (stroops)">
@@ -101,9 +112,13 @@ export default function Invoices({
           </Field>
           {error ? <Alert tone="error">{error}</Alert> : null}
           {created ? (
-            <Alert tone="success">
+            <Alert tone={checkoutUrl ? "success" : "info"}>
               Invoice {created.number} created.{" "}
-              {checkoutUrl ? <a href={checkoutUrl}>Open checkout</a> : null}
+              {checkoutUrl ? (
+                <a href={checkoutUrl}>Open checkout</a>
+              ) : (
+                "Checkout link unavailable until the checkout URL is configured."
+              )}
             </Alert>
           ) : null}
           <Button type="submit" loading={busy}>
@@ -116,15 +131,15 @@ export default function Invoices({
         {items.length === 0 ? (
           <EmptyState title="No invoices yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Invoices table" caption="Merchant invoices">
             <thead>
               <tr>
-                <th>Number</th>
-                <th>Amount</th>
-                <th>Due</th>
-                <th>Status</th>
-                <th>Transaction</th>
-                <th />
+                <th scope="col">Number</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Due</th>
+                <th scope="col">Status</th>
+                <th scope="col">Transaction</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
@@ -149,7 +164,7 @@ export default function Invoices({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>
