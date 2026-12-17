@@ -25,7 +25,7 @@ import {
   type UserRole,
 } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
-import { encodeCursor } from "@wpay/shared";
+
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -33,7 +33,9 @@ import {
   CurrentUser,
   Roles,
   ZodPipe,
-  pageCursor,
+  resolvePageCursor,
+  nextPageCursor,
+  withCursor,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -109,19 +111,24 @@ export class MerchantsService {
   ): Promise<{ items: MerchantRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
     const isStaff = user.role === "ADMIN" || user.role === "OPERATOR";
-    const rows = await this.prisma.merchant.findMany({
-      where: {
-        ...(query.status ? { status: query.status as MerchantRecord["status"] } : {}),
-        ...(isStaff
-          ? {}
+    const baseWhere = {
+      ...(query.status ? { status: query.status as MerchantRecord["status"] } : {}),
+      ...(isStaff
+        ? {}
+        : user.viaApiKey
+          ? { id: user.scopedMerchantId ?? "__no_merchant_scope__" }
           : { ownerUserId: user.id }),
-      },
+    };
+    const anchor = await resolvePageCursor(query.cursor, (id) =>
+      this.prisma.merchant.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
+    );
+    const rows = await this.prisma.merchant.findMany({
+      where: withCursor(baseWhere, anchor),
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
-      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toMerchantRecord);
-    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
+    return { items, nextCursor: nextPageCursor(rows, limit) };
   }
 
   async get(user: AuthUser, id: string): Promise<MerchantRecord> {

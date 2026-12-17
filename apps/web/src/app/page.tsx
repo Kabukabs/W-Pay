@@ -51,6 +51,9 @@ export default function CheckoutPage(): React.ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<string | null>(null);
   const [ledger, setLedger] = useState<number | null>(null);
+  const [portal, setPortal] = useState<
+    { kind: "plan" | "escrow"; id: string } | null
+  >(null);
 
   const expired = useMemo(
     () =>
@@ -93,7 +96,20 @@ export default function CheckoutPage(): React.ReactElement {
   // payment links use ?link=SLUG. A link is only redeemed when the payer
   // explicitly continues, so prefetching never burns a limited redemption.
   useEffect(() => {
+    const path = window.location.pathname;
+    const pathPlan = path.match(/^\/subscribe\/([^/]+)\/?$/);
+    const pathEscrow = path.match(/^\/escrow\/([^/]+)\/?$/);
     const params = new URLSearchParams(window.location.search);
+    const planParam = params.get("plan");
+    const escrowParam = params.get("escrow");
+    if (pathPlan?.[1] || planParam) {
+      setPortal({ kind: "plan", id: decodeURIComponent(pathPlan?.[1] ?? planParam ?? "") });
+      return;
+    }
+    if (pathEscrow?.[1] || escrowParam) {
+      setPortal({ kind: "escrow", id: decodeURIComponent(pathEscrow?.[1] ?? escrowParam ?? "") });
+      return;
+    }
     const preset = params.get("invoice");
     if (preset) {
       setNumber(preset);
@@ -274,6 +290,28 @@ export default function CheckoutPage(): React.ReactElement {
             public W-Pay API before invoices can be paid.
           </p>
         </Card>
+      </main>
+    );
+  }
+
+  if (portal?.kind === "escrow") {
+    return <EscrowPortal api={api} session={session} escrowId={portal.id} />;
+  }
+
+  if (portal?.kind === "plan") {
+    return (
+      <main className="wp-container checkout-shell">
+        <div className="checkout-brand">
+          <Brand />
+          <div className="wp-row">
+            <Badge tone="neutral">Stellar · Soroban</Badge>
+            <Link href="/landing" className="checkout-link">
+              About W-Pay
+            </Link>
+          </div>
+        </div>
+        <h1 className="wp-sr-only">Subscription checkout</h1>
+        <SubscriberPlanCheckout api={api} session={session} planId={portal.id} />
       </main>
     );
   }
@@ -581,6 +619,10 @@ export default function CheckoutPage(): React.ReactElement {
             ) : null}
           </Card>
         </div>
+      ) : null}
+
+      {session.token ? (
+        <MySubscriptions api={api} session={session} />
       ) : null}
 
       <p className="checkout-footer">
