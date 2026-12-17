@@ -102,6 +102,48 @@ function parseDurationSeconds(value: string, fallback: number): number {
   return amount;
 }
 
+/**
+ * Bounded grace window (ms) for concurrent refresh requests presenting the
+ * just-rotated token of the latest generation (#119). Within this window, a
+ * duplicate request is rejected without revoking the winning successor's
+ * family; outside this window (or if the successor was already rotated/revoked),
+ * replay is treated as token theft and revokes the entire family.
+ */
+export const REFRESH_ROTATION_GRACE_MS = 10_000;
+
+export type RefreshReuseDecision =
+  | { action: "concurrent_duplicate" }
+  | { action: "reuse_detected" };
+
+export function classifyRotatedRefreshToken(
+  record: {
+    revokedAt: Date | null;
+    rotatedAt?: Date | null;
+    replacedByHash: string | null;
+  },
+  successor: {
+    revokedAt: Date | null;
+    expiresAt: Date;
+    replacedByHash: string | null;
+  } | null,
+  now: Date,
+  graceMs = REFRESH_ROTATION_GRACE_MS,
+): RefreshReuseDecision {
+  const rotatedAt = record.rotatedAt ?? record.revokedAt;
+  if (
+    record.replacedByHash &&
+    rotatedAt &&
+    now.getTime() - rotatedAt.getTime() <= graceMs &&
+    successor &&
+    successor.revokedAt === null &&
+    successor.replacedByHash === null &&
+    successor.expiresAt.getTime() > now.getTime()
+  ) {
+    return { action: "concurrent_duplicate" };
+  }
+  return { action: "reuse_detected" };
+}
+
 function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -225,62 +267,106 @@ export class AuthService {
   }
 
   /**
-   * Rotates a refresh token. Only the hash is stored, and a token that was
-   * already rotated is treated as stolen: the entire token family is revoked
-   * rather than issuing a new session.
+   * Rotates a refresh token. Only the hash is stored, and rotation is
+   * serialized per token family (#119) so concurrent legitimate refreshes do not
+   * falsely revoke the winning successor's family. Stale replay outside the
+   * bounded grace window (or after logout/further rotation) still revokes the
+   * entire token family.
    */
   async refresh(refreshToken: string): Promise<IssuedSession> {
     const tokenHash = hashToken(refreshToken);
-    const record = await this.prisma.refreshToken.findUnique({
+    const initial = await this.prisma.refreshToken.findUnique({
       where: { tokenHash },
       include: { user: true },
     });
-    if (!record) throw new UnauthorizedException("invalid refresh token");
-    if (record.revokedAt) {
-      await this.revokeFamily(record.familyId);
-      await this.securityEvent("auth.refresh.reuse_detected", record.user);
-      throw new UnauthorizedException("refresh token reuse detected");
-    }
-    if (record.expiresAt.getTime() <= Date.now()) {
-      throw new UnauthorizedException("refresh token expired");
-    }
+    if (!initial) throw new UnauthorizedException("invalid refresh token");
 
     const nextToken = randomBytes(48).toString("base64url");
     const nextHash = hashToken(nextToken);
     const { expiresAt } = this.refreshExpiry();
-    const rotated = await this.prisma.$transaction(async (tx) => {
-      const claimed = await tx.refreshToken.updateMany({
-        where: { id: record.id, revokedAt: null, expiresAt: { gt: new Date() } },
-        data: { revokedAt: new Date(), replacedByHash: nextHash },
+
+    type TxResult =
+      | { status: "rotated"; user: typeof initial.user }
+      | { status: "expired" }
+      | { status: "concurrent_duplicate" }
+      | { status: "reuse_detected"; user: typeof initial.user; familyId: string };
+
+    const outcome = await this.prisma.$transaction(async (tx): Promise<TxResult> => {
+      // Serialize concurrent refreshes for the same token family in PostgreSQL.
+      if (typeof (tx as { $executeRaw?: unknown }).$executeRaw === "function") {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${initial.familyId}))`;
+      }
+
+      const now = new Date();
+      const current = await tx.refreshToken.findUnique({
+        where: { tokenHash },
+        include: { user: true },
       });
-      if (claimed.count === 0) return false;
+      if (!current) return { status: "reuse_detected", user: initial.user, familyId: initial.familyId };
+
+      if (current.revokedAt) {
+        const successor = current.replacedByHash
+          ? await tx.refreshToken.findUnique({
+              where: { tokenHash: current.replacedByHash },
+              select: { revokedAt: true, expiresAt: true, replacedByHash: true },
+            })
+          : null;
+        const decision = classifyRotatedRefreshToken(current, successor, now);
+        if (decision.action === "concurrent_duplicate") {
+          return { status: "concurrent_duplicate" };
+        }
+        await tx.refreshToken.updateMany({
+          where: { familyId: current.familyId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        return { status: "reuse_detected", user: current.user, familyId: current.familyId };
+      }
+
+      if (current.expiresAt.getTime() <= now.getTime()) {
+        return { status: "expired" };
+      }
+
+      const claimed = await tx.refreshToken.updateMany({
+        where: { id: current.id, revokedAt: null, expiresAt: { gt: now } },
+        data: { revokedAt: now, rotatedAt: now, replacedByHash: nextHash },
+      });
+      if (claimed.count === 0) {
+        return { status: "concurrent_duplicate" };
+      }
+
       await tx.refreshToken.create({
         data: {
-          userId: record.userId,
+          userId: current.userId,
           tokenHash: nextHash,
-          familyId: record.familyId,
+          familyId: current.familyId,
           expiresAt,
         },
       });
-      return true;
+      return { status: "rotated", user: current.user };
     });
-    if (!rotated) {
-      await this.revokeFamily(record.familyId);
-      await this.securityEvent("auth.refresh.reuse_detected", record.user);
+
+    if (outcome.status === "expired") {
+      throw new UnauthorizedException("refresh token expired");
+    }
+    if (outcome.status === "concurrent_duplicate") {
+      throw new UnauthorizedException("refresh token already rotated");
+    }
+    if (outcome.status === "reuse_detected") {
+      await this.securityEvent("auth.refresh.reuse_detected", outcome.user);
       throw new UnauthorizedException("refresh token reuse detected");
     }
 
-    const access = await this.accessToken(record.user);
+    const access = await this.accessToken(outcome.user);
     return {
       ...access,
       refreshToken: nextToken,
       refreshExpiresIn: this.config.env.JWT_REFRESH_TTL_DAYS * 86_400,
       user: {
-        id: record.user.id,
-        email: record.user.email,
-        role: record.user.role,
-        stellarAddress: record.user.stellarAddress,
-        displayName: record.user.displayName,
+        id: outcome.user.id,
+        email: outcome.user.email,
+        role: outcome.user.role,
+        stellarAddress: outcome.user.stellarAddress,
+        displayName: outcome.user.displayName,
       },
     };
   }

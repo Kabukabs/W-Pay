@@ -25,10 +25,10 @@ const operationalDocs = [
   "docs/MIGRATIONS.md",
 ];
 
-test("repository has the documented nine migrations", () => {
-  assert.equal(migrationNames.length, 9, `unexpected migration set: ${migrationNames.join(", ")}`);
+test("repository has the documented ten migrations", () => {
+  assert.equal(migrationNames.length, 10, `unexpected migration set: ${migrationNames.join(", ")}`);
   assert.equal(migrationNames[0], "0001_init");
-  assert.equal(migrationNames.at(-1), "0009_payment_links");
+  assert.equal(migrationNames.at(-1), "0010_refresh_token_rotated_at");
 });
 
 test("operational docs reference 0009 and avoid stale 8-migration claims", () => {

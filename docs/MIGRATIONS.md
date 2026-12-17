@@ -20,8 +20,9 @@ The repository contains **9 migrations** in
 | `0007_indexer_cursor` | Persist the Soroban RPC paging cursor on checkpoints |
 | `0008_settlement_automation` | Automatic settlement claim columns on `Payment`, retry/backoff and idempotency (`batchKey`) columns on `SettlementWindow`, `paymentCount`/`updatedAt` on `SettlementEntry`, supporting indexes and the `Payment.settlementWindowId` foreign key |
 | `0009_payment_links` | `PaymentLink` table with unique `slug`, merchant foreign key, and nullable `Invoice.paymentLinkId` foreign key/index |
+| `0010_refresh_token_rotated_at` | Nullable `RefreshToken.rotatedAt` timestamp for concurrency-safe refresh-token rotation (`#119`) |
 
-`0008_settlement_automation` and `0009_payment_links` are additive: they add
+`0008_settlement_automation`, `0009_payment_links`, and `0010_refresh_token_rotated_at` are additive: they add
 nullable columns, columns with defaults, tables, indexes and foreign keys; they
 do not drop or rename existing data.
 
