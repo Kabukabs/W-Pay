@@ -6,8 +6,6 @@ export type Tab =
   | "refunds"
   | "settlements"
   | "subscriptions"
-  | "escrows"
-  | "settings"
   | "developers";
 
 export const MERCHANT_TABS: readonly Tab[] = [
@@ -18,7 +16,5 @@ export const MERCHANT_TABS: readonly Tab[] = [
   "refunds",
   "settlements",
   "subscriptions",
-  "escrows",
-  "settings",
   "developers",
 ];

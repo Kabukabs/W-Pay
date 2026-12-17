@@ -25,7 +25,7 @@ import {
   type UpdatePaymentLinkInput,
 } from "@wpay/types";
 import { clampPageSize, describeAsset } from "@wpay/config";
-
+import { encodeCursor } from "@wpay/shared";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
 import { APP_CONFIG, type AppConfig } from "../config";
@@ -33,9 +33,7 @@ import {
   CurrentUser,
   Public,
   ZodPipe,
-  resolvePageCursor,
-  nextPageCursor,
-  withCursor,
+  pageCursor,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -158,7 +156,8 @@ export class PaymentLinksService {
   ): Promise<{ items: PaymentLinkRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    const baseWhere = {
+    const rows = await this.prisma.paymentLink.findMany({
+      where: {
         ...(query.merchantId ? { merchantId: query.merchantId } : {}),
         ...(staff
           ? {}
@@ -167,17 +166,13 @@ export class PaymentLinksService {
                 ? { id: user.scopedMerchantId ?? undefined }
                 : { ownerUserId: user.id },
             }),
-      };
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.paymentLink.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
-    const rows = await this.prisma.paymentLink.findMany({
-      where: withCursor(baseWhere, anchor),
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
+      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toPaymentLinkRecord);
-    return { items, nextCursor: nextPageCursor(rows, limit) };
+    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
   }
 
   async get(user: AuthUser, id: string): Promise<PaymentLinkRecord> {

@@ -54,11 +54,11 @@ export default function AdminDashboard(): React.ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingIntent | null>(null);
-  const [merchantsVersion, setMerchantsVersion] = useState(0);
 
-  const isAdminRole = session.user?.role === "ADMIN" || session.user?.role === "OPERATOR";
+  const isAdminRole =
+    session.user?.role === "ADMIN" || session.user?.role === "OPERATOR";
 
-  const loadHealth = useCallback(async () => {
+  const load = useCallback(async () => {
     if (!session.token || !isAdminRole) return;
     try {
       const [healthStatus, merchantPage] = await Promise.all([
@@ -73,10 +73,10 @@ export default function AdminDashboard(): React.ReactElement {
   }, [isAdminRole, session.api, session.token]);
 
   useEffect(() => {
-    void loadHealth();
-    const timer = setInterval(() => void loadHealth(), 30_000);
+    void load();
+    const timer = setInterval(() => void load(), 30_000);
     return () => clearInterval(timer);
-  }, [loadHealth]);
+  }, [load]);
 
   useEffect(() => {
     if (!session.restoring && session.token && session.user && !isAdminRole) {
@@ -162,14 +162,10 @@ export default function AdminDashboard(): React.ReactElement {
           <div className="wp-row">
             <Badge tone="danger">ADMIN</Badge>
             <span className="wp-muted">{session.user?.email}</span>
-            <Button
-              small
-              variant="secondary"
-              onClick={() => {
-                clearPanelState();
-                session.logout();
-              }}
-            >
+            <Button small variant="secondary" onClick={() => {
+              clearPanelState();
+              session.logout();
+            }}>
               Sign out
             </Button>
           </div>
@@ -209,13 +205,6 @@ export default function AdminDashboard(): React.ReactElement {
             hint="configured in this deployment"
           />
         </div>
-
-        {assets.status === "error" ? (
-          <Alert tone="error">
-            Asset metadata could not be loaded
-            {assets.error ? ` (${assets.error})` : ""}. Unresolved tokens are shown as unverified.
-          </Alert>
-        ) : null}
 
         {pending ? (
           <div style={{ marginBottom: 20 }}>

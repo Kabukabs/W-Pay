@@ -1,35 +1,21 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
 import type { RefundRecord } from "@wpay/types";
-import {
-  Alert,
-  AssetSummary,
-  Badge,
-  Button,
-  Card,
-  EmptyState,
-  PaginationControls,
-  statusTone,
-} from "@wpay/ui";
-import { usePagination } from "@wpay/hooks";
-import { useAssetCatalogue, formatAssetAmount, type AssetCatalogue } from "@wpay/hooks/assets";
+import { Alert, Badge, Button, Card, EmptyState, statusTone } from "@wpay/ui";
+import { formatAmount } from "@wpay/hooks/format";
 import { freighterAddress, signWithFreighter } from "@wpay/hooks/freighter";
 import { usePanelState } from "@wpay/hooks/tabs";
-import { TableRegion } from "../components/TableRegion";
 
 export default function Refunds({
   api,
   merchantId,
-  assets,
 }: {
   api: WPayApi;
   merchantId: string;
-  assets?: AssetCatalogue;
 }): React.ReactElement {
-  const fallbackAssets = useAssetCatalogue(api);
-  const catalogue = assets ?? fallbackAssets;
+  const [items, setItems] = usePanelState<RefundRecord[]>(`m:${merchantId}:refunds:items`, []);
   const [error, setError] = usePanelState<string | null>(`m:${merchantId}:refunds:error`, null);
   const [notice, setNotice] = usePanelState<string | null>(`m:${merchantId}:refunds:notice`, null);
   const [wallet, setWallet] = usePanelState<string | null>(`m:${merchantId}:refunds:wallet`, null);
@@ -38,17 +24,21 @@ export default function Refunds({
     networkPassphrase: string;
     refundId?: string;
   } | null>(`m:${merchantId}:refunds:approval`, null);
-  const [submitted, setSubmitted] = usePanelState<string[]>(
-    `m:${merchantId}:refunds:submitted`,
-    [],
-  );
+  const [submitted, setSubmitted] = usePanelState<string[]>(`m:${merchantId}:refunds:submitted`, []);
   const [signing, setSigning] = useState(false);
 
-  const fetchPage = useCallback(
-    (query: { cursor?: string; limit: number }) => api.refunds.list({ merchantId, ...query }),
+  const reload = useCallback(
+    () =>
+      api.refunds
+        .list({ merchantId, limit: 50 })
+        .then((page) => setItems(page.items))
+        .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "failed")),
     [api, merchantId],
   );
-  const page = usePagination<RefundRecord>(fetchPage, [api, merchantId], { limit: 20 });
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   async function signApproval(next: {
     xdr: string;
@@ -59,15 +49,15 @@ export default function Refunds({
     setError(null);
     try {
       const address = wallet ?? (await freighterAddress());
-      if (!wallet) setWallet(address);
+      setWallet(address);
       const signedXdr = await signWithFreighter(next.xdr, next.networkPassphrase, address);
-      const result = await api.raw<{ hash: string; status: string }>(
+      const submitted = await api.raw<{ hash: string; status: string }>(
         "POST",
         "/v1/transactions/submit",
         { xdr: signedXdr },
       );
-      if (result.status !== "SUCCESS") {
-        throw new Error(`transaction ${result.status.toLowerCase()} (${result.hash})`);
+      if (submitted.status !== "SUCCESS") {
+        throw new Error(`transaction ${submitted.status.toLowerCase()} (${submitted.hash})`);
       }
       const refundId = next.refundId;
       if (refundId) {
@@ -75,9 +65,9 @@ export default function Refunds({
           previous.includes(refundId) ? previous : [...previous, refundId],
         );
       }
-      setNotice(`Refund approval confirmed on chain: ${result.hash}`);
+      setNotice(`Refund approval confirmed on chain: ${submitted.hash}`);
       setApproval(null);
-      page.refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not sign the approval");
     } finally {
@@ -88,7 +78,7 @@ export default function Refunds({
   async function approve(id: string): Promise<void> {
     try {
       const response = await api.refunds.approveIntent(id);
-      page.refresh();
+      await reload();
       if (!response.transaction) {
         setNotice(
           "Approval recorded. The on-chain refund id is not indexed yet, so no transaction can be signed.",
@@ -126,7 +116,9 @@ export default function Refunds({
       if (wallet) {
         await signApproval(next);
       } else {
-        setNotice("Connect the settlement wallet, then sign the approval transaction.");
+        setNotice(
+          "Connect the settlement wallet, then sign the approval transaction.",
+        );
       }
     } catch (cause) {
       setError(
@@ -141,7 +133,7 @@ export default function Refunds({
     }
     try {
       await api.refunds.reject(id, "declined by merchant");
-      page.refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not reject refund");
     }
@@ -176,77 +168,57 @@ export default function Refunds({
           </Button>
         ) : null}
       </div>
-      {page.loading && page.items.length === 0 ? (
-        <p className="wp-muted" role="status">
-          Loading refunds…
-        </p>
-      ) : page.items.length === 0 ? (
+      {items.length === 0 ? (
         <EmptyState title="No refund requests" />
       ) : (
-        <TableRegion label="Refund requests table" caption="Refund requests for this merchant">
+        <table className="wp-table">
           <thead>
             <tr>
-              <th scope="col">Amount</th>
-              <th scope="col">Asset</th>
-              <th scope="col">Reason</th>
-              <th scope="col">Status</th>
-              <th scope="col">Requested</th>
-              <th scope="col">Actions</th>
+              <th>Amount</th>
+              <th>Reason</th>
+              <th>Status</th>
+              <th>Requested</th>
+              <th />
             </tr>
           </thead>
           <tbody>
-            {page.items.map((refund) => {
-              const asset = catalogue.resolve(refund.token ?? "");
-              return (
-                <tr key={refund.id}>
-                  <td>{formatAssetAmount(refund.amount, asset)}</td>
-                  <td>
-                    <AssetSummary asset={asset} />
-                  </td>
-                  <td>{refund.reason}</td>
-                  <td>
-                    <Badge tone={statusTone(refund.status)}>{refund.status}</Badge>
-                  </td>
-                  <td>{new Date(refund.createdAt).toLocaleDateString()}</td>
-                  <td className="wp-row">
-                    {refund.status === "PENDING" ? (
-                      <>
-                        <Button small onClick={() => void approve(refund.id)}>
-                          Approve
-                        </Button>
-                        <Button small variant="secondary" onClick={() => void reject(refund.id)}>
-                          Reject
-                        </Button>
-                      </>
-                    ) : null}
-                    {refund.status === "APPROVED" &&
-                    refund.contractRefundId &&
-                    !submitted.includes(refund.id) ? (
-                      <Button
-                        small
-                        variant="secondary"
-                        onClick={() => void signRefundApproval(refund.id)}
-                      >
-                        Sign approval
+            {items.map((refund) => (
+              <tr key={refund.id}>
+                <td>{formatAmount(refund.amount)}</td>
+                <td>{refund.reason}</td>
+                <td>
+                  <Badge tone={statusTone(refund.status)}>{refund.status}</Badge>
+                </td>
+                <td>{new Date(refund.createdAt).toLocaleDateString()}</td>
+                <td className="wp-row">
+                  {refund.status === "PENDING" ? (
+                    <>
+                      <Button small onClick={() => void approve(refund.id)}>
+                        Approve
                       </Button>
-                    ) : null}
-                  </td>
-                </tr>
-              );
-            })}
+                      <Button small variant="secondary" onClick={() => void reject(refund.id)}>
+                        Reject
+                      </Button>
+                    </>
+                  ) : null}
+                  {refund.status === "APPROVED" &&
+                  refund.contractRefundId &&
+                  !submitted.includes(refund.id) ? (
+                    <Button
+                      small
+                      variant="secondary"
+                      onClick={() => void signRefundApproval(refund.id)}
+                    >
+                      Sign approval
+                    </Button>
+                  ) : null}
+                </td>
+              </tr>
+            ))}
           </tbody>
-        </TableRegion>
+        </table>
       )}
-      <PaginationControls
-        itemCount={page.items.length}
-        hasMore={page.hasMore}
-        loading={page.loading}
-        loadingMore={page.loadingMore}
-        error={page.items.length > 0 || page.loaded ? page.error : null}
-        onLoadMore={page.loadMore}
-        onRetry={page.retry}
-        onRefresh={page.refresh}
-      />
     </Card>
   );
 }
+

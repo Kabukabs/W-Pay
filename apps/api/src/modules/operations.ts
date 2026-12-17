@@ -5,7 +5,6 @@ import {
   Controller,
   ForbiddenException,
   Get,
-  Inject,
   Injectable,
   Module,
   NotFoundException,
@@ -27,7 +26,6 @@ import {
   type RefundRecord,
   type RequestRefundInput,
   type SubscribeInput,
-  type PublicSubscriptionPlanRecord,
   type SubscriptionPlanRecord,
   type SubscriptionRecord,
   type TransactionIntent,
@@ -36,7 +34,6 @@ import { clampPageSize } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
 import { Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
-import { APP_CONFIG, type AppConfig } from "../config";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
 import { WebhooksService } from "../webhooks/webhooks.service";
@@ -47,9 +44,6 @@ import {
   canAccessMerchant,
   pageCursor,
   requireMerchantAccess,
-  resolvePageCursor,
-  nextPageCursor,
-  withCursor,
   type AuthUser,
 } from "../common";
 
@@ -166,17 +160,6 @@ function toEscrow(user: AuthUser, row: EscrowRow): EscrowRecord {
   };
 }
 
-function isEscrowParticipant(
-  user: Pick<AuthUser, "stellarAddress">,
-  row: { payerAddress: string; payeeAddress: string; arbiterAddress: string },
-): boolean {
-  const address = user.stellarAddress;
-  return (
-    address !== null &&
-    (address === row.payerAddress || address === row.payeeAddress || address === row.arbiterAddress)
-  );
-}
-
 @Injectable()
 export class EscrowsService {
   constructor(
@@ -251,6 +234,7 @@ export class EscrowsService {
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
+      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => toEscrow(user, row));
     return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
@@ -394,14 +378,9 @@ export class EscrowsController {
   resolve(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { releaseToPayee?: boolean; resolveToPayee?: boolean } = {},
+    @Body() body: { releaseToPayee?: boolean },
   ) {
-    return this.escrows.action(
-      user,
-      id,
-      "resolve",
-      body.releaseToPayee ?? body.resolveToPayee ?? true,
-    );
+    return this.escrows.action(user, id, "resolve", body.releaseToPayee ?? true);
   }
 }
 
@@ -527,11 +506,12 @@ export class RefundsService {
         ],
       },
       include: { payment: { select: { token: true } } },
-      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      orderBy: { createdAt: "desc" },
       take: limit + 1,
+      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => toRefund(row, row.payment.token));
-    return { items, nextCursor: nextPageCursor(rows, limit) };
+    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
   }
 
   async get(user: AuthUser, id: string): Promise<RefundRecord> {
@@ -797,7 +777,6 @@ export class SubscriptionsService {
     private readonly prisma: PrismaService,
     private readonly soroban: SorobanService,
     private readonly audit: AuditService,
-    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   async createPlan(
@@ -838,33 +817,14 @@ export class SubscriptionsService {
     query: { limit?: number; cursor?: string } = {},
   ): Promise<{ items: SubscriptionPlanRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.subscriptionPlan.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
     const rows = await this.prisma.subscriptionPlan.findMany({
-      where: withCursor({ merchantId }, anchor),
+      where: { merchantId },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
+      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toPlan);
-    return { items, nextCursor: nextPageCursor(rows, limit) };
-  }
-
-  /** Public checkout view: plan terms, merchant branding and resolved asset. */
-  async publicPlan(id: string): Promise<PublicSubscriptionPlanRecord> {
-    const row = await this.prisma.subscriptionPlan.findUnique({
-      where: { id },
-      include: { merchant: true },
-    });
-    if (!row) throw new NotFoundException("plan not found");
-    return {
-      ...toPlan(row),
-      merchantName: row.merchant.name,
-      merchantWebsite: row.merchant.website,
-      merchantDescription: row.merchant.description,
-      asset: describeAsset(this.config.network.name, row.token),
-      redeemable: row.active && row.merchant.status === "ACTIVE",
-    };
+    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
   }
 
   async subscribe(
@@ -881,24 +841,16 @@ export class SubscriptionsService {
     if (user.stellarAddress && user.stellarAddress !== input.subscriber) {
       throw new ConflictException("subscriber must match the authenticated wallet");
     }
-    let row;
-    try {
-      row = await this.prisma.subscription.create({
-        data: {
-          planId: plan.id,
-          subscriber: input.subscriber,
-          prepaid: plan.amount * BigInt(input.cycles),
-          cyclesCharged: 0,
-          nextDueAt: new Date(Date.now() + plan.intervalSecs * 1000),
-          status: "ACTIVE",
-        },
-      });
-    } catch (error) {
-      if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
-        throw new ConflictException("already subscribed to this plan");
-      }
-      throw error;
-    }
+    const row = await this.prisma.subscription.create({
+      data: {
+        planId: plan.id,
+        subscriber: input.subscriber,
+        prepaid: plan.amount * BigInt(input.cycles),
+        cyclesCharged: 0,
+        nextDueAt: new Date(Date.now() + plan.intervalSecs * 1000),
+        status: "ACTIVE",
+      },
+    });
     const transaction = plan.planIdOnChain
       ? await this.soroban.subscribeIntent({
           subscriber: input.subscriber,
@@ -918,35 +870,27 @@ export class SubscriptionsService {
     const staff = user.role === "ADMIN" || user.role === "OPERATOR";
     // The merchant filter must never replace the caller's ownership scope;
     // otherwise any authenticated user could page another merchant's list by
-    // passing its id. Ordinary subscribers can also list only their own wallet.
-    const scopes: Array<Record<string, unknown>> = [];
-    if (staff) {
-      scopes.push({});
-    } else {
-      if (user.viaApiKey && user.scopedMerchantId) {
-        scopes.push({ plan: { merchantId: user.scopedMerchantId } });
-      } else {
-        scopes.push({ plan: { merchant: { ownerUserId: user.id } } });
-        if (!user.viaApiKey && user.stellarAddress) {
-          scopes.push({ subscriber: user.stellarAddress });
-        }
-      }
-    }
-    const baseWhere = {
-      ...(query.subscriber ? { subscriber: query.subscriber } : {}),
-      ...(query.merchantId ? { plan: { merchantId: query.merchantId } } : {}),
-      ...(scopes.length === 1 ? scopes[0] : { OR: scopes }),
-    };
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.subscription.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
+    // passing its id.
+    const merchantScope = staff
+      ? query.merchantId
+        ? { plan: { merchantId: query.merchantId } }
+        : {}
+      : user.viaApiKey && user.scopedMerchantId
+        ? { plan: { merchantId: user.scopedMerchantId } }
+        : query.merchantId
+          ? { plan: { merchantId: query.merchantId, merchant: { ownerUserId: user.id } } }
+          : { plan: { merchant: { ownerUserId: user.id } } };
     const rows = await this.prisma.subscription.findMany({
-      where: withCursor(baseWhere, anchor),
+      where: {
+        ...(query.subscriber ? { subscriber: query.subscriber } : {}),
+        ...merchantScope,
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
+      ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map(toSubscription);
-    return { items, nextCursor: nextPageCursor(rows, limit) };
+    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
   }
 
   async cancelIntent(user: AuthUser, id: string): Promise<TransactionIntent> {
@@ -955,8 +899,7 @@ export class SubscriptionsService {
       include: { plan: true },
     });
     if (!row) throw new NotFoundException("subscription not found");
-    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    if (!staff && (user.stellarAddress === null || user.stellarAddress !== row.subscriber)) {
+    if (user.stellarAddress && user.stellarAddress !== row.subscriber) {
       throw new ConflictException("only the subscriber can cancel");
     }
     if (!row.contractSubId) throw new ConflictException("subscription has no on-chain id");
@@ -978,12 +921,6 @@ export class SubscriptionsController {
     @Body(new ZodPipe(CreatePlanSchema)) input: CreatePlanInput,
   ) {
     return this.subscriptions.createPlan(user, input);
-  }
-
-  @Public()
-  @Get("plans/public/:id")
-  publicPlan(@Param("id") id: string) {
-    return this.subscriptions.publicPlan(id);
   }
 
   @Get("plans")

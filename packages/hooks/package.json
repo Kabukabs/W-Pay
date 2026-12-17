@@ -41,12 +41,6 @@
       "import": "./dist/esm/tabs.js",
       "require": "./dist/tabs.js",
       "default": "./dist/tabs.js"
-    },
-    "./assets": {
-      "types": "./dist/assets.d.ts",
-      "import": "./dist/esm/assets.js",
-      "require": "./dist/assets.js",
-      "default": "./dist/assets.js"
     }
   },
   "scripts": {

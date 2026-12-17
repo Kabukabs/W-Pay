@@ -1,12 +1,10 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import type { ApiKeyRecord, WPayApi, WebhookRecord } from "@wpay/sdk/api";
 import type { WebhookEvent } from "@wpay/types";
-import { Alert, Badge, Button, Card, EmptyState, Field, Input, PaginationControls } from "@wpay/ui";
-import { usePagination } from "@wpay/hooks";
+import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
-import { TableRegion } from "../components/TableRegion";
 
 export default function Developers({
   api,
@@ -15,6 +13,8 @@ export default function Developers({
   api: WPayApi;
   merchantId: string;
 }): React.ReactElement {
+  const [endpoints, setEndpoints] = usePanelState<WebhookRecord[]>(`m:${merchantId}:developers:endpoints`, []);
+  const [keys, setKeys] = usePanelState<ApiKeyRecord[]>(`m:${merchantId}:developers:keys`, []);
   const [url, setUrl] = usePanelState(`m:${merchantId}:developers:url`, "");
   const [events, setEvents] = usePanelState(
     `m:${merchantId}:developers:events`,
@@ -22,24 +22,26 @@ export default function Developers({
   );
   const [keyName, setKeyName] = usePanelState(`m:${merchantId}:developers:keyName`, "server key");
   const [secret, setSecret] = usePanelState<string | null>(`m:${merchantId}:developers:secret`, null);
-  const [createdKey, setCreatedKey] = usePanelState<string | null>(
-    `m:${merchantId}:developers:createdKey`,
-    null,
-  );
+  const [createdKey, setCreatedKey] = usePanelState<string | null>(`m:${merchantId}:developers:createdKey`, null);
   const [error, setError] = usePanelState<string | null>(`m:${merchantId}:developers:error`, null);
   const [notice, setNotice] = usePanelState<string | null>(`m:${merchantId}:developers:notice`, null);
 
-  const fetchEndpoints = useCallback(
-    (query: { cursor?: string; limit: number }) => api.webhooks.list(merchantId, query),
-    [api, merchantId],
-  );
-  const fetchKeys = useCallback(
-    (query: { cursor?: string; limit: number }) => api.apiKeys.list(query),
-    [api],
-  );
-  const endpoints = usePagination<WebhookRecord>(fetchEndpoints, [api, merchantId], { limit: 20 });
-  const keys = usePagination<ApiKeyRecord>(fetchKeys, [api, merchantId], { limit: 20 });
-  const visibleKeys = keys.items.filter((entry) => entry.merchantId === merchantId);
+  const reload = useCallback(async () => {
+    try {
+      const [endpointPage, keyPage] = await Promise.all([
+        api.webhooks.list(merchantId),
+        api.apiKeys.list(),
+      ]);
+      setEndpoints(endpointPage.items);
+      setKeys(keyPage.items.filter((entry) => entry.merchantId === merchantId));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "failed to load developer settings");
+    }
+  }, [api, merchantId]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
 
   async function createEndpoint(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -54,7 +56,7 @@ export default function Developers({
       setSecret(endpoint.secret ?? null);
       setUrl("");
       setNotice("Webhook registered. Copy the signing secret now; it is shown once.");
-      endpoints.refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create webhook");
     }
@@ -66,7 +68,7 @@ export default function Developers({
     }
     try {
       await api.webhooks.remove(id);
-      endpoints.refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not remove webhook");
     }
@@ -80,7 +82,7 @@ export default function Developers({
       const created = await api.apiKeys.create({ name: keyName, merchantId });
       setCreatedKey(created.key ?? null);
       setNotice("API key created. Copy it now; it is shown once.");
-      keys.refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create API key");
     }
@@ -92,7 +94,7 @@ export default function Developers({
     }
     try {
       await api.apiKeys.revoke(id);
-      keys.refresh();
+      await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not revoke API key");
     }
@@ -121,24 +123,20 @@ export default function Developers({
           <Button type="submit">Register webhook</Button>
         </form>
         <div style={{ marginTop: 20 }}>
-          {endpoints.loading && endpoints.items.length === 0 ? (
-            <p className="wp-muted" role="status">
-              Loading webhook endpoints…
-            </p>
-          ) : endpoints.items.length === 0 ? (
+          {endpoints.length === 0 ? (
             <EmptyState title="No webhook endpoints" />
           ) : (
-            <TableRegion label="Webhook endpoints table" caption="Registered webhook endpoints">
+            <table className="wp-table">
               <thead>
                 <tr>
-                  <th scope="col">URL</th>
-                  <th scope="col">Events</th>
-                  <th scope="col">Active</th>
-                  <th scope="col">Actions</th>
+                  <th>URL</th>
+                  <th>Events</th>
+                  <th>Active</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
-                {endpoints.items.map((endpoint) => (
+                {endpoints.map((endpoint) => (
                   <tr key={endpoint.id}>
                     <td className="wp-mono">{endpoint.url}</td>
                     <td>{endpoint.events.join(", ")}</td>
@@ -159,18 +157,8 @@ export default function Developers({
                   </tr>
                 ))}
               </tbody>
-            </TableRegion>
+            </table>
           )}
-          <PaginationControls
-            itemCount={endpoints.items.length}
-            hasMore={endpoints.hasMore}
-            loading={endpoints.loading}
-            loadingMore={endpoints.loadingMore}
-            error={endpoints.items.length > 0 || endpoints.loaded ? endpoints.error : null}
-            onLoadMore={endpoints.loadMore}
-            onRetry={endpoints.retry}
-            onRefresh={endpoints.refresh}
-          />
         </div>
       </Card>
 
@@ -190,24 +178,20 @@ export default function Developers({
           <Button type="submit">Create key</Button>
         </form>
         <div style={{ marginTop: 20 }}>
-          {keys.loading && keys.items.length === 0 ? (
-            <p className="wp-muted" role="status">
-              Loading API keys…
-            </p>
-          ) : visibleKeys.length === 0 ? (
+          {keys.length === 0 ? (
             <EmptyState title="No active API keys" />
           ) : (
-            <TableRegion label="API keys table" caption="Active API keys for this merchant">
+            <table className="wp-table">
               <thead>
                 <tr>
-                  <th scope="col">Name</th>
-                  <th scope="col">Prefix</th>
-                  <th scope="col">Last used</th>
-                  <th scope="col">Actions</th>
+                  <th>Name</th>
+                  <th>Prefix</th>
+                  <th>Last used</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
-                {visibleKeys.map((key) => (
+                {keys.map((key) => (
                   <tr key={key.id}>
                     <td>{key.name}</td>
                     <td className="wp-mono">{key.prefix}…</td>
@@ -220,20 +204,11 @@ export default function Developers({
                   </tr>
                 ))}
               </tbody>
-            </TableRegion>
+            </table>
           )}
-          <PaginationControls
-            itemCount={visibleKeys.length}
-            hasMore={keys.hasMore}
-            loading={keys.loading}
-            loadingMore={keys.loadingMore}
-            error={keys.items.length > 0 || keys.loaded ? keys.error : null}
-            onLoadMore={keys.loadMore}
-            onRetry={keys.retry}
-            onRefresh={keys.refresh}
-          />
         </div>
       </Card>
     </div>
   );
 }
+

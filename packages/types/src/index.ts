@@ -419,16 +419,6 @@ export interface SubscriptionPlanRecord {
   createdAt: string;
 }
 
-/** Public checkout view: plan terms plus merchant branding and resolved asset. */
-export interface PublicSubscriptionPlanRecord extends SubscriptionPlanRecord {
-  merchantName: string;
-  merchantWebsite: string | null;
-  merchantDescription: string | null;
-  asset: AssetRecord;
-  /** False when the plan is inactive or its merchant is suspended. */
-  redeemable: boolean;
-}
-
 export interface SubscriptionRecord {
   id: string;
   planId: string;
