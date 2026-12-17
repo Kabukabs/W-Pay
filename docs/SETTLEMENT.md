@@ -116,7 +116,7 @@ Automation routes:
 | --- | --- | --- |
 | `POST /v1/admin/settlements/run` | `OPERATOR` | Run prepare; body `{"execute":true}` requires `ADMIN` and execute mode |
 | `GET /v1/admin/settlements/automation` | `OPERATOR` | Recent automatic batches, attempts, errors and next retry |
-| `GET /v1/admin/settlements/reconciliation` | `OPERATOR` (scoped for merchants) | Payable/allocated totals, treasury fees, window status and invariant counters |
+| `GET /v1/admin/settlements/reconciliation` | `OPERATOR` (scoped for merchants) | Per-token payable/allocated totals, treasury fees, window status and invariant counters; mixed-asset sums are never reported as one total |
 | `POST /v1/admin/settlements/:id/retry` | `ADMIN` | Clear a batch's backoff after investigation |
 
 The manual operator flow above remains available and is still required when
