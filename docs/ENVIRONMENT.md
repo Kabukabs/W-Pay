@@ -28,8 +28,8 @@ this page explains semantics and defaults. Never commit real values.
 | `COOKIE_DOMAIN` | empty | Optional parent domain for first-party cookies |
 | `RATE_LIMIT_PER_MINUTE` | `120` | Per-IP quota within the rate-limit window; Redis-backed when `REDIS_URL` is set |
 | `RATE_LIMIT_WINDOW_MS` | `60000` | Fixed rate-limit window in milliseconds (`1000`–`3600000`); lower values let tests exercise 429 + recovery quickly |
-| `LOGIN_MAX_ATTEMPTS` | `5` | Failed sign-ins per account before a temporary lock |
-| `LOGIN_LOCKOUT_MINUTES` | `15` | Sliding window for the per-account lock; a successful login clears it |
+| `LOGIN_MAX_ATTEMPTS` | `5` | Failed sign-ins per account before a temporary lock (integer, 1-1000) |
+| `LOGIN_LOCKOUT_MINUTES` | `15` | Sliding window for the per-account lock; a successful login clears it (integer, 1-10080) |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `ADMIN_ADDRESSES` | empty | Comma-separated `G...` addresses granted admin on login |
 | `SOROBAN_SOURCE_SECRET` | empty | Only for automated flows; never commit |
@@ -74,16 +74,16 @@ are for development and are reset by the Stellar team without notice.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `INDEXER_PORT` | `4100` | Health/metrics port |
-| `INDEXER_START_LEDGER` | `1` | First ledger when no checkpoint exists |
-| `INDEXER_BATCH_SIZE` | `100` | Events per RPC page |
+| `INDEXER_START_LEDGER` | `1` | First ledger when no checkpoint exists (integer, 0-2147483647) |
+| `INDEXER_BATCH_SIZE` | `100` | Events per RPC page (integer, 1-1000) |
 | `INDEXER_INTERVAL_MS` | `5000` | Poll interval |
 
 ## Webhooks
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `WEBHOOK_MAX_ATTEMPTS` | `6` | Retries before dead-lettering |
-| `WEBHOOK_TIMEOUT_MS` | `5000` | Per-attempt timeout |
+| `WEBHOOK_MAX_ATTEMPTS` | `6` | Retries before dead-lettering (integer, 1-20) |
+| `WEBHOOK_TIMEOUT_MS` | `5000` | Per-attempt timeout (integer, 500-30000) |
 | `WEBHOOK_WORKER` | `on` | Disable when running delivery separately |
 
 ## Serverless cron catch-up
@@ -91,8 +91,8 @@ are for development and are reset by the Stellar team without notice.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `CRON_SECRET` | empty | Enables `GET /v1/internal/maintenance` and authenticates the Vercel cron and the GitHub Actions catch-up (`Authorization: Bearer $CRON_SECRET`); set the same value as a GitHub repository secret; the route is hidden when unset |
-| `INDEXER_START_LEDGER` | `1` | First ledger to scan when no cursor exists |
-| `INDEXER_BATCH_SIZE` | `100` | Events fetched per contract per pass |
+| `INDEXER_START_LEDGER` | `1` | First ledger to scan when no cursor exists (integer, 0-2147483647) |
+| `INDEXER_BATCH_SIZE` | `100` | Events fetched per contract per pass (integer, 1-1000) |
 
 ## Frontends
 

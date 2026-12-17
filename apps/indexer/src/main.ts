@@ -3,6 +3,7 @@ import { networkConfig, parseServerEnv } from "@wpay/config";
 import { prisma } from "@wpay/database";
 import { Indexer } from "./indexer";
 import { LeaderLock } from "./leader";
+import { buildIndexerOptions } from "./runtime-config";
 
 /**
  * Long-running indexer with a tiny health endpoint.
@@ -19,12 +20,7 @@ async function main(): Promise<void> {
     );
   }
   const network = networkConfig(env.STELLAR_NETWORK);
-  const indexer = new Indexer(prisma, {
-    rpcUrl: env.STELLAR_RPC_URL ?? network.rpcUrl,
-    contracts,
-    startLedger: Number(process.env.INDEXER_START_LEDGER ?? 1),
-    batchSize: Number(process.env.INDEXER_BATCH_SIZE ?? 100),
-  });
+  const indexer = new Indexer(prisma, buildIndexerOptions(env, contracts, network));
 
   const lock = new LeaderLock(process.env.DATABASE_URL ?? "");
   let leader = false;

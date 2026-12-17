@@ -3,9 +3,7 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { QRCodeSVG } from "qrcode.react";
-import type { PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";
-import { transactionHashFromXdr } from "@wpay/sdk";
+import type { InvoiceRecord, PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";
 import {
   Alert,
   AssetSummary,
@@ -18,13 +16,9 @@ import {
   shortAddress,
   statusTone,
 } from "@wpay/ui";
-import {
-  assertFreighterNetwork,
-  connectFreighter,
-  formatAssetAmount,
-  useSession,
-  type FreighterLike,
-} from "@wpay/hooks";
+import { formatAssetAmount } from "@wpay/hooks/assets";
+import type { FreighterLike } from "@wpay/hooks/freighter";
+import { useSession } from "@wpay/hooks/session";
 import {
   clearPendingCheckout,
   normalizeInvoiceNumber,
@@ -32,6 +26,18 @@ import {
   savePendingCheckout,
 } from "../lib/checkout-recovery";
 import { safeHttpUrl } from "../lib/safe-url";
+import QrBoundary from "../components/QrBoundary";
+
+const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
+  ssr: false,
+  loading: () => (
+    <div className="checkout-qr">
+      <p className="wp-muted" role="status">
+        Loading QR code…
+      </p>
+    </div>
+  ),
+});
 
 function formatDate(value: string | null): string {
   if (!value) return "—";
@@ -52,25 +58,6 @@ function explorerUrl(hash: string, networkPassphrase: string | null): string | n
   const network = explorerNetwork(networkPassphrase);
   return network ? `https://stellar.expert/explorer/${network}/tx/${hash}` : null;
 }
-
-/**
- * Shares the current invoice URL with a phone. The value is computed after
- * mount so the server-rendered checkout never encodes a stale or empty URL.
- */
-function CheckoutQr({ number }: { number: string }): React.ReactElement | null {
-  const [href, setHref] = useState<string | null>(null);
-  useEffect(() => {
-    setHref(`${window.location.origin}/?invoice=${encodeURIComponent(number)}`);
-  }, [number]);
-  if (!href) return null;
-  return (
-    <div className="checkout-qr">
-      <p className="wp-muted" role="status">
-        Loading QR code…
-      </p>
-    </div>
-  ),
-});
 
 type Phase = "idle" | "signing" | "submitting" | "confirming" | "confirmed";
 

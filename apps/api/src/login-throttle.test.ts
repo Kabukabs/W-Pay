@@ -41,4 +41,30 @@ describe("LoginThrottle", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     await expect(limiter.record("person@example.com")).resolves.toMatchObject({ locked: false });
   });
+
+  it("reads login limits from injected validated config", () => {
+    const limiter = new LoginThrottle(
+      { LOGIN_MAX_ATTEMPTS: 3, LOGIN_LOCKOUT_MINUTES: 2 },
+      { store: new MemoryRateLimitStore() },
+    );
+    expect(limiter.maxAttempts).toBe(3);
+    expect(limiter.windowMs).toBe(120_000);
+  });
+
+  it("keeps documented defaults and ignores ambient env variables", () => {
+    const previousAttempts = process.env.LOGIN_MAX_ATTEMPTS;
+    const previousWindow = process.env.LOGIN_LOCKOUT_MINUTES;
+    process.env.LOGIN_MAX_ATTEMPTS = "99";
+    process.env.LOGIN_LOCKOUT_MINUTES = "99";
+    try {
+      const limiter = new LoginThrottle({}, { store: new MemoryRateLimitStore() });
+      expect(limiter.maxAttempts).toBe(5);
+      expect(limiter.windowMs).toBe(15 * 60_000);
+    } finally {
+      if (previousAttempts === undefined) delete process.env.LOGIN_MAX_ATTEMPTS;
+      else process.env.LOGIN_MAX_ATTEMPTS = previousAttempts;
+      if (previousWindow === undefined) delete process.env.LOGIN_LOCKOUT_MINUTES;
+      else process.env.LOGIN_LOCKOUT_MINUTES = previousWindow;
+    }
+  });
 });

@@ -844,8 +844,8 @@ export class AdminController {
     return new Indexer(this.prisma, {
       rpcUrl: this.config.env.STELLAR_RPC_URL ?? this.config.network.rpcUrl,
       contracts: this.config.contracts,
-      startLedger: Number(process.env.INDEXER_START_LEDGER ?? 1),
-      batchSize: Number(process.env.INDEXER_BATCH_SIZE ?? 100),
+      startLedger: this.config.env.INDEXER_START_LEDGER,
+      batchSize: this.config.env.INDEXER_BATCH_SIZE,
     });
   }
 
