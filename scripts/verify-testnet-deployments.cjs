@@ -31,16 +31,115 @@ const path = require("node:path");
 const { Address, Networks, rpc, xdr } = require("@stellar/stellar-sdk");
 
 const ROOT = path.resolve(__dirname, "..");
-const RECORD_PATH = path.join(ROOT, "deployments/testnet.json");
-const record = JSON.parse(fs.readFileSync(RECORD_PATH, "utf8"));
-const RPC_URL = process.env.STELLAR_RPC_URL ?? record.rpcUrl ?? "https://soroban-testnet.stellar.org";
-const HORIZON_URL =
-  process.env.STELLAR_HORIZON_URL ?? "https://horizon-testnet.stellar.org";
-const server = new rpc.Server(RPC_URL);
+const DEFAULT_RECORD_PATH = path.join(ROOT, "deployments/testnet.json");
 
-function arg(name) {
-  const index = process.argv.indexOf(name);
-  return index === -1 ? undefined : process.argv[index + 1];
+const NETWORK_PASSPHRASES = Object.freeze({
+  testnet: Networks.TESTNET,
+  mainnet: Networks.PUBLIC,
+  public: Networks.PUBLIC,
+  futurenet: Networks.FUTURENET,
+});
+
+function arg(name, argv = process.argv) {
+  const index = argv.indexOf(name);
+  return index === -1 ? undefined : argv[index + 1];
+}
+
+function resolveExpectedPassphrase(network) {
+  if (typeof network !== "string" || !network.trim()) return null;
+  return NETWORK_PASSPHRASES[network.trim().toLowerCase()] ?? null;
+}
+
+/**
+ * Query both Soroban RPC (`getNetwork()`) and Horizon root (`network_passphrase`)
+ * and fail closed unless both endpoints respond, match the expected passphrase
+ * for `recordedNetwork`, and agree with each other (#120).
+ */
+async function verifyNetworkIdentity({
+  recordedNetwork,
+  rpcUrl,
+  horizonUrl,
+  server,
+  fetchImpl = fetch,
+}) {
+  const expectedPassphrase = resolveExpectedPassphrase(recordedNetwork);
+  const result = {
+    recordedNetwork: recordedNetwork ?? null,
+    expectedPassphrase,
+    rpcPassphrase: null,
+    horizonPassphrase: null,
+    rpcMatches: false,
+    horizonMatches: false,
+    endpointsAgree: false,
+    ok: false,
+    errors: [],
+  };
+
+  if (!expectedPassphrase) {
+    result.errors.push(`unsupported or unknown recorded network: ${String(recordedNetwork ?? "")}`);
+    return result;
+  }
+
+  try {
+    const rpcNetwork = await server.getNetwork();
+    result.rpcPassphrase =
+      rpcNetwork && typeof rpcNetwork.passphrase === "string" ? rpcNetwork.passphrase : null;
+    if (!result.rpcPassphrase) {
+      result.errors.push(`RPC ${rpcUrl} did not return a network passphrase`);
+    } else if (result.rpcPassphrase !== expectedPassphrase) {
+      result.errors.push(
+        `RPC passphrase mismatch: expected "${expectedPassphrase}", observed "${result.rpcPassphrase}"`,
+      );
+    } else {
+      result.rpcMatches = true;
+    }
+  } catch (error) {
+    result.errors.push(
+      `RPC network lookup failed (${rpcUrl}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  try {
+    const horizonRoot = await fetchImpl(`${horizonUrl.replace(/\/+$/, "")}/`);
+    if (!horizonRoot.ok) {
+      result.errors.push(`Horizon ${horizonUrl} returned HTTP ${horizonRoot.status}`);
+    } else {
+      const body = await horizonRoot.json();
+      result.horizonPassphrase =
+        body && typeof body.network_passphrase === "string" ? body.network_passphrase : null;
+      if (!result.horizonPassphrase) {
+        result.errors.push(`Horizon ${horizonUrl} did not return network_passphrase`);
+      } else if (result.horizonPassphrase !== expectedPassphrase) {
+        result.errors.push(
+          `Horizon passphrase mismatch: expected "${expectedPassphrase}", observed "${result.horizonPassphrase}"`,
+        );
+      } else {
+        result.horizonMatches = true;
+      }
+    }
+  } catch (error) {
+    result.errors.push(
+      `Horizon network lookup failed (${horizonUrl}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  result.endpointsAgree = Boolean(
+    result.rpcPassphrase &&
+      result.horizonPassphrase &&
+      result.rpcPassphrase === result.horizonPassphrase,
+  );
+  if (result.rpcPassphrase && result.horizonPassphrase && !result.endpointsAgree) {
+    result.errors.push(
+      `RPC/Horizon passphrase disagreement: RPC="${result.rpcPassphrase}", Horizon="${result.horizonPassphrase}"`,
+    );
+  }
+
+  result.ok =
+    result.rpcMatches &&
+    result.horizonMatches &&
+    result.endpointsAgree &&
+    result.errors.length === 0;
+  return result;
 }
 
 /** Recorded camelCase contract name -> built artifact basename. */
@@ -64,7 +163,7 @@ function contractInstanceKey(contractId) {
 }
 
 /** Returns the WASM hash currently attached to a deployed contract instance. */
-async function onChainWasmHash(contractId) {
+async function onChainWasmHash(server, contractId) {
   const response = await server.getLedgerEntries(contractInstanceKey(contractId));
   const entry = response.entries?.[0];
   if (!entry) return null;
@@ -78,27 +177,84 @@ async function onChainWasmHash(contractId) {
   return { kind, hash: Buffer.from(executable.wasmHash()).toString("hex") };
 }
 
-async function horizonTransaction(hash) {
-  const response = await fetch(`${HORIZON_URL}/transactions/${hash}`);
+async function horizonTransaction(horizonUrl, hash, fetchImpl = fetch) {
+  const response = await fetchImpl(`${horizonUrl.replace(/\/+$/, "")}/transactions/${hash}`);
   if (response.status === 404) return { found: false };
   if (!response.ok) throw new Error(`horizon ${response.status} for ${hash}`);
   const body = await response.json();
   return { found: true, successful: body.successful === true, ledger: body.ledger };
 }
 
-async function main() {
-  const wasmDir = arg("--wasm-dir") ? path.resolve(ROOT, arg("--wasm-dir")) : undefined;
-  const latest = await server.getLatestLedger();
-  console.log(
-    `rpc=${RPC_URL} network=${record.network} passphrase_matches=${Networks.TESTNET === "Test SDF Network ; September 2015"} latest_ledger=${latest.sequence}`,
+async function verifyDeployments({
+  record,
+  rpcUrl,
+  horizonUrl,
+  server,
+  fetchImpl = fetch,
+  wasmDir,
+  log = console.log,
+} = {}) {
+  const resolvedRecord =
+    record ?? JSON.parse(fs.readFileSync(DEFAULT_RECORD_PATH, "utf8"));
+  const resolvedRpcUrl =
+    rpcUrl ??
+    process.env.STELLAR_RPC_URL ??
+    resolvedRecord.rpcUrl ??
+    "https://soroban-testnet.stellar.org";
+  const resolvedHorizonUrl =
+    horizonUrl ??
+    process.env.STELLAR_HORIZON_URL ??
+    "https://horizon-testnet.stellar.org";
+  const resolvedServer = server ?? new rpc.Server(resolvedRpcUrl);
+
+  const networkIdentity = await verifyNetworkIdentity({
+    recordedNetwork: resolvedRecord.network,
+    rpcUrl: resolvedRpcUrl,
+    horizonUrl: resolvedHorizonUrl,
+    server: resolvedServer,
+    fetchImpl,
+  });
+
+  log(
+    `rpc=${resolvedRpcUrl} horizon=${resolvedHorizonUrl} recorded_network=${resolvedRecord.network ?? "unknown"} ` +
+      `expected_passphrase=${networkIdentity.expectedPassphrase ?? "unknown"} ` +
+      `rpc_passphrase=${networkIdentity.rpcPassphrase ?? "unavailable"} ` +
+      `horizon_passphrase=${networkIdentity.horizonPassphrase ?? "unavailable"} ` +
+      `network_ok=${networkIdentity.ok}`,
   );
 
-  const deployerResponse = await fetch(`${HORIZON_URL}/accounts/${record.deployer}`);
-  const deployer = { address: record.deployer, exists: deployerResponse.ok };
+  if (!networkIdentity.ok) {
+    for (const err of networkIdentity.errors) {
+      log(`FAIL network identity: ${err}`);
+    }
+    return {
+      checkedAt: new Date().toISOString(),
+      rpcUrl: resolvedRpcUrl,
+      horizonUrl: resolvedHorizonUrl,
+      network: null,
+      networkIdentity,
+      latestLedger: null,
+      deployedAt: resolvedRecord.deployedAt,
+      deployer: { address: resolvedRecord.deployer, exists: false },
+      wasmDir: wasmDir ?? null,
+      contracts: [],
+      contractsChecked: 0,
+      failures: networkIdentity.errors.length,
+      ok: false,
+    };
+  }
+
+  const latest = await resolvedServer.getLatestLedger();
+  log(`latest_ledger=${latest.sequence}`);
+
+  const deployerResponse = await fetchImpl(
+    `${resolvedHorizonUrl.replace(/\/+$/, "")}/accounts/${resolvedRecord.deployer}`,
+  );
+  const deployer = { address: resolvedRecord.deployer, exists: deployerResponse.ok };
   const rows = [];
   let failures = 0;
 
-  for (const [name, contract] of Object.entries(record.contracts)) {
+  for (const [name, contract] of Object.entries(resolvedRecord.contracts)) {
     const row = {
       contract: name,
       contractId: contract.contractId,
@@ -111,7 +267,7 @@ async function main() {
       problems: [],
     };
     try {
-      const instance = await onChainWasmHash(contract.contractId);
+      const instance = await onChainWasmHash(resolvedServer, contract.contractId);
       if (instance) {
         row.instance = instance.kind;
         row.onChainWasmSha256 = instance.hash;
@@ -124,8 +280,14 @@ async function main() {
         row.problems.push("contract instance not found on chain");
       }
 
-      row.upload = { ...(await horizonTransaction(contract.uploadTxHash)), hash: contract.uploadTxHash };
-      row.create = { ...(await horizonTransaction(contract.createTxHash)), hash: contract.createTxHash };
+      row.upload = {
+        ...(await horizonTransaction(resolvedHorizonUrl, contract.uploadTxHash, fetchImpl)),
+        hash: contract.uploadTxHash,
+      };
+      row.create = {
+        ...(await horizonTransaction(resolvedHorizonUrl, contract.createTxHash, fetchImpl)),
+        hash: contract.createTxHash,
+      };
       if (!row.upload.found || !row.upload.successful) row.problems.push("upload tx missing or failed");
       if (!row.create.found || !row.create.successful) row.problems.push("create tx missing or failed");
     } catch (error) {
@@ -150,7 +312,7 @@ async function main() {
     row.ok = row.problems.length === 0;
     if (!row.ok) failures += 1;
     rows.push(row);
-    console.log(
+    log(
       `${row.ok ? "OK  " : "FAIL"} ${name.padEnd(22)} ${contract.contractId} ${
         row.problems.length ? `— ${row.problems.join("; ")}` : ""
       }`,
@@ -159,16 +321,17 @@ async function main() {
 
   if (!deployer.exists) {
     failures += 1;
-    console.log(`FAIL deployer account not found: ${record.deployer}`);
+    log(`FAIL deployer account not found: ${resolvedRecord.deployer}`);
   }
 
-  const result = {
+  return {
     checkedAt: new Date().toISOString(),
-    rpcUrl: RPC_URL,
-    horizonUrl: HORIZON_URL,
-    network: record.network,
+    rpcUrl: resolvedRpcUrl,
+    horizonUrl: resolvedHorizonUrl,
+    network: resolvedRecord.network,
+    networkIdentity,
     latestLedger: latest.sequence,
-    deployedAt: record.deployedAt,
+    deployedAt: resolvedRecord.deployedAt,
     deployer,
     wasmDir: wasmDir ?? null,
     contracts: rows,
@@ -176,6 +339,11 @@ async function main() {
     failures,
     ok: failures === 0,
   };
+}
+
+async function main() {
+  const wasmDir = arg("--wasm-dir") ? path.resolve(ROOT, arg("--wasm-dir")) : undefined;
+  const result = await verifyDeployments({ wasmDir });
 
   const out = arg("--json");
   if (out) {
@@ -183,14 +351,23 @@ async function main() {
     console.log(`record written: ${out}`);
   }
   console.log(
-    failures === 0
-      ? `verified ${rows.length}/${rows.length} recorded contracts against Testnet`
-      : `${failures} verification failure(s) across ${rows.length} contracts`,
+    result.ok
+      ? `verified ${result.contractsChecked}/${result.contractsChecked} recorded contracts against ${result.network}`
+      : `${result.failures} verification failure(s) across ${result.contractsChecked} contracts`,
   );
-  process.exit(failures === 0 ? 0 : 1);
+  process.exit(result.ok ? 0 : 1);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.stack : error);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.stack : error);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  NETWORK_PASSPHRASES,
+  resolveExpectedPassphrase,
+  verifyNetworkIdentity,
+  verifyDeployments,
+};

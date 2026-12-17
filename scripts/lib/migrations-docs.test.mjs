@@ -28,7 +28,7 @@ const operationalDocs = [
 test("repository has the documented ten migrations", () => {
   assert.equal(migrationNames.length, 10, `unexpected migration set: ${migrationNames.join(", ")}`);
   assert.equal(migrationNames[0], "0001_init");
-  assert.equal(migrationNames.at(-1), "0010_notification_events");
+  assert.equal(migrationNames.at(-1), "0010_refresh_token_rotated_at");
 });
 
 test("operational docs reference 0010 and avoid stale counts", () => {

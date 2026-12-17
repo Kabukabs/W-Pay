@@ -20,13 +20,11 @@ The repository contains **10 migrations** in
 | `0007_indexer_cursor` | Persist the Soroban RPC paging cursor on checkpoints |
 | `0008_settlement_automation` | Automatic settlement claim columns on `Payment`, retry/backoff and idempotency (`batchKey`) columns on `SettlementWindow`, `paymentCount`/`updatedAt` on `SettlementEntry`, supporting indexes and the `Payment.settlementWindowId` foreign key |
 | `0009_payment_links` | `PaymentLink` table with unique `slug`, merchant foreign key, and nullable `Invoice.paymentLinkId` foreign key/index |
-| `0010_notification_events` | Notification event `type`, related `entityType`/`entityId`, JSONB `metadata`, unique `dedupeKey` for idempotent lifecycle events, and inbox indexes (`userId_readAt`, `entityType_entityId`) |
+| `0010_refresh_token_rotated_at` | Nullable `RefreshToken.rotatedAt` timestamp for concurrency-safe refresh-token rotation (`#119`) |
 
-`0008_settlement_automation`, `0009_payment_links` and
-`0010_notification_events` are additive: they add nullable columns, columns
-with defaults, tables, indexes and foreign keys; they do not drop or rename
-existing data. Existing notification rows default to `type = 'general'` with
-null metadata, entity and dedupe key.
+`0008_settlement_automation`, `0009_payment_links`, and `0010_refresh_token_rotated_at` are additive: they add
+nullable columns, columns with defaults, tables, indexes and foreign keys; they
+do not drop or rename existing data.
 
 ## Hosted rollout status
 

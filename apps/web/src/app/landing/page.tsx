@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Brand } from "@wpay/ui";
+import { resolveDashboardUrls } from "../../lib/dashboard-urls";
 
 export const metadata: Metadata = {
   title: "W-Pay — Stellar payments for modern merchants",
@@ -8,19 +9,31 @@ export const metadata: Metadata = {
     "Wallet-signed Stellar and Soroban payments with on-chain verification, transparent fees and reconciliation-ready settlement.",
 };
 
-const MERCHANT_URL = "https://wpay-merchant.vercel.app";
-const ADMIN_URL = "https://wpay-admin.vercel.app";
 const REPO_URL = "https://github.com/Win-Pay/W-Pay";
 
 export default function LandingPage(): React.ReactElement {
+  const { merchantUrl, adminUrl, errors } = resolveDashboardUrls();
+
   return (
     <>
       <nav className="landing-nav">
         <Brand />
         <div className="landing-nav-links">
           <Link href="/">Checkout</Link>
-          <a href={MERCHANT_URL}>Merchant dashboard</a>
-          <a href={ADMIN_URL}>Admin</a>
+          {merchantUrl ? (
+            <a href={merchantUrl}>Merchant dashboard</a>
+          ) : (
+            <span className="wp-muted" aria-disabled="true">
+              Merchant dashboard
+            </span>
+          )}
+          {adminUrl ? (
+            <a href={adminUrl}>Admin</a>
+          ) : (
+            <span className="wp-muted" aria-disabled="true">
+              Admin
+            </span>
+          )}
           <a href={`${REPO_URL}#readme`}>Documentation</a>
         </div>
       </nav>
@@ -36,13 +49,22 @@ export default function LandingPage(): React.ReactElement {
           </p>
           <div className="landing-cta">
             <Link href="/">Open checkout</Link>
-            <a className="secondary" href={MERCHANT_URL}>
-              Merchant dashboard
-            </a>
-            <a className="secondary" href={ADMIN_URL}>
-              Admin console
-            </a>
+            {merchantUrl && (
+              <a className="secondary" href={merchantUrl}>
+                Merchant dashboard
+              </a>
+            )}
+            {adminUrl && (
+              <a className="secondary" href={adminUrl}>
+                Admin console
+              </a>
+            )}
           </div>
+          {errors.length > 0 && (
+            <p className="wp-muted" role="status">
+              Dashboard links are not configured for this deployment ({errors.join("; ")}).
+            </p>
+          )}
         </div>
 
         <div className="landing-preview" aria-label="Example checkout preview">
@@ -165,8 +187,19 @@ export default function LandingPage(): React.ReactElement {
 
       <footer className="landing-footer">
         <Brand /> · Built on Stellar ·{" "}
-        <Link href="/">Checkout</Link> · <a href={MERCHANT_URL}>Merchant</a> ·{" "}
-        <a href={ADMIN_URL}>Admin</a>
+        <Link href="/">Checkout</Link>
+        {merchantUrl && (
+          <>
+            {" "}
+            · <a href={merchantUrl}>Merchant</a>
+          </>
+        )}
+        {adminUrl && (
+          <>
+            {" "}
+            · <a href={adminUrl}>Admin</a>
+          </>
+        )}
       </footer>
     </>
   );
