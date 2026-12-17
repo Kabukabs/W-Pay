@@ -52,6 +52,9 @@ export default function Login({ session }: { session: Session }): React.ReactEle
     }
   }
 
+  const credentialError =
+    error && /invalid (credentials|email or password)/i.test(error) ? error : null;
+
   return (
     <div className="admin-login">
       <div style={{ marginBottom: 20 }}>
@@ -62,10 +65,10 @@ export default function Login({ session }: { session: Session }): React.ReactEle
           <Field label="Email">
             <Input value={email} onChange={setEmail} type="email" required />
           </Field>
-          <Field label="Password">
+          <Field label="Password" error={credentialError ?? undefined}>
             <Input value={password} onChange={setPassword} type="password" required />
           </Field>
-          {error ? <Alert tone="error">{error}</Alert> : null}
+          {error && !credentialError ? <Alert tone="error">{error}</Alert> : null}
           <Button type="submit" loading={busy}>
             Sign in
           </Button>

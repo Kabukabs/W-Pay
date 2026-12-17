@@ -6,6 +6,7 @@ import type { MerchantRecord, PaymentLinkRecord } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 import {
   paymentLinkCheckoutUrl,
   resolveCheckoutBase,
@@ -165,15 +166,15 @@ export default function PaymentLinks({
         {items.length === 0 ? (
           <EmptyState title="No payment links yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Payment links table" caption="Merchant payment links">
             <thead>
               <tr>
-                <th>Link</th>
-                <th>Amount</th>
-                <th>Uses</th>
-                <th>Expires</th>
-                <th>Status</th>
-                <th />
+                <th scope="col">Link</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Uses</th>
+                <th scope="col">Expires</th>
+                <th scope="col">Status</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
@@ -231,7 +232,7 @@ export default function PaymentLinks({
                 );
               })}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

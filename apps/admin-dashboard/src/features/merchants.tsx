@@ -2,6 +2,7 @@
 
 import type { AdminMerchant } from "../lib/types";
 import { Badge, Button, Card, EmptyState, statusTone } from "@wpay/ui";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Merchants({
   merchants,
@@ -15,15 +16,16 @@ export default function Merchants({
       {merchants.length === 0 ? (
         <EmptyState title="No merchants" description="Merchants appear after registration." />
       ) : (
-        <table className="wp-table">
+        <TableRegion label="Merchant table" caption="Registered merchants">
+
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Status</th>
-              <th>Fee</th>
-              <th>Registry id</th>
-              <th>Created</th>
-              <th />
+              <th scope="col">Name</th>
+              <th scope="col">Status</th>
+              <th scope="col">Fee</th>
+              <th scope="col">Registry id</th>
+              <th scope="col">Created</th>
+              <th scope="col" />
             </tr>
           </thead>
           <tbody>
@@ -61,7 +63,7 @@ export default function Merchants({
               </tr>
             ))}
           </tbody>
-        </table>
+        </TableRegion>
       )}
     </Card>
   );

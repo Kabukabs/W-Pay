@@ -8,6 +8,7 @@ import { Alert, Badge, Button, Card, EmptyState, Field, Input, Textarea, statusT
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { adminCapabilities, adminOnlyReason, settlementCancelDisabled } from "../lib/permissions";
+import { TableRegion } from "../components/TableRegion";
 
 export default function SettlementsPanel({
   api,
@@ -227,14 +228,14 @@ export default function SettlementsPanel({
         {items.length === 0 ? (
           <EmptyState title="No settlement windows" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Settlement windows table" caption="Settlement batches">
             <thead>
               <tr>
-                <th>Token</th>
-                <th>Period</th>
-                <th>Total</th>
-                <th>Status</th>
-                <th>Actions</th>
+                <th scope="col">Token</th>
+                <th scope="col">Period</th>
+                <th scope="col">Total</th>
+                <th scope="col">Status</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -296,7 +297,7 @@ export default function SettlementsPanel({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

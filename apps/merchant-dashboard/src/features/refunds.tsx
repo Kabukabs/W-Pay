@@ -7,6 +7,7 @@ import { Alert, Badge, Button, Card, EmptyState, statusTone } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { freighterAddress, signWithFreighter } from "@wpay/hooks/freighter";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 
 export default function Refunds({
   api,
@@ -171,14 +172,14 @@ export default function Refunds({
       {items.length === 0 ? (
         <EmptyState title="No refund requests" />
       ) : (
-        <table className="wp-table">
+        <TableRegion label="Refund requests table" caption="Merchant refund requests">
           <thead>
             <tr>
-              <th>Amount</th>
-              <th>Reason</th>
-              <th>Status</th>
-              <th>Requested</th>
-              <th />
+              <th scope="col">Amount</th>
+              <th scope="col">Reason</th>
+              <th scope="col">Status</th>
+              <th scope="col">Requested</th>
+              <th scope="col" />
             </tr>
           </thead>
           <tbody>
@@ -216,7 +217,7 @@ export default function Refunds({
               </tr>
             ))}
           </tbody>
-        </table>
+        </TableRegion>
       )}
     </Card>
   );

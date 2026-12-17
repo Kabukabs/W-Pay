@@ -55,6 +55,7 @@ export default defineConfig({
   reporter: process.env.CI ? "github" : "list",
   use: {
     ...chromium,
+    launchOptions: { args: ["--disable-dev-shm-usage"] },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },

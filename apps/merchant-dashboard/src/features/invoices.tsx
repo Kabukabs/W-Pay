@@ -6,6 +6,7 @@ import type { InvoiceRecord, MerchantRecord } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, statusTone } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
+import { TableRegion } from "../components/TableRegion";
 import {
   invoiceCheckoutUrl,
   resolveCheckoutBase,
@@ -130,15 +131,15 @@ export default function Invoices({
         {items.length === 0 ? (
           <EmptyState title="No invoices yet" />
         ) : (
-          <table className="wp-table">
+          <TableRegion label="Invoices table" caption="Merchant invoices">
             <thead>
               <tr>
-                <th>Number</th>
-                <th>Amount</th>
-                <th>Due</th>
-                <th>Status</th>
-                <th>Transaction</th>
-                <th />
+                <th scope="col">Number</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Due</th>
+                <th scope="col">Status</th>
+                <th scope="col">Transaction</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
@@ -163,7 +164,7 @@ export default function Invoices({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </TableRegion>
         )}
       </Card>
     </div>

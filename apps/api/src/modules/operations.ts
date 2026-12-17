@@ -30,7 +30,8 @@ import {
   type SubscriptionRecord,
   type TransactionIntent,
 } from "@wpay/types";
-import { clampPageSize, describeAsset } from "@wpay/config";
+import { clampPageSize } from "@wpay/config";
+import { encodeCursor } from "@wpay/shared";
 import { createNotification, Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
@@ -39,9 +40,9 @@ import { WebhooksService } from "../webhooks/webhooks.service";
 import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
-  Public,
   ZodPipe,
   canAccessMerchant,
+  pageCursor,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -223,26 +224,20 @@ export class EscrowsService {
             : {}),
         }
       : null;
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.escrow.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
     const rows = await this.prisma.escrow.findMany({
-      where: withCursor(
-        {
-          ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-          ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
-          ...(staff
-            ? {}
-            : { OR: participantScope ? [merchantScope, participantScope] : [merchantScope] }),
-        },
-        anchor,
-      ),
+      where: {
+        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
+        ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
+        ...(staff
+          ? {}
+          : { OR: participantScope ? [merchantScope, participantScope] : [merchantScope] }),
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
       ...pageCursor(query.cursor),
     });
     const items = rows.slice(0, limit).map((row) => toEscrow(user, row));
-    return { items, nextCursor: nextPageCursor(rows, limit) };
+    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
   }
 
   async get(user: AuthUser, id: string): Promise<EscrowRecord> {
@@ -518,20 +513,14 @@ export class RefundsService {
     query: { merchantId?: string; status?: string; limit?: number; cursor?: string },
   ): Promise<{ items: RefundRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.refund.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
     const rows = await this.prisma.refund.findMany({
-      where: withCursor(
-        {
-          AND: [
-            ...(query.merchantId ? [{ merchantId: query.merchantId }] : []),
-            ...(query.status ? [{ status: query.status as RefundRecord["status"] }] : []),
-            refundListScope(user),
-          ],
-        },
-        anchor,
-      ),
+      where: {
+        AND: [
+          ...(query.merchantId ? [{ merchantId: query.merchantId }] : []),
+          ...(query.status ? [{ status: query.status as RefundRecord["status"] }] : []),
+          refundListScope(user),
+        ],
+      },
       include: { payment: { select: { token: true } } },
       orderBy: { createdAt: "desc" },
       take: limit + 1,

@@ -4,9 +4,7 @@ import {
   cloneElement,
   isValidElement,
   useId,
-  useRef,
   type CSSProperties,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
 
