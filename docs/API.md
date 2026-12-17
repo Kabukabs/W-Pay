@@ -23,6 +23,11 @@ safe integer range.
 > was last migrated at 7 migrations; both are pending there until
 > `pnpm db:migrate` runs against the unpooled URL.
 
+> **Hosted database:** the repository contains 9 migrations, including
+> `0008_settlement_automation` and `0009_payment_links`. The hosted Neon database
+> was last migrated at 7 migrations; both are pending there until
+> `pnpm db:migrate` runs against the unpooled URL.
+
 ## Authentication
 
 | Credential | Header / flow | Notes |
@@ -745,11 +750,23 @@ curl -s "$API/v1/assets?code=USDC"
 
 #### `GET /v1/refunds`
 
-- **Auth:** Required; merchant-scoped by merchant ownership/scoped API key (staff see all).
+- **Auth:** Required (JWT bearer or API key). Visibility is the union of:
+  - staff (`ADMIN`, `OPERATOR`) — all refunds;
+  - merchant owners — refunds of the merchants they own;
+  - API keys — refunds of their scoped merchant (an unscoped non-staff API key is limited to merchants owned by its user);
+  - authenticated wallets (JWT bearer) — refunds whose `payerAddress` equals the caller's `stellarAddress`.
+  A user who owns a merchant and is also a payer sees both sets. API-key callers never gain payer visibility outside their merchant scope. Optional filters are combined with `AND` against the visibility scope, so they can narrow but never widen access.
 - **Query:** `merchantId` (optional), `status` (optional, `PENDING`/`APPROVED`/`REJECTED`), `limit` (1–100), `cursor`.
 - **Success:** `200` — `Page<RefundRecord>` newest first.
-- **Errors:** `401 UNAUTHORIZED`.
+- **Errors:** `400 VALIDATION_FAILED` (`invalid cursor`), `401 UNAUTHORIZED`.
 - **SDK:** [`api.refunds.list`](../packages/sdk/src/api.ts).
+
+#### `GET /v1/refunds/:id`
+
+- **Auth:** Required (JWT bearer or API key). Returns the refund when the caller is staff, has merchant access to `refund.merchantId` (owner or scoped API key), or is a JWT-authenticated wallet whose `stellarAddress` equals `refund.payerAddress`. Other authenticated callers receive `403 FORBIDDEN`; unknown ids receive `404 NOT_FOUND`.
+- **Success:** `200` — `RefundRecord`.
+- **Errors:** `401 UNAUTHORIZED`, `403 FORBIDDEN` (`refund access denied`), `404 NOT_FOUND` (`refund not found`).
+- **SDK:** [`api.refunds.get`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/refunds/:id/intent`
 

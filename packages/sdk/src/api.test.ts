@@ -169,6 +169,18 @@ describe("WPayApi", () => {
     expect(String(url)).toBe("https://api.wpay.test/v1/assets?token=native");
   });
 
+  it("fetches a single refund by id", async () => {
+    const { api, fetchImpl } = client(() =>
+      jsonResponse({ id: "ref_1", payerAddress: "GPAYER", status: "APPROVED" }),
+    );
+    const refund = await api.refunds.get("ref_1");
+    expect(refund.id).toBe("ref_1");
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.wpay.test/v1/refunds/ref_1");
+    expect(init?.method).toBe("GET");
+    expect(init?.body).toBeUndefined();
+  });
+
   it("exposes health", async () => {
     const { api } = client(() =>
       jsonResponse({
