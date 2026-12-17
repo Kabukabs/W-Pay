@@ -153,8 +153,11 @@ export const ServerEnvSchema = z.object({
   REDIS_URL: z.string().url().optional(),
   /** Explicit opt-in required to run production with per-process limits. */
   ALLOW_IN_MEMORY_RATE_LIMIT: z.enum(["0", "1"]).default("0"),
-  /** Express `trust proxy` hop count; defaults to 1 in production behind Caddy/ingress. */
-  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
+  /**
+   * Express `trust proxy` hop count. Explicit values (including 0) are honored;
+   * when unset it defaults to 1 in production behind Caddy/ingress and 0 otherwise.
+   */
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).optional(),
   /** SameSite mode for the refresh/CSRF cookies; defaults to `none` in production. */
   REFRESH_COOKIE_SAMESITE: z.enum(["lax", "strict", "none"]).optional(),
   /** Optional parent domain for cookies in a first-party deployment. */
@@ -164,6 +167,16 @@ export const ServerEnvSchema = z.object({
 });
 
 export type ServerEnv = z.infer<typeof ServerEnvSchema>;
+
+/**
+ * Resolves the effective Express `trust proxy` hop count. An explicit value,
+ * including 0, always wins; only an unset variable falls back to the
+ * environment default (1 in production, 0 elsewhere).
+ */
+export function resolveTrustProxy(env: Pick<ServerEnv, "NODE_ENV" | "TRUST_PROXY">): number {
+  if (env.TRUST_PROXY !== undefined) return env.TRUST_PROXY;
+  return env.NODE_ENV === "production" ? 1 : 0;
+}
 
 export function parseServerEnv(env: NodeJS.ProcessEnv): {
   env: ServerEnv;

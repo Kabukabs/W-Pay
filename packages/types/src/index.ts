@@ -368,6 +368,9 @@ export interface PublicInvoiceRecord extends InvoiceRecord {
   paymentLinkId: string | null;
 }
 
+export type EscrowParticipantRole = "PAYER" | "PAYEE" | "ARBITER";
+export type EscrowAction = "release" | "refund" | "dispute" | "resolve";
+
 export interface EscrowRecord {
   id: string;
   merchantId: string;
@@ -380,6 +383,14 @@ export interface EscrowRecord {
   status: EscrowStatus;
   contractEscrowId: string | null;
   createdAt: string;
+  /** Recorded escrow roles held by the authenticated wallet, if any. */
+  viewerRoles: EscrowParticipantRole[];
+  /**
+   * Action intents the authenticated caller may request now, based on their
+   * recorded role (or staff resolve access), escrow state and release time.
+   * The contract remains the final authority when the transaction is signed.
+   */
+  allowedActions: EscrowAction[];
 }
 
 export interface RefundRecord {
@@ -406,6 +417,16 @@ export interface SubscriptionPlanRecord {
   active: boolean;
   planIdOnChain: string | null;
   createdAt: string;
+}
+
+/** Public checkout view: plan terms plus merchant branding and resolved asset. */
+export interface PublicSubscriptionPlanRecord extends SubscriptionPlanRecord {
+  merchantName: string;
+  merchantWebsite: string | null;
+  merchantDescription: string | null;
+  asset: AssetRecord;
+  /** False when the plan is inactive or its merchant is suspended. */
+  redeemable: boolean;
 }
 
 export interface SubscriptionRecord {

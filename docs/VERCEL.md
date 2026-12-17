@@ -11,10 +11,10 @@ Vercel projects in the `w-pay` team:
 | `wpay-admin` | `apps/admin-dashboard` | https://wpay-admin.vercel.app |
 
 As of 2026-11-13 the API is live on Vercel with Neon Postgres and Upstash Redis
-marketplace integrations, all 7 migrations then existing applied, and
-the 16 Testnet contract ids configured. The repository now has 9 migrations and contains
-`0008_settlement_automation` and `0009_payment_links`; both are pending and neither is
-applied to Neon, and the API has not been redeployed with automatic settlement, indexer
+marketplace integrations, all 7 migrations then existing applied (the repository now has 9 migrations), and
+the 16 Testnet contract ids configured. The repository now contains
+`0008_settlement_automation` and `0009_payment_links`; both are pending and neither is applied to
+Neon and the API has not been redeployed with automatic settlement, indexer
 replay/consistency, `/v1/assets` or `/v1/payment-links`. Run `pnpm db:migrate`
 against the unpooled Neon URL before redeploying.
 As of that deployment, `GET /v1/health` returns `database: "up"`,

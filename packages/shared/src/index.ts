@@ -85,9 +85,52 @@ export function encodeCursor(id: string): string {
   return base64UrlEncode(id);
 }
 
+export interface PageCursor {
+  id: string;
+  createdAt: string;
+}
+
+/**
+ * Keyset cursors encode only the row id so existing cursors stay compatible;
+ * the API resolves the anchor row's `createdAt` when applying `(createdAt,id)`
+ * ordering, which keeps equal-timestamp rows stable across pages.
+ */
+export function encodePageCursor(row: { id: string }): string {
+  return encodeCursor(row.id);
+}
+
+export function decodePageCursor(cursor: string): { id: string; createdAt: Date } {
+  const decoded = base64UrlDecode(cursor);
+  if (!decoded) throw new WPayError("VALIDATION_FAILED", "invalid cursor");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(decoded);
+  } catch {
+    throw new WPayError("VALIDATION_FAILED", "invalid cursor");
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new WPayError("VALIDATION_FAILED", "invalid cursor");
+  }
+  const { id, createdAt } = parsed as { id?: unknown; createdAt?: unknown };
+  if (typeof id !== "string" || id.length === 0 || typeof createdAt !== "string") {
+    throw new WPayError("VALIDATION_FAILED", "invalid cursor");
+  }
+  const date = new Date(createdAt);
+  if (Number.isNaN(date.getTime())) throw new WPayError("VALIDATION_FAILED", "invalid cursor");
+  return { id, createdAt: date };
+}
+
 export function decodeCursor(cursor: string): string {
   const decoded = base64UrlDecode(cursor);
   if (!decoded) throw new WPayError("VALIDATION_FAILED", "invalid cursor");
+  if (decoded.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(decoded) as { id?: unknown };
+      if (typeof parsed.id === "string" && parsed.id.length > 0) return parsed.id;
+    } catch {
+      // fall through to the plain id behaviour
+    }
+  }
   return decoded;
 }
 
