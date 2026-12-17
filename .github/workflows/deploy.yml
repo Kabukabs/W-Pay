@@ -26,6 +26,11 @@ concurrency:
 jobs:
   build-images:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -35,6 +40,137 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      # Build every image locally first so Trivy can scan the exact bytes that
+      # will be published. A failed scan stops this job before any push.
+      - name: Build API (local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/api.Dockerfile
+          push: false
+          load: true
+          tags: wpay-api:scan
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,mode=max,scope=api
+      - name: Build indexer (local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/indexer.Dockerfile
+          push: false
+          load: true
+          tags: wpay-indexer:scan
+          cache-from: type=gha,scope=indexer
+          cache-to: type=gha,mode=max,scope=indexer
+      - name: Build web (local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/next.Dockerfile
+          build-args: |
+            APP=web
+            NEXT_PUBLIC_API_URL=${{ vars.API_PUBLIC_URL }}
+          push: false
+          load: true
+          tags: wpay-web:scan
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,mode=max,scope=web
+      - name: Build merchant dashboard (local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/next.Dockerfile
+          build-args: |
+            APP=merchant-dashboard
+            NEXT_PUBLIC_API_URL=${{ vars.API_PUBLIC_URL }}
+          push: false
+          load: true
+          tags: wpay-merchant-dashboard:scan
+          cache-from: type=gha,scope=merchant-dashboard
+          cache-to: type=gha,mode=max,scope=merchant-dashboard
+      - name: Build admin dashboard (local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: infra/docker/next.Dockerfile
+          build-args: |
+            APP=admin-dashboard
+            NEXT_PUBLIC_API_URL=${{ vars.API_PUBLIC_URL }}
+          push: false
+          load: true
+          tags: wpay-admin-dashboard:scan
+          cache-from: type=gha,scope=admin-dashboard
+          cache-to: type=gha,mode=max,scope=admin-dashboard
+
+      - name: Scan API image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: wpay-api:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: /usr/local/lib/node_modules,/root/.cache/node/corepack
+          trivyignores: .trivyignore
+          exit-code: 1
+          format: sarif
+          output: trivy-api.sarif
+      - name: Scan indexer image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: wpay-indexer:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: /usr/local/lib/node_modules,/root/.cache/node/corepack
+          trivyignores: .trivyignore
+          exit-code: 1
+          format: sarif
+          output: trivy-indexer.sarif
+      - name: Scan web image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: wpay-web:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: /usr/local/lib/node_modules,/root/.cache/node/corepack
+          trivyignores: .trivyignore
+          exit-code: 1
+          format: sarif
+          output: trivy-web.sarif
+      - name: Scan merchant dashboard image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: wpay-merchant-dashboard:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: /usr/local/lib/node_modules,/root/.cache/node/corepack
+          trivyignores: .trivyignore
+          exit-code: 1
+          format: sarif
+          output: trivy-merchant-dashboard.sarif
+      - name: Scan admin dashboard image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: wpay-admin-dashboard:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          skip-dirs: /usr/local/lib/node_modules,/root/.cache/node/corepack
+          trivyignores: .trivyignore
+          exit-code: 1
+          format: sarif
+          output: trivy-admin-dashboard.sarif
+      - name: Upload scan results
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        if: always()
+        with:
+          sarif_file: .
+          category: trivy-image-deploy
+
+      # Only after the scans pass, publish the same images with attestations.
       - name: Build and push API
         id: api
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -45,6 +181,7 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/wpay-api:${{ inputs.image_tag }}
           provenance: true
           sbom: true
+          cache-from: type=gha,scope=api
       - name: Build and push indexer
         id: indexer
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -55,6 +192,7 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/wpay-indexer:${{ inputs.image_tag }}
           provenance: true
           sbom: true
+          cache-from: type=gha,scope=indexer
       - name: Build and push web
         id: web
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -68,6 +206,7 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/wpay-web:${{ inputs.image_tag }}
           provenance: true
           sbom: true
+          cache-from: type=gha,scope=web
       - name: Build and push merchant dashboard
         id: merchant
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -81,6 +220,7 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/wpay-merchant-dashboard:${{ inputs.image_tag }}
           provenance: true
           sbom: true
+          cache-from: type=gha,scope=merchant-dashboard
       - name: Build and push admin dashboard
         id: admin
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -94,6 +234,7 @@ jobs:
           tags: ghcr.io/${{ github.repository_owner }}/wpay-admin-dashboard:${{ inputs.image_tag }}
           provenance: true
           sbom: true
+          cache-from: type=gha,scope=admin-dashboard
       - name: Sign published images (keyless OIDC)
         run: |
           cosign sign --yes "ghcr.io/${{ github.repository_owner }}/wpay-api@${{ steps.api.outputs.digest }}"

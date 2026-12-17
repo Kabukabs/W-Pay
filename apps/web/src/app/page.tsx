@@ -1,10 +1,11 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import QrBoundary from "../components/QrBoundary";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
-import type { PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";
+import type { InvoiceRecord, PublicInvoiceRecord, PublicPaymentLinkRecord } from "@wpay/types";
 import { transactionHashFromXdr } from "@wpay/sdk";
 import {
   Alert,
@@ -53,23 +54,9 @@ function explorerUrl(hash: string, networkPassphrase: string | null): string | n
   return network ? `https://stellar.expert/explorer/${network}/tx/${hash}` : null;
 }
 
-/**
- * Shares the current invoice URL with a phone. The value is computed after
- * mount so the server-rendered checkout never encodes a stale or empty URL.
- */
-function CheckoutQr({ number }: { number: string }): React.ReactElement | null {
-  const [href, setHref] = useState<string | null>(null);
-  useEffect(() => {
-    setHref(`${window.location.origin}/?invoice=${encodeURIComponent(number)}`);
-  }, [number]);
-  if (!href) return null;
-  return (
-    <div className="checkout-qr">
-      <p className="wp-muted" role="status">
-        Loading QR code…
-      </p>
-    </div>
-  ),
+const CheckoutQr = dynamic(() => import("../components/CheckoutQr"), {
+  ssr: false,
+  loading: () => null,
 });
 
 type Phase = "idle" | "signing" | "submitting" | "confirming" | "confirmed";
