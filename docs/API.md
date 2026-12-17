@@ -18,6 +18,11 @@ safe integer range.
   `0008_settlement_automation` and `0009_payment_links` are pending and not
   applied there, so hosted behavior may lag this reference until redeployed.
 
+> **Hosted database:** the repository contains 9 migrations, including
+> `0008_settlement_automation` and `0009_payment_links`. The hosted Neon database
+> was last migrated at 7 migrations; both are pending there until
+> `pnpm db:migrate` runs against the unpooled URL.
+
 ## Authentication
 
 | Credential | Header / flow | Notes |
@@ -583,7 +588,7 @@ curl -s -X POST "$API/v1/payments" \
 #### `POST /v1/payment-links`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
-- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/`).
+- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^(?:[a-z0-9]|[a-z0-9][a-z0-9-]*[a-z0-9])$/`).
 - **Success:** `201` — `PaymentLinkRecord`. When `slug` is omitted a `pay-<12 hex>` slug is generated (up to 5 attempts). `active` starts `true`, `uses` starts `0`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`token must be a Stellar Asset Contract id (C...); use the native XLM SAC address for XLM`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`expiresAt must be in the future`, `slug is already in use`, slug allocation retry exhausted).
 - **SDK:** [`api.paymentLinks.create`](../packages/sdk/src/api.ts).
