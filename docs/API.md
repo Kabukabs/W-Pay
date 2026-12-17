@@ -13,6 +13,20 @@ safe integer range.
   schemas live in [`packages/types/src/index.ts`](../packages/types/src/index.ts).
 - **Pagination, errors, idempotency, auth:** see the sections below. All paths in
   this document include the `/v1` global prefix.
+- **Hosted migration status:** this reference describes the repository code,
+  which has 9 migrations. The hosted database baseline is 7 migrations;
+  `0008_settlement_automation` and `0009_payment_links` are pending and not
+  applied there, so hosted behavior may lag this reference until redeployed.
+
+> **Hosted database:** the repository contains 9 migrations, including
+> `0008_settlement_automation` and `0009_payment_links`. The hosted Neon database
+> was last migrated at 7 migrations; both are pending there until
+> `pnpm db:migrate` runs against the unpooled URL.
+
+> **Hosted database:** the repository contains 9 migrations, including
+> `0008_settlement_automation` and `0009_payment_links`. The hosted Neon database
+> was last migrated at 7 migrations; both are pending there until
+> `pnpm db:migrate` runs against the unpooled URL.
 
 ## Authentication
 
@@ -248,7 +262,7 @@ types are in [`packages/types/src/index.ts`](../packages/types/src/index.ts) and
 | `PaymentLinkRecord` | `id`, `merchantId`, `slug`, `token`, `amount`, `memo`, `description`, `active`, `expiresAt`, `maxUses`, `uses`, `createdAt`, `updatedAt`. |
 | `PublicPaymentLinkRecord` | `PaymentLinkRecord` plus `merchantName`, `merchantWebsite`, `merchantDescription`, `asset`, `redeemable`. |
 | `AssetRecord` | `network` (`futurenet`/`testnet`/`mainnet`), `token`, `code` (string or `null`), `issuer`, `contractId`, `type` (`native`/`credit_alphanum4`/`credit_alphanum12` or `null`), `decimals`, `verified`, `riskLevel` (`low`/`medium`/`high`), `trustlineRequired`, `label`. |
-| `EscrowRecord` | `id`, `merchantId`, `payerAddress`, `payeeAddress`, `arbiterAddress`, `token`, `amount`, `releaseAt`, `status` (`CREATED`/`FUNDED`/`RELEASED`/`REFUNDED`/`DISPUTED`/`RESOLVED`), `contractEscrowId`, `createdAt`. |
+| `EscrowRecord` | `id`, `merchantId`, `payerAddress`, `payeeAddress`, `arbiterAddress`, `token`, `amount`, `releaseAt`, `status` (`CREATED`/`FUNDED`/`RELEASED`/`REFUNDED`/`DISPUTED`/`RESOLVED`), `contractEscrowId`, `createdAt`, `viewerRoles` (`PAYER`/`PAYEE`/`ARBITER` roles held by the authenticated wallet), `allowedActions` (action intents the caller may request now). |
 | `RefundRecord` | `id`, `paymentId`, `merchantId`, `payerAddress`, `amount`, `reason`, `status` (`PENDING`/`APPROVED`/`REJECTED`), `contractRefundId`, `txHash`, `createdAt`, `decidedAt`. |
 | `SubscriptionPlanRecord` | `id`, `merchantId`, `token`, `amount`, `intervalSecs`, `active`, `planIdOnChain`, `createdAt`. |
 | `SubscriptionRecord` | `id`, `planId`, `subscriber`, `prepaid`, `cyclesCharged`, `nextDueAt`, `status` (`ACTIVE`/`CANCELLED`/`LAPSED`), `createdAt`. |
@@ -588,7 +602,7 @@ curl -s -X POST "$API/v1/payments" \
 #### `POST /v1/payment-links`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
-- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^[a-z0-9][a-z0-9-]*[a-z0-9]$/` or a single alphanumeric character).
+- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^(?:[a-z0-9]|[a-z0-9][a-z0-9-]*[a-z0-9])$/`).
 - **Success:** `201` — `PaymentLinkRecord`. When `slug` is omitted a `pay-<12 hex>` slug is generated (up to 5 attempts). `active` starts `true`, `uses` starts `0`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`token must be a Stellar Asset Contract id (C...); use the native XLM SAC address for XLM`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`expiresAt must be in the future`, `slug is already in use`, slug allocation retry exhausted).
 - **SDK:** [`api.paymentLinks.create`](../packages/sdk/src/api.ts).
@@ -687,50 +701,50 @@ curl -s "$API/v1/assets?code=USDC"
 
 #### `GET /v1/escrows`
 
-- **Auth:** Required. Staff see all; scoped API keys see their merchant; other users see escrows for merchants they own and escrows where their linked `stellarAddress` is payer, payee or arbiter.
-- **Query:** `merchantId` (optional), `status` (optional, `CREATED`/`FUNDED`/`RELEASED`/`REFUNDED`/`DISPUTED`/`RESOLVED`), `limit` (1–100, default 20), `cursor`. Filters never widen the caller's ownership scope.
-- **Success:** `200` — `Page<EscrowRecord>` newest first, stable `(createdAt, id)` keyset pagination.
-- **Errors:** `400 VALIDATION_FAILED` (invalid cursor), `401 UNAUTHORIZED`.
+- **Auth:** Required. Staff see all escrows; merchant owners and merchant-scoped API keys retain merchant oversight; an authenticated wallet recorded as `payerAddress`, `payeeAddress` or `arbiterAddress` also sees escrows where it is a participant. Participant access does not widen a merchant-scoped API key to another merchant.
+- **Query:** `merchantId` (optional), `status` (optional, `CREATED`/`FUNDED`/`RELEASED`/`REFUNDED`/`DISPUTED`/`RESOLVED`), `limit` (1–100), `cursor`.
+- **Success:** `200` — `Page<EscrowRecord>` newest first.
+- **Errors:** `401 UNAUTHORIZED`.
 - **SDK:** [`api.escrows.list`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/escrows/:id`
 
-- **Auth:** Required; caller must be staff, have access to the escrow's merchant, or be a participant (payer, payee or arbiter) matching their linked `stellarAddress`.
+- **Auth:** Required; caller must have merchant access, be staff, or be a recorded payer/payee/arbiter participant. `viewerRoles` and `allowedActions` describe the caller's role-specific permissions.
 - **Body:** none.
 - **Success:** `200` — `EscrowRecord`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`escrow not found`).
+- **Errors:** `404 NOT_FOUND` (`escrow not found`; also returned to unrelated callers so escrow existence is not inferred).
 - **SDK:** [`api.escrows.get`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/release`
 
-- **Auth:** Required; participant or merchant access. Allowed while `FUNDED` for the payer or arbiter anytime, and for the payee once `releaseAt` has passed. Staff may act with a fallback participant wallet when their linked wallet is not a party.
+- **Auth:** Required; the authenticated wallet must be the recorded payer or arbiter (any time, funded escrow), or the recorded payee at or after `releaseAt`. Merchant/staff oversight alone does not authorize release, and no stored address is substituted for the caller.
 - **Body:** none.
-- **Success:** `201` — `TransactionIntent` to release the escrow to the payee.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not funded`, `unable to build escrow transaction`).
+- **Success:** `201` — `TransactionIntent` to release the escrow to the payee, for the authenticated caller to sign.
+- **Errors:** `403 FORBIDDEN` (wrong recorded role), `404 NOT_FOUND` (missing or unrelated escrow), `409 CONFLICT` (`escrow has no on-chain id`, escrow not funded, payee claim before `releaseAt`, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "release")`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/refund`
 
-- **Auth:** Required; participant or merchant access. Allowed while `FUNDED` for the payer before `releaseAt`, or the arbiter anytime.
+- **Auth:** Required; the authenticated wallet must be the recorded payer before `releaseAt`, or the recorded arbiter at any time, on a funded escrow.
 - **Body:** none.
-- **Success:** `201` — `TransactionIntent` to refund the escrow to the payer.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not funded`, `unable to build escrow transaction`).
+- **Success:** `201` — `TransactionIntent` to refund the escrow to the payer, for the authenticated caller to sign.
+- **Errors:** `403 FORBIDDEN` (wrong recorded role), `404 NOT_FOUND` (missing or unrelated escrow), `409 CONFLICT` (`escrow has no on-chain id`, escrow not funded, payer refund at or after `releaseAt`, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "refund")`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/dispute`
 
-- **Auth:** Required; participant or merchant access. Allowed while `FUNDED` for the payer or payee (staff may use a fallback participant wallet).
+- **Auth:** Required; the authenticated wallet must be the recorded payer or payee on a funded escrow.
 - **Body:** none.
-- **Success:** `201` — `TransactionIntent` to open a dispute.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not funded`, `unable to build escrow transaction`).
+- **Success:** `201` — `TransactionIntent` to open a dispute, for the authenticated caller to sign.
+- **Errors:** `403 FORBIDDEN` (wrong recorded role), `404 NOT_FOUND` (missing or unrelated escrow), `409 CONFLICT` (`escrow has no on-chain id`, escrow not funded, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "dispute")`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/escrows/:id/resolve`
 
-- **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks). The escrow must be `DISPUTED`.
-- **Body:** `{ "releaseToPayee"?: boolean, "resolveToPayee"?: boolean }`; either field is accepted, defaults to `true`. No Zod validation is applied to this body.
+- **Auth:** Required; the authenticated wallet must be the recorded arbiter, or the caller must be staff (`OPERATOR`/`ADMIN`). Staff may request the intent, but it is built for the recorded arbiter to sign; the contract rejects any other signer. Only a `DISPUTED` escrow can be resolved.
+- **Body:** local body schema (not in `@wpay/types`) — `{ "releaseToPayee"?: boolean }`, optional; defaults to `true`. No Zod validation is applied to this body.
 - **Success:** `201` — `TransactionIntent` resolving the escrow to the payee (`true`) or payer (`false`).
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`escrow has no on-chain id`, `escrow is not disputed`, `unable to build escrow transaction`).
+- **Errors:** `403 FORBIDDEN` (neither recorded arbiter nor staff), `404 NOT_FOUND` (missing or unrelated escrow), `409 CONFLICT` (`escrow has no on-chain id`, escrow not disputed, `unable to build escrow transaction`).
 - **SDK:** [`api.escrows.intent(id, "resolve", releaseToPayee)`](../packages/sdk/src/api.ts).
 
 ### Refunds
@@ -745,11 +759,23 @@ curl -s "$API/v1/assets?code=USDC"
 
 #### `GET /v1/refunds`
 
-- **Auth:** Required; merchant-scoped by merchant ownership/scoped API key (staff see all).
+- **Auth:** Required (JWT bearer or API key). Visibility is the union of:
+  - staff (`ADMIN`, `OPERATOR`) — all refunds;
+  - merchant owners — refunds of the merchants they own;
+  - API keys — refunds of their scoped merchant (an unscoped non-staff API key is limited to merchants owned by its user);
+  - authenticated wallets (JWT bearer) — refunds whose `payerAddress` equals the caller's `stellarAddress`.
+  A user who owns a merchant and is also a payer sees both sets. API-key callers never gain payer visibility outside their merchant scope. Optional filters are combined with `AND` against the visibility scope, so they can narrow but never widen access.
 - **Query:** `merchantId` (optional), `status` (optional, `PENDING`/`APPROVED`/`REJECTED`), `limit` (1–100), `cursor`.
 - **Success:** `200` — `Page<RefundRecord>` newest first.
-- **Errors:** `401 UNAUTHORIZED`.
+- **Errors:** `400 VALIDATION_FAILED` (`invalid cursor`), `401 UNAUTHORIZED`.
 - **SDK:** [`api.refunds.list`](../packages/sdk/src/api.ts).
+
+#### `GET /v1/refunds/:id`
+
+- **Auth:** Required (JWT bearer or API key). Returns the refund when the caller is staff, has merchant access to `refund.merchantId` (owner or scoped API key), or is a JWT-authenticated wallet whose `stellarAddress` equals `refund.payerAddress`. Other authenticated callers receive `403 FORBIDDEN`; unknown ids receive `404 NOT_FOUND`.
+- **Success:** `200` — `RefundRecord`.
+- **Errors:** `401 UNAUTHORIZED`, `403 FORBIDDEN` (`refund access denied`), `404 NOT_FOUND` (`refund not found`).
+- **SDK:** [`api.refunds.get`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/refunds/:id/intent`
 

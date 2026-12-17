@@ -145,6 +145,7 @@ hosted deployment, contract redeployment or audit that did not happen.
 
 ### Fixed
 
+- **2026-12-17** — An explicit `TRUST_PROXY=0` now disables Express proxy trust in production instead of being replaced by the production default of `1`. When the variable is unset, production keeps the documented default of `1` and non-production keeps `0`; explicit positive hop counts are unchanged. **Required operator action:** none.
 - **2026-12-17** — Invoice numbers now use 8 random bytes (16 uppercase hex
   characters) instead of 3, and direct invoice creation and payment-link
   redemption retry bounded times on `Invoice.number` unique conflicts instead
@@ -170,6 +171,7 @@ hosted deployment, contract redeployment or audit that did not happen.
 
 ### Security
 
+- **2026-12-17** — Bound manual deployments to a tested commit and verified immutable image provenance. `deploy.yml` now takes `commit_sha` instead of a free-form `image_tag`, verifies matching green `ci.yml` and `security.yml` runs for that commit, refuses to overwrite existing image tags, checks out the same commit in every job, verifies cosign signatures and SLSA provenance (digest, repository, workflow and commit) with digest-based Helm deployment, and records an audit summary. Rollback/hotfix use `use_existing_images=true`; emergency CI bypass requires `break_glass=true` with `break_glass_approval`. The Helm chart supports `image.digests`. **Required operator action:** dispatch `deploy.yml` with a full `commit_sha`; use `use_existing_images=true` to deploy previously signed images; set `image.digests` for manual immutable Helm installs.
 - **2026-12-17** — Hardened web and indexer pods. The Helm chart now runs them as a non-root
   user with no added privileges, adds liveness and readiness probes and reads
   their resources from values.

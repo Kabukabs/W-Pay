@@ -4,14 +4,22 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
 import type { HealthStatus } from "@wpay/sdk/api";
 import type { TransactionIntent } from "@wpay/types";
-import { Alert, Badge, Brand, Button, Card, PageHeader, Spinner, Stat, Tabs } from "@wpay/ui";
-import { useAssetCatalogue } from "@wpay/hooks/assets";
+import {
+  Alert,
+  Badge,
+  Brand,
+  Button,
+  Card,
+  PageHeader,
+  Spinner,
+  Stat,
+} from "@wpay/ui";
 import { useSession } from "@wpay/hooks/session";
 import { clearPanelState } from "@wpay/hooks/tabs";
 import { LazyPanel, PanelLoading } from "../components/LazyPanel";
 import Login from "../features/login";
 import { ADMIN_TABS, type Tab } from "../lib/tabs";
-import type { PendingIntent } from "../lib/types";
+import type { AdminMerchant, PendingIntent } from "../lib/types";
 
 const MerchantsPanel = dynamic(() => import("../features/merchants"), {
   ssr: false,
@@ -38,15 +46,10 @@ const IntentSignerPanel = dynamic(() => import("../features/intent-signer"), {
   loading: () => <PanelLoading label="Transaction signer" />,
 });
 
-const TAB_OPTIONS = ADMIN_TABS.map((id) => ({
-  id,
-  label: id[0]!.toUpperCase() + id.slice(1),
-}));
-
 export default function AdminDashboard(): React.ReactElement {
   const session = useSession();
-  const assets = useAssetCatalogue(session.api, Boolean(session.token));
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [merchants, setMerchants] = useState<AdminMerchant[]>([]);
   const [tab, setTab] = useState<Tab>("merchants");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -58,7 +61,12 @@ export default function AdminDashboard(): React.ReactElement {
   const loadHealth = useCallback(async () => {
     if (!session.token || !isAdminRole) return;
     try {
-      setHealth(await session.api.health());
+      const [healthStatus, merchantPage] = await Promise.all([
+        session.api.health(),
+        session.api.raw<{ items: AdminMerchant[] }>("GET", "/v1/admin/merchants"),
+      ]);
+      setHealth(healthStatus);
+      setMerchants(merchantPage.items);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "failed to load admin data");
     }
@@ -113,19 +121,16 @@ export default function AdminDashboard(): React.ReactElement {
   };
 
   async function setStatus(id: string, action: "approve" | "suspend"): Promise<void> {
-    setError(null);
     try {
       const result = await session.api.raw<{ transaction: TransactionIntent | null }>(
         "POST",
         `/v1/merchants/${id}/${action}`,
       );
       if (result.transaction) {
-        queueIntent(result.transaction, `Merchant ${action}`, () => {
-          setMerchantsVersion((value) => value + 1);
-        });
+        queueIntent(result.transaction, `Merchant ${action}`, load);
       } else {
         setNotice(`Merchant ${action}d in the API. No on-chain registry is configured.`);
-        setMerchantsVersion((value) => value + 1);
+        await load();
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "action failed");
@@ -230,53 +235,52 @@ export default function AdminDashboard(): React.ReactElement {
           </div>
         ) : null}
 
-        <Tabs
-          label="Admin sections"
-          tabs={TAB_OPTIONS}
-          value={tab}
-          onChange={setTab}
-          idPrefix="admin"
-          className="admin-tabs"
-          tabClassName="admin-tab"
-        >
-          {tab === "merchants" ? (
-            <LazyPanel>
-              <MerchantsPanel
-                api={session.api}
-                onStatus={setStatus}
-                refreshKey={merchantsVersion}
-              />
-            </LazyPanel>
-          ) : null}
-          {tab === "audit" ? (
-            <LazyPanel>
-              <AuditLogsPanel api={session.api} />
-            </LazyPanel>
-          ) : null}
-          {tab === "indexer" ? (
-            <LazyPanel>
-              <IndexerPanel api={session.api} />
-            </LazyPanel>
-          ) : null}
-          {tab === "treasury" ? (
-            <LazyPanel>
-              <TreasuryPanel
-                api={session.api}
-                assets={assets}
-                onIntent={(intent, after) => queueIntent(intent, "Treasury withdrawal", after)}
-              />
-            </LazyPanel>
-          ) : null}
-          {tab === "settlements" ? (
-            <LazyPanel>
-              <SettlementsPanel
-                api={session.api}
-                assets={assets}
-                onIntent={(intent, description, after) => queueIntent(intent, description, after)}
-              />
-            </LazyPanel>
-          ) : null}
-        </Tabs>
+        <div className="admin-tabs" role="tablist" aria-label="Admin sections">
+          {ADMIN_TABS.map((entry) => (
+            <button
+              key={entry}
+              role="tab"
+              aria-selected={tab === entry}
+              className="admin-tab"
+              data-active={tab === entry}
+              onClick={() => setTab(entry)}
+            >
+              {entry[0]!.toUpperCase() + entry.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        {tab === "merchants" ? (
+          <LazyPanel>
+            <MerchantsPanel merchants={merchants} onStatus={setStatus} />
+          </LazyPanel>
+        ) : null}
+        {tab === "audit" ? (
+          <LazyPanel>
+            <AuditLogsPanel api={session.api} />
+          </LazyPanel>
+        ) : null}
+        {tab === "indexer" ? (
+          <LazyPanel>
+            <IndexerPanel api={session.api} />
+          </LazyPanel>
+        ) : null}
+        {tab === "treasury" ? (
+          <LazyPanel>
+            <TreasuryPanel
+              api={session.api}
+              onIntent={(intent, after) => queueIntent(intent, "Treasury withdrawal", after)}
+            />
+          </LazyPanel>
+        ) : null}
+        {tab === "settlements" ? (
+          <LazyPanel>
+            <SettlementsPanel
+              api={session.api}
+              onIntent={(intent, description, after) => queueIntent(intent, description, after)}
+            />
+          </LazyPanel>
+        ) : null}
       </main>
     </>
   );

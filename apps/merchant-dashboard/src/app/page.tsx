@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { MerchantRecord } from "@wpay/types";
 import {
   Alert,
@@ -12,10 +12,8 @@ import {
   PageHeader,
   Select,
   Spinner,
-  Tabs,
   statusTone,
 } from "@wpay/ui";
-import { useAssetCatalogue } from "@wpay/hooks/assets";
 import { useSession, type SessionUser } from "@wpay/hooks/session";
 import { clearPanelState } from "@wpay/hooks/tabs";
 import { LazyPanel, PanelLoading } from "../components/LazyPanel";
@@ -51,33 +49,18 @@ const SubscriptionsPanel = dynamic(() => import("../features/subscriptions"), {
   ssr: false,
   loading: () => <PanelLoading label="Subscriptions" />,
 });
-const EscrowsPanel = dynamic(() => import("../features/escrows"), {
-  ssr: false,
-  loading: () => <PanelLoading label="Escrows" />,
-});
-const SettingsPanel = dynamic(() => import("../features/settings"), {
-  ssr: false,
-  loading: () => <PanelLoading label="Settings" />,
-});
 const DevelopersPanel = dynamic(() => import("../features/developers"), {
   ssr: false,
   loading: () => <PanelLoading label="Developers" />,
 });
 
-const TAB_OPTIONS = MERCHANT_TABS.map((id) => ({
-  id,
-  label: id[0]!.toUpperCase() + id.slice(1),
-}));
-
 export default function MerchantDashboard(): React.ReactElement {
   const session = useSession();
-  const assets = useAssetCatalogue(session.api, Boolean(session.token));
   const [merchants, setMerchants] = useState<MerchantRecord[]>([]);
   const [merchantId, setMerchantId] = useState<string>("");
   const [tab, setTab] = useState<Tab>("overview");
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const requestId = useRef(0);
 
   const merchant = useMemo(
     () => merchants.find((entry) => entry.id === merchantId) ?? null,
@@ -86,20 +69,17 @@ export default function MerchantDashboard(): React.ReactElement {
 
   const loadMerchants = useCallback(async () => {
     if (!session.token) return;
-    const id = ++requestId.current;
     setError(null);
     try {
       const user = await session.api.auth.me();
       session.setUser(user as SessionUser);
       const page = await session.api.merchants.list({ limit: 100 });
-      if (id !== requestId.current) return;
       setMerchants(page.items);
       setMerchantId((current) => current || page.items[0]?.id || "");
     } catch (cause) {
-      if (id !== requestId.current) return;
       setError(cause instanceof Error ? cause.message : "failed to load merchants");
     } finally {
-      if (id === requestId.current) setLoaded(true);
+      setLoaded(true);
     }
   }, [session.api, session.token]);
 
@@ -175,11 +155,7 @@ export default function MerchantDashboard(): React.ReactElement {
         {error ? <Alert tone="error">{error}</Alert> : null}
 
         {!loaded ? (
-          <Card title="Loading merchant account…">
-            <p className="wp-muted" role="status">
-              Contacting the W-Pay API.
-            </p>
-          </Card>
+          <Card title="Loading merchant account…">Contacting the W-Pay API.</Card>
         ) : merchant ? (
           <>
             <div className="wp-row" style={{ margin: "8px 0 20px" }}>
@@ -191,87 +167,61 @@ export default function MerchantDashboard(): React.ReactElement {
               </Badge>
             </div>
 
-            {assets.status === "loading" ? (
-              <Alert tone="info">Loading asset metadata…</Alert>
-            ) : null}
-            {assets.status === "error" ? (
-              <Alert tone="error">
-                Asset metadata could not be loaded
-                {assets.error ? ` (${assets.error})` : ""}. Amounts fall back to 7 decimals and
-                unresolved tokens are marked unverified.
-              </Alert>
-            ) : null}
+            <div className="dash-tabs" role="tablist" aria-label="Merchant sections">
+              {MERCHANT_TABS.map((entry) => (
+                <button
+                  key={entry}
+                  role="tab"
+                  aria-selected={tab === entry}
+                  className="dash-tab"
+                  data-active={tab === entry}
+                  onClick={() => setTab(entry)}
+                >
+                  {entry[0]!.toUpperCase() + entry.slice(1)}
+                </button>
+              ))}
+            </div>
 
-            <Tabs
-              label="Merchant sections"
-              tabs={TAB_OPTIONS}
-              value={tab}
-              onChange={setTab}
-              idPrefix="merchant"
-              className="dash-tabs"
-              tabClassName="dash-tab"
-            >
-              {tab === "overview" ? (
-                <LazyPanel>
-                  <OverviewPanel api={session.api} merchantId={merchant.id} />
-                </LazyPanel>
-              ) : null}
-              {tab === "payments" ? (
-                <LazyPanel>
-                  <PaymentsPanel api={session.api} merchantId={merchant.id} assets={assets} />
-                </LazyPanel>
-              ) : null}
-              {tab === "invoices" ? (
-                <LazyPanel>
-                  <InvoicesPanel api={session.api} merchant={merchant} assets={assets} />
-                </LazyPanel>
-              ) : null}
-              {tab === "links" ? (
-                <LazyPanel>
-                  <PaymentLinksPanel api={session.api} merchant={merchant} assets={assets} />
-                </LazyPanel>
-              ) : null}
-              {tab === "refunds" ? (
-                <LazyPanel>
-                  <RefundsPanel api={session.api} merchantId={merchant.id} assets={assets} />
-                </LazyPanel>
-              ) : null}
-              {tab === "settlements" ? (
-                <LazyPanel>
-                  <SettlementsPanel api={session.api} merchantId={merchant.id} assets={assets} />
-                </LazyPanel>
-              ) : null}
-              {tab === "subscriptions" ? (
-                <LazyPanel>
-                  <SubscriptionsPanel api={session.api} merchant={merchant} assets={assets} />
-                </LazyPanel>
-              ) : null}
-              {tab === "escrows" ? (
-                <LazyPanel>
-                  <EscrowsPanel
-                    api={session.api}
-                    merchant={merchant}
-                    assets={assets}
-                    session={session}
-                  />
-                </LazyPanel>
-              ) : null}
-              {tab === "settings" ? (
-                <LazyPanel>
-                  <SettingsPanel
-                    api={session.api}
-                    merchant={merchant}
-                    session={session}
-                    onMerchantChanged={loadMerchants}
-                  />
-                </LazyPanel>
-              ) : null}
-              {tab === "developers" ? (
-                <LazyPanel>
-                  <DevelopersPanel api={session.api} merchantId={merchant.id} />
-                </LazyPanel>
-              ) : null}
-            </Tabs>
+            {tab === "overview" ? (
+              <LazyPanel>
+                <OverviewPanel api={session.api} merchantId={merchant.id} />
+              </LazyPanel>
+            ) : null}
+            {tab === "payments" ? (
+              <LazyPanel>
+                <PaymentsPanel api={session.api} merchantId={merchant.id} />
+              </LazyPanel>
+            ) : null}
+            {tab === "invoices" ? (
+              <LazyPanel>
+                <InvoicesPanel api={session.api} merchant={merchant} />
+              </LazyPanel>
+            ) : null}
+            {tab === "links" ? (
+              <LazyPanel>
+                <PaymentLinksPanel api={session.api} merchant={merchant} />
+              </LazyPanel>
+            ) : null}
+            {tab === "refunds" ? (
+              <LazyPanel>
+                <RefundsPanel api={session.api} merchantId={merchant.id} />
+              </LazyPanel>
+            ) : null}
+            {tab === "settlements" ? (
+              <LazyPanel>
+                <SettlementsPanel api={session.api} merchantId={merchant.id} />
+              </LazyPanel>
+            ) : null}
+            {tab === "subscriptions" ? (
+              <LazyPanel>
+                <SubscriptionsPanel api={session.api} merchant={merchant} />
+              </LazyPanel>
+            ) : null}
+            {tab === "developers" ? (
+              <LazyPanel>
+                <DevelopersPanel api={session.api} merchantId={merchant.id} />
+              </LazyPanel>
+            ) : null}
           </>
         ) : (
           <Onboarding session={session} onCreated={loadMerchants} />

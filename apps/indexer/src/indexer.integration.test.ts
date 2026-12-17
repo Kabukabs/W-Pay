@@ -1026,4 +1026,84 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     const entry = consistency.contracts.find((row) => row.contractId === contractId);
     expect(entry).toMatchObject({ configured: true, lastLedger: 205, stale: false });
   });
+
+  it("isolates a failing contract while another contract keeps its checkpoint", async () => {
+    const failing = StrKey.encodeContract(randomBytes(32));
+    const healthy = StrKey.encodeContract(randomBytes(32));
+    created.checkpoints.push(failing, healthy);
+    const logs: string[] = [];
+    let failingCalls = 0;
+    const getEvents = vi.fn(async (request: { filters: { contractIds: string[] }[] }) => {
+      const target = request.filters[0]!.contractIds[0]!;
+      if (target === failing) {
+        failingCalls += 1;
+        if (failingCalls === 1) throw new Error("RPC timeout");
+        return { events: [], cursor: "failing-cursor", latestLedger: 240 };
+      }
+      return {
+        events: [
+          {
+            id: "isolation-event-1",
+            ledger: 204,
+            txHash: "7".repeat(64),
+            topic: [],
+            value: nativeToScVal(1n),
+          },
+        ],
+        cursor: "healthy-cursor",
+        latestLedger: 205,
+      };
+    });
+    const indexer = new Indexer(prisma, {
+      rpcUrl: "http://127.0.0.1:1",
+      contracts: { paymentRouter: failing, merchantRegistry: healthy },
+      startLedger: 100,
+      batchSize: 10,
+      logger: (message) => logs.push(message),
+    });
+    Object.assign(indexer as unknown as { server: unknown }, { server: { getEvents } });
+
+    const first = await indexer.runOnce();
+
+    expect(first[0]).toMatchObject({
+      contract: "paymentRouter",
+      contractId: failing,
+      status: "failed",
+      error: "RPC timeout",
+      lastLedger: 100,
+    });
+    expect(first[1]).toMatchObject({
+      contract: "merchantRegistry",
+      contractId: healthy,
+      status: "succeeded",
+      inserted: 1,
+      lastLedger: 205,
+    });
+    expect(await prisma.indexerCheckpoint.findUnique({ where: { contractId: failing } })).toBeNull();
+    expect(
+      await prisma.indexerCheckpoint.findUniqueOrThrow({ where: { contractId: healthy } }),
+    ).toMatchObject({ lastLedger: 205, cursor: "healthy-cursor" });
+    expect(
+      await prisma.indexedEvent.count({ where: { contractId: healthy } }),
+    ).toBeGreaterThanOrEqual(1);
+    expect(logs.some((line) => line.includes(failing) && line.includes("continuing"))).toBe(true);
+
+    const second = await indexer.runOnce();
+    const failingRequests = getEvents.mock.calls
+      .map(([request]) => request)
+      .filter((request) => request.filters[0]!.contractIds[0] === failing);
+    expect(failingRequests).toHaveLength(2);
+    expect(failingRequests[1]).toMatchObject({ startLedger: 100 });
+    expect(
+      failingRequests[1] as { cursor?: string }
+    ).not.toHaveProperty("cursor");
+    expect(second[0]).toMatchObject({
+      contract: "paymentRouter",
+      status: "succeeded",
+      lastLedger: 240,
+    });
+    expect(
+      await prisma.indexerCheckpoint.findUniqueOrThrow({ where: { contractId: failing } }),
+    ).toMatchObject({ lastLedger: 240, cursor: "failing-cursor" });
+  });
 });

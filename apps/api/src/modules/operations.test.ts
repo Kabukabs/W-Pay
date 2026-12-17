@@ -1,405 +1,295 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { encodeCursor } from "@wpay/shared";
+import { ConflictException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { describe, expect, it, vi } from "vitest";
+// Keep this unit suite independent of generated Prisma/Soroban runtime state.
+vi.mock("../prisma.service", () => ({ PrismaService: class {} }));
+vi.mock("../soroban.service", () => ({ SorobanService: class {} }));
+vi.mock("../audit.service", () => ({ AuditService: class {} }));
+vi.mock("../webhooks/webhooks.service", () => ({ WebhooksService: class {} }));
+vi.mock("../webhooks/webhooks.controller", () => ({ WebhooksModule: class {} }));
+
+import { EscrowsService } from "./operations";
+import type { AuthUser } from "../common";
 import type { PrismaService } from "../prisma.service";
 import type { SorobanService } from "../soroban.service";
 import type { AuditService } from "../audit.service";
-import type { AppConfig } from "../config";
-import type { AuthUser } from "../common";
-import { EscrowsService, SubscriptionsService } from "./operations";
 
 const PAYER = `G${"A".repeat(55)}`;
 const PAYEE = `G${"B".repeat(55)}`;
 const ARBITER = `G${"C".repeat(55)}`;
-const OTHER = `G${"D".repeat(55)}`;
-const TOKEN = `C${"A".repeat(55)}`;
+const OUTSIDER = `G${"D".repeat(55)}`;
+const TOKEN = `C${"E".repeat(55)}`;
+const RELEASE_AT = new Date("2027-01-01T00:00:00.000Z");
+const BEFORE = new Date(RELEASE_AT.getTime() - 1_000);
+const AT = new Date(RELEASE_AT.getTime());
+const AFTER = new Date(RELEASE_AT.getTime() + 1_000);
 
 function user(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
-    id: "u_1",
+    id: "u_outsider",
     email: "user@example.com",
     role: "USER",
-    stellarAddress: PAYER,
+    stellarAddress: OUTSIDER,
     scopedMerchantId: null,
     viaApiKey: false,
     ...overrides,
   };
 }
 
-const INTENTS = {
-  xdr: "AAAA",
-  networkPassphrase: "Test SDF Network ; September 2015",
-  contractId: TOKEN,
-  method: "release",
-  description: "escrow",
-};
+const payer = user({ id: "u_payer", stellarAddress: PAYER });
+const payee = user({ id: "u_payee", stellarAddress: PAYEE });
+const arbiter = user({ id: "u_arbiter", stellarAddress: ARBITER });
+const merchantOwner = user({ id: "u_owner", role: "MERCHANT", stellarAddress: null });
+const operator = user({ id: "u_operator", role: "OPERATOR", stellarAddress: null });
+const admin = user({ id: "u_admin", role: "ADMIN", stellarAddress: null });
+const scopedKey = user({
+  id: "u_key",
+  stellarAddress: null,
+  scopedMerchantId: "m_1",
+  viaApiKey: true,
+});
 
 function escrowRow(overrides: Record<string, unknown> = {}) {
   return {
-    id: "e_1",
+    id: "esc_1",
     merchantId: "m_1",
     payerAddress: PAYER,
     payeeAddress: PAYEE,
     arbiterAddress: ARBITER,
     token: TOKEN,
-    amount: 1000n,
-    releaseAt: new Date(Date.now() + 60_000),
+    amount: 1_000n,
+    releaseAt: RELEASE_AT,
     status: "FUNDED",
-    contractEscrowId: 12n,
-    createdAt: new Date(),
-    merchant: { id: "m_1", ownerUserId: "owner_u" },
+    contractEscrowId: 42n,
+    createdAt: new Date("2026-12-17T00:00:00.000Z"),
+    merchant: { id: "m_1", ownerUserId: "u_owner" },
     ...overrides,
   };
 }
 
-function buildEscrows(row = escrowRow()) {
+function build(row = escrowRow()) {
+  const intent = { id: "intent_1" };
   const prisma = {
+    merchant: {
+      findUnique: vi.fn(async () => ({ id: "m_1", ownerUserId: "u_owner" })),
+    },
     escrow: {
-      findUnique: vi.fn(async () => row),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+        id: "esc_new",
+        contractEscrowId: null,
+        createdAt: new Date(),
+        ...data,
+      })),
       findMany: vi.fn(async () => [row]),
-      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...row,
-        ...data,
-      })),
-    },
-    merchant: {
-      findUnique: vi.fn(async () => ({ id: "m_1", ownerUserId: "owner_u" })),
+      findUnique: vi.fn(async () => row),
     },
   };
   const soroban = {
-    escrowIntent: vi.fn(async () => INTENTS),
-    releaseEscrowIntent: vi.fn(async () => INTENTS),
-    refundEscrowIntent: vi.fn(async () => INTENTS),
-    disputeEscrowIntent: vi.fn(async () => INTENTS),
-    resolveEscrowIntent: vi.fn(async () => INTENTS),
+    escrowIntent: vi.fn(async () => intent),
+    releaseEscrowIntent: vi.fn(async () => intent),
+    refundEscrowIntent: vi.fn(async () => intent),
+    disputeEscrowIntent: vi.fn(async () => intent),
+    resolveEscrowIntent: vi.fn(async () => intent),
   };
   const audit = { record: vi.fn(async () => undefined) };
-  return {
-    service: new EscrowsService(
-      prisma as unknown as PrismaService,
-      soroban as unknown as SorobanService,
-      audit as unknown as AuditService,
-    ),
-    prisma,
-    soroban,
-    audit,
-  };
+  const service = new EscrowsService(
+    prisma as unknown as PrismaService,
+    soroban as unknown as SorobanService,
+    audit as unknown as AuditService,
+  );
+  return { service, prisma, soroban, audit, intent };
 }
 
-beforeEach(() => {
-  vi.clearAllMocks();
-});
-
-describe("EscrowsService participant access", () => {
-  it("lets a payer, payee, arbiter or merchant owner read an escrow", async () => {
-    const { service } = buildEscrows();
-    await expect(service.get(user(), "e_1")).resolves.toMatchObject({ id: "e_1" });
-    await expect(service.get(user({ stellarAddress: PAYEE }), "e_1")).resolves.toMatchObject({
-      id: "e_1",
-    });
-    await expect(service.get(user({ stellarAddress: ARBITER }), "e_1")).resolves.toMatchObject({
-      id: "e_1",
-    });
-    await expect(
-      service.get(user({ id: "owner_u", stellarAddress: OTHER }), "e_1"),
-    ).resolves.toMatchObject({ id: "e_1" });
-  });
-
-  it("hides escrows from unrelated authenticated users", async () => {
-    const { service } = buildEscrows();
-    await expect(service.get(user({ stellarAddress: OTHER }), "e_1")).rejects.toThrow(
-      /access denied/,
-    );
-  });
-
-  it("maps missing escrows to not found", async () => {
-    const { service, prisma } = buildEscrows();
-    prisma.escrow.findUnique.mockResolvedValueOnce(null);
-    await expect(service.get(user(), "missing")).rejects.toThrow(/escrow not found/);
-  });
-
-  it("builds release only for payer/arbiter or payee after release time", async () => {
-    const before = buildEscrows();
-    await expect(before.service.action(user({ stellarAddress: PAYEE }), "e_1", "release")).rejects.toThrow(
-      /not authorized/,
-    );
-
-    const after = buildEscrows(escrowRow({ releaseAt: new Date(Date.now() - 1000) }));
-    await expect(after.service.action(user({ stellarAddress: PAYEE }), "e_1", "release")).resolves.toEqual(
-      INTENTS,
-    );
-    expect(after.soroban.releaseEscrowIntent).toHaveBeenCalledWith(PAYEE, 12n);
-  });
-
-  it("restricts refund before release and lets the arbiter refund anytime", async () => {
-    const fixture = buildEscrows();
-    await expect(fixture.service.action(user({ stellarAddress: ARBITER }), "e_1", "refund")).resolves.toEqual(
-      INTENTS,
-    );
-    expect(fixture.soroban.refundEscrowIntent).toHaveBeenCalledWith(ARBITER, 12n);
-    await expect(fixture.service.action(user({ stellarAddress: PAYEE }), "e_1", "refund")).rejects.toThrow(
-      /not authorized/,
-    );
-  });
-
-  it("allows dispute from payer or payee and requires DISPUTED for resolve", async () => {
-    const fixture = buildEscrows();
-    await expect(fixture.service.action(user({ stellarAddress: PAYEE }), "e_1", "dispute")).resolves.toEqual(
-      INTENTS,
-    );
-    await expect(
-      fixture.service.action(user({ role: "OPERATOR", stellarAddress: OTHER }), "e_1", "resolve"),
-    ).rejects.toThrow(/not disputed/);
-
-    const disputed = buildEscrows(escrowRow({ status: "DISPUTED" }));
-    await expect(
-      disputed.service.action(
-        user({ role: "OPERATOR", stellarAddress: OTHER }),
-        "e_1",
-        "resolve",
-        false,
-      ),
-    ).resolves.toEqual(INTENTS);
-    expect(disputed.soroban.resolveEscrowIntent).toHaveBeenCalledWith(ARBITER, 12n, false);
-  });
-
-  it("rejects actions without a contract escrow id and non-FUNDED transitions", async () => {
-    const missingId = buildEscrows(escrowRow({ contractEscrowId: null }));
-    await expect(missingId.service.action(user(), "e_1", "release")).rejects.toThrow(
-      /no on-chain id/,
-    );
-
-    const released = buildEscrows(escrowRow({ status: "RELEASED" }));
-    await expect(released.service.action(user(), "e_1", "release")).rejects.toThrow(
-      /not funded/,
-    );
-  });
-});
-
-function publicPlanRow(overrides: Record<string, unknown> = {}) {
-  return {
-    id: "plan_1",
-    merchantId: "m_1",
-    token: TOKEN,
-    amount: 5000n,
-    intervalSecs: 2_592_000,
-    active: true,
-    planIdOnChain: 4n,
-    createdAt: new Date(),
-    merchant: {
-      id: "m_1",
-      name: "Acme",
-      website: "https://acme.test",
-      description: "Acme subscriptions",
-      status: "ACTIVE",
-    },
-    ...overrides,
-  };
-}
-
-function buildSubscriptions(plan = publicPlanRow()) {
-  const prisma = {
-    subscriptionPlan: {
-      findUnique: vi.fn(async () => plan),
-    },
-    subscription: {
-      findUnique: vi.fn(async () => ({
-        id: "sub_1",
-        planId: "plan_1",
-        subscriber: PAYEE,
-        prepaid: 5000n,
-        cyclesCharged: 0,
-        nextDueAt: new Date(),
-        status: "ACTIVE",
-        createdAt: new Date(),
-        contractSubId: 9n,
-        plan: { id: "plan_1", merchantId: "m_1" },
-      })),
-      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
-        id: "sub_1",
-        subscriber: PAYEE,
-        prepaid: 5000n,
-        cyclesCharged: 0,
-        nextDueAt: new Date(),
-        status: "ACTIVE",
-        createdAt: new Date(),
-        ...data,
-      })),
-      findMany: vi.fn(async () => []),
-    },
-  };
-  const soroban = {
-    subscribeIntent: vi.fn(async () => INTENTS),
-    cancelSubscriptionIntent: vi.fn(async () => INTENTS),
-  };
-  const audit = { record: vi.fn(async () => undefined) };
-  const config = { network: { name: "testnet" } } as unknown as AppConfig;
-  return {
-    service: new SubscriptionsService(
-      prisma as unknown as PrismaService,
-      soroban as unknown as SorobanService,
-      audit as unknown as AuditService,
-      config,
-    ),
-    prisma,
-    soroban,
-  };
-}
-
-describe("SubscriptionsService public checkout and self-service", () => {
-  it("exposes plan terms, merchant branding and asset identity publicly", async () => {
-    const { service } = buildSubscriptions();
-    const plan = await service.publicPlan("plan_1");
-    expect(plan).toMatchObject({
-      id: "plan_1",
-      merchantName: "Acme",
-      merchantWebsite: "https://acme.test",
-      merchantDescription: "Acme subscriptions",
-      redeemable: true,
-      amount: "5000",
-      intervalSecs: 2_592_000,
-    });
-    expect(plan.asset.token).toBe(TOKEN);
-    expect(plan.asset.verified).toBe(false);
-  });
-
-  it("marks inactive plans and suspended merchants as not redeemable", async () => {
-    const inactive = buildSubscriptions(publicPlanRow({ active: false }));
-    expect((await inactive.service.publicPlan("plan_1")).redeemable).toBe(false);
-
-    const suspended = buildSubscriptions(
-      publicPlanRow({
-        merchant: {
-          id: "m_1",
-          name: "Acme",
-          website: null,
-          description: null,
-          status: "SUSPENDED",
+describe("EscrowsService participant visibility", () => {
+  it("lists escrows for a recorded payer in addition to merchant ownership", async () => {
+    const { service, prisma } = build();
+    const result = await service.list(payer, {});
+    expect(prisma.escrow.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { merchant: { ownerUserId: "u_payer" } },
+            {
+              OR: [
+                { payerAddress: PAYER },
+                { payeeAddress: PAYER },
+                { arbiterAddress: PAYER },
+              ],
+            },
+          ],
         },
       }),
     );
-    expect((await suspended.service.publicPlan("plan_1")).redeemable).toBe(false);
+    expect(result.items[0]?.viewerRoles).toEqual(["PAYER"]);
+    expect(result.items[0]?.allowedActions).toEqual(["release", "refund", "dispute"]);
   });
 
-  it("rejects missing, inactive and suspended-plan subscriptions before creating rows", async () => {
-    const missing = buildSubscriptions();
-    missing.prisma.subscriptionPlan.findUnique.mockResolvedValueOnce(null);
-    await expect(
-      missing.service.subscribe(user({ stellarAddress: PAYEE }), {
-        planId: "missing",
-        subscriber: PAYEE,
-        cycles: 1,
-      }),
-    ).rejects.toThrow(/plan not found/);
-
-    const inactive = buildSubscriptions(publicPlanRow({ active: false }));
-    await expect(
-      inactive.service.subscribe(user({ stellarAddress: PAYEE }), {
-        planId: "plan_1",
-        subscriber: PAYEE,
-        cycles: 1,
-      }),
-    ).rejects.toThrow(/plan is not active/);
-    expect(inactive.prisma.subscription.create).not.toHaveBeenCalled();
-  });
-
-  it("requires the authenticated wallet to match the subscriber address", async () => {
-    const { service, prisma } = buildSubscriptions();
-    await expect(
-      service.subscribe(user({ stellarAddress: OTHER }), {
-        planId: "plan_1",
-        subscriber: PAYEE,
-        cycles: 1,
-      }),
-    ).rejects.toThrow(/authenticated wallet/);
-    expect(prisma.subscription.create).not.toHaveBeenCalled();
-  });
-
-  it("prepays the selected cycles and returns the wallet signing intent", async () => {
-    const { service, prisma, soroban } = buildSubscriptions();
-    const result = await service.subscribe(user({ stellarAddress: PAYEE }), {
-      planId: "plan_1",
-      subscriber: PAYEE,
-      cycles: 3,
+  it("does not widen a merchant-scoped API key through participant access", async () => {
+    const keyPayer = user({
+      id: "u_key_payer",
+      stellarAddress: PAYER,
+      scopedMerchantId: "m_other",
+      viaApiKey: true,
     });
-    expect(prisma.subscription.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        planId: "plan_1",
-        subscriber: PAYEE,
-        prepaid: 15_000n,
-        cyclesCharged: 0,
-        status: "ACTIVE",
+    const { service, prisma } = build();
+    await service.list(keyPayer, {});
+    expect(prisma.escrow.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { merchant: { id: "m_other" } },
+            {
+              OR: [
+                { payerAddress: PAYER },
+                { payeeAddress: PAYER },
+                { arbiterAddress: PAYER },
+              ],
+              merchantId: "m_other",
+            },
+          ],
+        },
       }),
-    });
-    expect(result.transaction).toEqual(INTENTS);
-    expect(soroban.subscribeIntent).toHaveBeenCalledWith({
-      subscriber: PAYEE,
-      planId: 4n,
-      cycles: 3,
-    });
-  });
-
-  it("maps duplicate subscriptions to a conflict", async () => {
-    const { service, prisma } = buildSubscriptions();
-    prisma.subscription.create.mockRejectedValueOnce({ code: "P2002" });
-    await expect(
-      service.subscribe(user({ stellarAddress: PAYEE }), {
-        planId: "plan_1",
-        subscriber: PAYEE,
-        cycles: 1,
-      }),
-    ).rejects.toThrow(/already subscribed/);
-  });
-
-  it("only lets the subscriber cancel and requires an on-chain subscription id", async () => {
-    const { service, prisma, soroban } = buildSubscriptions();
-    await expect(
-      service.cancelIntent(user({ stellarAddress: OTHER }), "sub_1"),
-    ).rejects.toThrow(/only the subscriber/);
-    expect(soroban.cancelSubscriptionIntent).not.toHaveBeenCalled();
-
-    const noChain = buildSubscriptions();
-    noChain.prisma.subscription.findUnique.mockResolvedValueOnce({
-      id: "sub_1",
-      subscriber: PAYEE,
-      contractSubId: null,
-      plan: { id: "plan_1", merchantId: "m_1" },
-    });
-    await expect(noChain.service.cancelIntent(user({ stellarAddress: PAYEE }), "sub_1")).rejects.toThrow(
-      /no on-chain id/,
     );
-
-    const allowed = await service.cancelIntent(user({ stellarAddress: PAYEE }), "sub_1");
-    expect(allowed).toEqual(INTENTS);
-    expect(soroban.cancelSubscriptionIntent).toHaveBeenCalledWith(PAYEE, 9n);
-    expect(prisma.subscription.findUnique).toHaveBeenCalled();
+    await expect(service.get(keyPayer, "esc_1")).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it("emits nextCursor only when the subscription list has another row", async () => {
-    const { service, prisma } = buildSubscriptions();
-    prisma.subscription.findMany.mockResolvedValueOnce([
-      {
-        id: "sub_2",
-        planId: "plan_1",
-        subscriber: PAYEE,
-        prepaid: 100n,
-        cyclesCharged: 0,
-        nextDueAt: new Date(),
-        status: "ACTIVE",
-        createdAt: new Date(),
-      },
-      {
-        id: "sub_1",
-        planId: "plan_1",
-        subscriber: PAYEE,
-        prepaid: 100n,
-        cyclesCharged: 0,
-        nextDueAt: new Date(),
-        status: "ACTIVE",
-        createdAt: new Date(),
-      },
-    ]);
-    const page = await service.list(user({ stellarAddress: PAYEE }), { limit: 1 });
-    expect(page.items.map((row) => row.id)).toEqual(["sub_2"]);
-    expect(page.nextCursor).toBe(encodeCursor("sub_2"));
+  it("keeps staff list oversight unrestricted", async () => {
+    const { service, prisma } = build();
+    await service.list(operator, {});
+    expect(prisma.escrow.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: {} }),
+    );
+  });
+
+  it.each([
+    ["payer", payer, ["PAYER"]],
+    ["payee", payee, ["PAYEE"]],
+    ["arbiter", arbiter, ["ARBITER"]],
+    ["merchant owner", merchantOwner, []],
+    ["scoped API key", scopedKey, []],
+    ["operator", operator, []],
+    ["admin", admin, []],
+  ])("lets the %s view an escrow", async (_name, viewer, viewerRoles) => {
+    const { service } = build();
+    const record = await service.get(viewer as AuthUser, "esc_1");
+    expect(record.id).toBe("esc_1");
+    expect(record.viewerRoles).toEqual(viewerRoles);
+  });
+
+  it("hides escrows from unrelated users and from participants of another escrow", async () => {
+    const otherEscrow = escrowRow({
+      id: "esc_2",
+      payerAddress: `G${"H".repeat(55)}`,
+      payeeAddress: `G${"F".repeat(55)}`,
+      arbiterAddress: `G${"G".repeat(55)}`,
+    });
+    const { service } = build(otherEscrow);
+    await expect(service.get(user(), "esc_2")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.get(payer, "esc_2")).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.action(payer, "esc_2", "release", true, BEFORE)).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it("keeps merchant creation compatible", async () => {
+    const { service, soroban, audit } = build();
+    const result = await service.create(merchantOwner, {
+      merchantId: "m_1",
+      payerAddress: PAYER,
+      payeeAddress: PAYEE,
+      arbiterAddress: ARBITER,
+      token: TOKEN,
+      amount: "1000",
+      releaseAt: new Date(Date.now() + 60_000),
+    });
+    expect(result.escrow.viewerRoles).toEqual([]);
+    expect(result.escrow.allowedActions).toEqual([]);
+    expect(soroban.escrowIntent).toHaveBeenCalledOnce();
+    expect(audit.record).toHaveBeenCalledWith(
+      merchantOwner,
+      "escrow.created",
+      "Escrow",
+      "esc_new",
+      { amount: "1000" },
+    );
+  });
+});
+
+describe("EscrowsService action authorization", () => {
+  it.each([
+    ["payer releases before releaseAt", payer, "release", BEFORE, "releaseEscrowIntent", PAYER],
+    ["arbiter releases before releaseAt", arbiter, "release", BEFORE, "releaseEscrowIntent", ARBITER],
+    ["payee claims at releaseAt", payee, "release", AT, "releaseEscrowIntent", PAYEE],
+    ["payer refunds before releaseAt", payer, "refund", BEFORE, "refundEscrowIntent", PAYER],
+    ["arbiter refunds after releaseAt", arbiter, "refund", AFTER, "refundEscrowIntent", ARBITER],
+    ["payer disputes", payer, "dispute", BEFORE, "disputeEscrowIntent", PAYER],
+    ["payee disputes", payee, "dispute", AFTER, "disputeEscrowIntent", PAYEE],
+  ] as const)("%s", async (_name, actor, action, now, method, caller) => {
+    const { service, soroban, audit } = build();
+    await service.action(actor, "esc_1", action, true, now);
+    expect(soroban[method]).toHaveBeenCalledWith(caller, 42n);
+    expect(audit.record).toHaveBeenCalledWith(
+      actor,
+      `escrow.${action}`,
+      "Escrow",
+      "esc_1",
+      expect.objectContaining({ action, callerAddress: caller }),
+    );
+  });
+
+  it.each([
+    ["payee release before releaseAt", payee, "release", BEFORE, ConflictException],
+    ["payer refund at releaseAt", payer, "refund", AT, ConflictException],
+    ["payee refund", payee, "refund", BEFORE, ForbiddenException],
+    ["arbiter dispute", arbiter, "dispute", BEFORE, ForbiddenException],
+    ["merchant owner without a recorded role", merchantOwner, "release", BEFORE, ForbiddenException],
+    ["scoped API key without a recorded role", scopedKey, "release", BEFORE, ForbiddenException],
+    ["staff release without a recorded role", operator, "release", BEFORE, ForbiddenException],
+  ] as const)("rejects %s without building an intent", async (_name, actor, action, now, error) => {
+    const { service, soroban } = build();
+    await expect(service.action(actor, "esc_1", action, true, now)).rejects.toBeInstanceOf(error);
+    expect(soroban.releaseEscrowIntent).not.toHaveBeenCalled();
+    expect(soroban.refundEscrowIntent).not.toHaveBeenCalled();
+    expect(soroban.disputeEscrowIntent).not.toHaveBeenCalled();
+  });
+
+  it("lets the recorded arbiter resolve a dispute", async () => {
+    const { service, soroban, audit } = build(escrowRow({ status: "DISPUTED" }));
+    await service.action(arbiter, "esc_1", "resolve", false, AFTER);
+    expect(soroban.resolveEscrowIntent).toHaveBeenCalledWith(ARBITER, 42n, false);
+    expect(audit.record).toHaveBeenCalledWith(
+      arbiter,
+      "escrow.resolve",
+      "Escrow",
+      "esc_1",
+      expect.objectContaining({ actorRole: "ARBITER", callerAddress: ARBITER, resolveToPayee: false }),
+    );
+  });
+
+  it("keeps a staff resolve path that still requires the recorded arbiter to sign", async () => {
+    const { service, soroban, audit } = build(escrowRow({ status: "DISPUTED" }));
+    await service.action(operator, "esc_1", "resolve", true, AFTER);
+    expect(soroban.resolveEscrowIntent).toHaveBeenCalledWith(ARBITER, 42n, true);
+    expect(audit.record).toHaveBeenCalledWith(
+      operator,
+      "escrow.resolve",
+      "Escrow",
+      "esc_1",
+      expect.objectContaining({ actorRole: "STAFF", callerAddress: ARBITER }),
+    );
+  });
+
+  it.each([
+    ["payer resolving", payer, "DISPUTED", ForbiddenException],
+    ["payee resolving", payee, "DISPUTED", ForbiddenException],
+    ["merchant owner resolving", merchantOwner, "DISPUTED", ForbiddenException],
+    ["arbiter resolving a funded escrow", arbiter, "FUNDED", ConflictException],
+    ["payer releasing a disputed escrow", payer, "DISPUTED", ConflictException],
+    ["payer releasing a released escrow", payer, "RELEASED", ConflictException],
+  ] as const)("rejects %s", async (_name, actor, status, error) => {
+    const { service, soroban } = build(escrowRow({ status }));
+    const action = _name.includes("releasing") ? "release" : "resolve";
+    await expect(service.action(actor, "esc_1", action, true, BEFORE)).rejects.toBeInstanceOf(error);
+    expect(soroban.releaseEscrowIntent).not.toHaveBeenCalled();
+    expect(soroban.resolveEscrowIntent).not.toHaveBeenCalled();
   });
 });

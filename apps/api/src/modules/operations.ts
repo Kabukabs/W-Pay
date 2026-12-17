@@ -20,6 +20,8 @@ import {
   RequestRefundSchema,
   SubscribeSchema,
   type CreateEscrowInput,
+  type EscrowAction,
+  type EscrowParticipantRole,
   type CreatePlanInput,
   type EscrowRecord,
   type RefundRecord,
@@ -30,9 +32,9 @@ import {
   type SubscriptionRecord,
   type TransactionIntent,
 } from "@wpay/types";
-import { clampPageSize, describeAsset } from "@wpay/config";
-
-import type { Prisma } from "@wpay/database";
+import { clampPageSize } from "@wpay/config";
+import { encodeCursor } from "@wpay/shared";
+import { Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { SorobanService } from "../soroban.service";
@@ -41,9 +43,9 @@ import { WebhooksService } from "../webhooks/webhooks.service";
 import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
-  Public,
-  Roles,
   ZodPipe,
+  canAccessMerchant,
+  pageCursor,
   requireMerchantAccess,
   resolvePageCursor,
   nextPageCursor,
@@ -69,7 +71,84 @@ type EscrowRow = {
   createdAt: Date;
 };
 
-function toEscrow(row: EscrowRow): EscrowRecord {
+function escrowParticipantRoles(
+  user: Pick<AuthUser, "stellarAddress">,
+  row: Pick<EscrowRow, "payerAddress" | "payeeAddress" | "arbiterAddress">,
+): EscrowParticipantRole[] {
+  if (!user.stellarAddress) return [];
+  const roles: EscrowParticipantRole[] = [];
+  if (user.stellarAddress === row.payerAddress) roles.push("PAYER");
+  if (user.stellarAddress === row.payeeAddress) roles.push("PAYEE");
+  if (user.stellarAddress === row.arbiterAddress) roles.push("ARBITER");
+  return roles;
+}
+
+function isStaff(user: Pick<AuthUser, "role">): boolean {
+  return user.role === "ADMIN" || user.role === "OPERATOR";
+}
+
+/**
+ * A scoped API key must not widen into participant access for another
+ * merchant, even when the key owner's wallet is recorded on that escrow.
+ * Staff retain their existing cross-merchant oversight.
+ */
+function hasParticipantAccess(
+  user: AuthUser,
+  row: EscrowRow & { merchant: { id: string; ownerUserId: string | null } },
+): boolean {
+  if (escrowParticipantRoles(user, row).length === 0) return false;
+  if (isStaff(user)) return true;
+  return !(
+    user.viaApiKey &&
+    user.scopedMerchantId !== null &&
+    user.scopedMerchantId !== row.merchantId
+  );
+}
+
+function canViewEscrow(
+  user: AuthUser,
+  row: EscrowRow & { merchant: { id: string; ownerUserId: string | null } },
+): boolean {
+  return canAccessMerchant(user, row.merchant) || hasParticipantAccess(user, row);
+}
+
+/**
+ * Mirrors EscrowManager: payer/arbiter release at any time, payee claims at
+ * or after releaseAt, payer refunds before releaseAt, arbiter refunds at any
+ * time, payer/payee dispute, and the recorded arbiter resolves a dispute.
+ * Staff may also request a resolve intent for the recorded arbiter to sign.
+ */
+function allowedEscrowActions(
+  user: AuthUser,
+  row: EscrowRow,
+  now: Date = new Date(),
+): EscrowAction[] {
+  if (!row.contractEscrowId) return [];
+  const roles = escrowParticipantRoles(user, row);
+  const actions: EscrowAction[] = [];
+  if (row.status === "FUNDED") {
+    if (
+      roles.includes("PAYER") ||
+      roles.includes("ARBITER") ||
+      (roles.includes("PAYEE") && now.getTime() >= row.releaseAt.getTime())
+    ) {
+      actions.push("release");
+    }
+    if (
+      roles.includes("ARBITER") ||
+      (roles.includes("PAYER") && now.getTime() < row.releaseAt.getTime())
+    ) {
+      actions.push("refund");
+    }
+    if (roles.includes("PAYER") || roles.includes("PAYEE")) actions.push("dispute");
+  }
+  if (row.status === "DISPUTED" && (roles.includes("ARBITER") || isStaff(user))) {
+    actions.push("resolve");
+  }
+  return actions;
+}
+
+function toEscrow(user: AuthUser, row: EscrowRow): EscrowRecord {
   return {
     id: row.id,
     merchantId: row.merchantId,
@@ -82,6 +161,8 @@ function toEscrow(row: EscrowRow): EscrowRecord {
     status: row.status as EscrowRecord["status"],
     contractEscrowId: row.contractEscrowId?.toString() ?? null,
     createdAt: row.createdAt.toISOString(),
+    viewerRoles: escrowParticipantRoles(user, row),
+    allowedActions: allowedEscrowActions(user, row),
   };
 }
 
@@ -135,7 +216,7 @@ export class EscrowsService {
       releaseAt: Math.floor(input.releaseAt.getTime() / 1000),
     });
     await this.audit.record(user, "escrow.created", "Escrow", row.id, { amount: input.amount });
-    return { escrow: toEscrow(row), transaction };
+    return { escrow: toEscrow(user, row), transaction };
   }
 
   async list(
@@ -143,92 +224,58 @@ export class EscrowsService {
     query: { merchantId?: string; status?: string; limit?: number; cursor?: string },
   ): Promise<{ items: EscrowRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
-    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    const baseWhere: Prisma.EscrowWhereInput = {
-      ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-      ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
-      ...(staff
-        ? {}
-        : user.viaApiKey
-          ? { merchantId: user.scopedMerchantId ?? "__no_merchant_scope__" }
-          : {
-              OR: [
-                { merchant: { ownerUserId: user.id } },
-                ...(user.stellarAddress
-                  ? [
-                      { payerAddress: user.stellarAddress },
-                      { payeeAddress: user.stellarAddress },
-                      { arbiterAddress: user.stellarAddress },
-                    ]
-                  : []),
-              ],
-            }),
-    };
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.escrow.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
+    const staff = isStaff(user);
+    const merchantScope = user.viaApiKey && user.scopedMerchantId
+      ? { merchant: { id: user.scopedMerchantId } }
+      : { merchant: { ownerUserId: user.id } };
+    const participantScope = user.stellarAddress
+      ? {
+          OR: [
+            { payerAddress: user.stellarAddress },
+            { payeeAddress: user.stellarAddress },
+            { arbiterAddress: user.stellarAddress },
+          ],
+          // Participant access must not widen a merchant-scoped API key.
+          ...(user.viaApiKey && user.scopedMerchantId
+            ? { merchantId: user.scopedMerchantId }
+            : {}),
+        }
+      : null;
     const rows = await this.prisma.escrow.findMany({
-      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.EscrowWhereInput,
+      where: {
+        ...(query.merchantId ? { merchantId: query.merchantId } : {}),
+        ...(query.status ? { status: query.status as EscrowRecord["status"] } : {}),
+        ...(staff
+          ? {}
+          : { OR: participantScope ? [merchantScope, participantScope] : [merchantScope] }),
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
     });
-    const items = rows.slice(0, limit).map(toEscrow);
-    return { items, nextCursor: nextPageCursor(rows, limit) };
+    const items = rows.slice(0, limit).map((row) => toEscrow(user, row));
+    return { items, nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null };
   }
 
   async get(user: AuthUser, id: string): Promise<EscrowRecord> {
     const row = await this.prisma.escrow.findUnique({ where: { id }, include: { merchant: true } });
-    if (!row) throw new NotFoundException("escrow not found");
-    if (!isEscrowParticipant(user, row)) requireMerchantAccess(user, row.merchant);
-    return toEscrow(row);
+    // Unrelated callers get the same response as a missing escrow so they
+    // cannot infer that another party's escrow exists.
+    if (!row || !canViewEscrow(user, row)) throw new NotFoundException("escrow not found");
+    return toEscrow(user, row);
   }
 
   /** Builds the wallet-signed action for an escrow transition. */
   async action(
     user: AuthUser,
     id: string,
-    action: "release" | "refund" | "dispute" | "resolve",
+    action: EscrowAction,
     resolveToPayee = true,
+    now: Date = new Date(),
   ): Promise<TransactionIntent> {
     const row = await this.prisma.escrow.findUnique({ where: { id }, include: { merchant: true } });
-    if (!row) throw new NotFoundException("escrow not found");
-    if (!isEscrowParticipant(user, row)) requireMerchantAccess(user, row.merchant);
+    if (!row || !canViewEscrow(user, row)) throw new NotFoundException("escrow not found");
     if (!row.contractEscrowId) throw new ConflictException("escrow has no on-chain id");
-
-    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    if (action === "resolve") {
-      if (row.status !== "DISPUTED") {
-        throw new ConflictException("escrow is not disputed");
-      }
-    } else if (row.status !== "FUNDED") {
-      throw new ConflictException("escrow is not funded");
-    }
-
-    let caller = user.stellarAddress ?? (staff ? row.arbiterAddress : null);
-    const released = Date.now() >= row.releaseAt.getTime();
-    const allowed = (actor: string | null): boolean => {
-      if (!actor) return false;
-      if (action === "release") {
-        return actor === row.payerAddress || actor === row.arbiterAddress || (actor === row.payeeAddress && released);
-      }
-      if (action === "refund") {
-        return (actor === row.payerAddress && !released) || actor === row.arbiterAddress;
-      }
-      if (action === "dispute") {
-        return actor === row.payerAddress || actor === row.payeeAddress;
-      }
-      return actor === row.arbiterAddress;
-    };
-    if (!allowed(caller) && staff) {
-      caller =
-        action === "resolve" || action === "refund"
-          ? row.arbiterAddress
-          : row.payerAddress;
-    }
-    if (!caller || !allowed(caller)) {
-      throw new ForbiddenException(`not authorized to ${action} this escrow`);
-    }
-
+    const { caller, actorRole } = this.authorizeAction(user, row, action, now);
     const intent =
       action === "release"
         ? await this.soroban.releaseEscrowIntent(caller, row.contractEscrowId)
@@ -238,8 +285,62 @@ export class EscrowsService {
             ? await this.soroban.disputeEscrowIntent(caller, row.contractEscrowId)
             : await this.soroban.resolveEscrowIntent(caller, row.contractEscrowId, resolveToPayee);
     if (!intent) throw new ConflictException("unable to build escrow transaction");
-    await this.audit.record(user, `escrow.${action}`, "Escrow", id, {});
+    await this.audit.record(user, `escrow.${action}`, "Escrow", id, {
+      action,
+      actorRole,
+      callerAddress: caller,
+      ...(action === "resolve" ? { resolveToPayee } : {}),
+    });
     return intent;
+  }
+
+  private authorizeAction(
+    user: AuthUser,
+    row: EscrowRow,
+    action: EscrowAction,
+    now: Date,
+  ): { caller: string; actorRole: EscrowParticipantRole | "STAFF" } {
+    const roles = escrowParticipantRoles(user, row);
+    const caller = user.stellarAddress;
+    if (action === "resolve") {
+      if (row.status !== "DISPUTED") {
+        throw new ConflictException("only a disputed escrow can be resolved");
+      }
+      if (caller && roles.includes("ARBITER")) return { caller, actorRole: "ARBITER" };
+      if (isStaff(user)) {
+        // Staff oversight path: build the intent for the recorded arbiter,
+        // who must still sign it; the contract rejects any other signer.
+        return { caller: row.arbiterAddress, actorRole: "STAFF" };
+      }
+      throw new ForbiddenException("only the recorded arbiter or staff can resolve this escrow");
+    }
+
+    if (row.status !== "FUNDED") {
+      throw new ConflictException(`only a funded escrow can be ${action === "release" ? "released" : action === "refund" ? "refunded" : "disputed"}`);
+    }
+    if (!caller) {
+      throw new ForbiddenException("a linked wallet recorded on this escrow is required");
+    }
+    if (action === "release") {
+      if (roles.includes("PAYER")) return { caller, actorRole: "PAYER" };
+      if (roles.includes("ARBITER")) return { caller, actorRole: "ARBITER" };
+      if (roles.includes("PAYEE")) {
+        if (now.getTime() >= row.releaseAt.getTime()) return { caller, actorRole: "PAYEE" };
+        throw new ConflictException("payee can claim only at or after releaseAt");
+      }
+      throw new ForbiddenException("only the payer, arbiter, or payee after releaseAt can release this escrow");
+    }
+    if (action === "refund") {
+      if (roles.includes("ARBITER")) return { caller, actorRole: "ARBITER" };
+      if (roles.includes("PAYER")) {
+        if (now.getTime() < row.releaseAt.getTime()) return { caller, actorRole: "PAYER" };
+        throw new ConflictException("payer can refund only before releaseAt; after that only the arbiter can refund");
+      }
+      throw new ForbiddenException("only the payer before releaseAt or the arbiter can refund this escrow");
+    }
+    if (roles.includes("PAYER")) return { caller, actorRole: "PAYER" };
+    if (roles.includes("PAYEE")) return { caller, actorRole: "PAYEE" };
+    throw new ForbiddenException("only the payer or payee can dispute this escrow");
   }
 }
 
@@ -289,7 +390,6 @@ export class EscrowsController {
     return this.escrows.action(user, id, "dispute");
   }
 
-  @Roles("OPERATOR")
   @Post(":id/resolve")
   resolve(
     @CurrentUser() user: AuthUser,
@@ -322,6 +422,39 @@ type RefundRow = {
   createdAt: Date;
   decidedAt: Date | null;
 };
+
+/**
+ * Refund access rule: staff see every refund, merchant owners and scoped API
+ * keys see refunds of merchants they can access, and a JWT-authenticated
+ * wallet sees refunds paid from its own address. API-key callers never gain
+ * payer visibility outside their merchant scope.
+ */
+export function canAccessRefund(
+  user: AuthUser,
+  refund: Pick<RefundRow, "payerAddress">,
+  merchant: { id: string; ownerUserId: string | null },
+): boolean {
+  if (canAccessMerchant(user, merchant)) return true;
+  return (
+    !user.viaApiKey && user.stellarAddress !== null && user.stellarAddress === refund.payerAddress
+  );
+}
+
+/** Prisma filter that limits a non-staff refund list to the caller's scope. */
+export function refundListScope(user: AuthUser): Prisma.RefundWhereInput {
+  const staff = user.role === "ADMIN" || user.role === "OPERATOR";
+  if (staff) return {};
+  if (user.viaApiKey) {
+    return user.scopedMerchantId
+      ? { merchantId: user.scopedMerchantId }
+      : { merchant: { ownerUserId: user.id } };
+  }
+  const scopes: Prisma.RefundWhereInput[] = [{ merchant: { ownerUserId: user.id } }];
+  if (user.stellarAddress) {
+    scopes.push({ payerAddress: user.stellarAddress });
+  }
+  return { OR: scopes };
+}
 
 function toRefund(row: RefundRow, token: string): RefundRecord {
   return {
@@ -385,27 +518,32 @@ export class RefundsService {
     query: { merchantId?: string; status?: string; limit?: number; cursor?: string },
   ): Promise<{ items: RefundRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
-    const staff = user.role === "ADMIN" || user.role === "OPERATOR";
-    const baseWhere: Prisma.RefundWhereInput = {
-      ...(query.merchantId ? { merchantId: query.merchantId } : {}),
-      ...(query.status ? { status: query.status as RefundRecord["status"] } : {}),
-      ...(staff
-        ? {}
-        : user.viaApiKey
-          ? { merchantId: user.scopedMerchantId ?? "__no_merchant_scope__" }
-          : { merchant: { ownerUserId: user.id } }),
-    };
-    const anchor = await resolvePageCursor(query.cursor, (id) =>
-      this.prisma.refund.findUnique({ where: { id }, select: { id: true, createdAt: true } }),
-    );
     const rows = await this.prisma.refund.findMany({
-      where: withCursor(baseWhere as Record<string, unknown>, anchor) as Prisma.RefundWhereInput,
+      where: {
+        AND: [
+          ...(query.merchantId ? [{ merchantId: query.merchantId }] : []),
+          ...(query.status ? [{ status: query.status as RefundRecord["status"] }] : []),
+          refundListScope(user),
+        ],
+      },
       include: { payment: { select: { token: true } } },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
     });
     const items = rows.slice(0, limit).map((row) => toRefund(row, row.payment.token));
     return { items, nextCursor: nextPageCursor(rows, limit) };
+  }
+
+  async get(user: AuthUser, id: string): Promise<RefundRecord> {
+    const row = await this.prisma.refund.findUnique({
+      where: { id },
+      include: { merchant: true, payment: { select: { token: true } } },
+    });
+    if (!row) throw new NotFoundException("refund not found");
+    if (!canAccessRefund(user, row, row.merchant)) {
+      throw new ForbiddenException("refund access denied");
+    }
+    return toRefund(row, row.payment.token);
   }
 
   /**
@@ -569,6 +707,11 @@ export class RefundsController {
       limit: query.limit ? Number(query.limit) : undefined,
       cursor: query.cursor,
     });
+  }
+
+  @Get(":id")
+  get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.refunds.get(user, id);
   }
 
   @Post(":id/intent")
