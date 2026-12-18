@@ -38,6 +38,7 @@ import {
   type AuthUser,
 } from "../common";
 import { ApiRoute } from "../openapi";
+import { txWaitMs } from "../tx-wait";
 
 type PaymentRow = {
   id: string;
@@ -280,7 +281,7 @@ export class PaymentsService {
       throw new ConflictException("merchant has no on-chain registry id");
     }
 
-    const outcome = await this.soroban.gateway.awaitTransaction(txHash, 60_000);
+    const outcome = await this.soroban.gateway.awaitTransaction(txHash, txWaitMs());
     if (outcome.status !== "SUCCESS") {
       if (outcome.status === "FAILED") {
         await createNotification(this.prisma, {

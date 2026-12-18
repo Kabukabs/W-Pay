@@ -394,6 +394,21 @@ describe("SorobanService", () => {
       await expect(service.submit(envelope())).resolves.toMatchObject({ status: "NOT_FOUND" });
     });
 
+    it("marks a wait that ran out as pending and keeps the hash", async () => {
+      gateway.awaitTransaction.mockResolvedValueOnce({ status: "NOT_FOUND" });
+      await expect(service.submit(envelope())).resolves.toEqual({
+        hash: "deadbeef",
+        status: "NOT_FOUND",
+        pending: true,
+      });
+    });
+
+    it("waits less than the serverless function limit", async () => {
+      await service.submit(envelope());
+      const [, waitMs] = gateway.awaitTransaction.mock.calls.at(-1) as [string, number];
+      expect(waitMs).toBeLessThan(30_000);
+    });
+
     it("rejects a submission that is not a transaction envelope", async () => {
       await expect(service.submit("signed-xdr")).rejects.toBeInstanceOf(BadRequestException);
       expect(gateway.submit).not.toHaveBeenCalled();

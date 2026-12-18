@@ -1232,7 +1232,7 @@ typed client methods.
 
 - **Auth:** Public (the network validates the transaction signatures).
 - **Body:** local `SubmitSchema` — `xdr` (required string, 32–100,000 chars) containing a signed Stellar/Soroban transaction envelope for the configured network.
-- **Success:** `201` — `{ "hash": string, "status": "SUCCESS" | "FAILED" | "NOT_FOUND", "ledger"?: number, "returnValue"?: unknown }`. Submits and waits up to 60 seconds for a final ledger outcome; never reports an optimistic success. The SDK's `TransactionSubmitResult` also exposes `latestLedger?: number` as an alias of `ledger`, populated when `ledger` is present, matching `SorobanGateway.submit`'s `SubmitResult`.
+- **Success:** `201` — `{ "hash": string, "status": "SUCCESS" | "FAILED" | "NOT_FOUND", "pending"?: true, "ledger"?: number, "returnValue"?: unknown }`. Submits and waits for a final ledger outcome for at most `SOROBAN_TX_WAIT_MS` (default and ceiling 25 seconds, under the 30 second function limit in `apps/api/vercel.json`); never reports an optimistic success. If the wait runs out the response is `status: "NOT_FOUND"` with `pending: true` and the `hash`: the transaction may still settle, so check that hash again and do not submit the envelope a second time. The SDK's `TransactionSubmitResult` also exposes `latestLedger?: number` as an alias of `ledger`, populated when `ledger` is present, matching `SorobanGateway.submit`'s `SubmitResult`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`invalid signed transaction envelope`).
 - **SDK:** [`api.transactions.submit(xdr, options?)`](../packages/sdk/src/api.ts).
 

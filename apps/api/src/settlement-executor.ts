@@ -1,6 +1,7 @@
 import type { xdr } from "@stellar/stellar-sdk";
 import { calls, scv, type WalletSigner } from "@wpay/sdk";
 import type { SorobanService } from "./soroban.service";
+import { txWaitMs } from "./tx-wait";
 
 export type OnChainSettlementStatus = "OPEN" | "CLOSED" | "EXECUTED" | "CANCELLED";
 
@@ -362,7 +363,7 @@ export class SorobanSettlementExecutor implements SettlementExecutor {
       networkPassphrase: this.soroban.gateway.networkPassphrase,
     });
     const submitted = await this.soroban.gateway.submit(signed.signedTxXdr);
-    const outcome = await this.soroban.gateway.awaitTransaction(submitted.hash, 60_000);
+    const outcome = await this.soroban.gateway.awaitTransaction(submitted.hash, txWaitMs());
     if (outcome.status !== "SUCCESS") {
       throw new SettlementExecutionError(
         `settlementManager.${call.method} ended as ${outcome.status} (${submitted.hash})`,

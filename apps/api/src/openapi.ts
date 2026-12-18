@@ -701,6 +701,7 @@ const TRANSACTION_SUBMIT_RESULT = object(
   {
     hash: { type: "string" },
     status: { type: "string", enum: ["SUCCESS", "FAILED", "NOT_FOUND"] },
+    pending: { type: "boolean", enum: [true] },
     ledger: { type: "integer" },
     returnValue: { nullable: true },
   },
