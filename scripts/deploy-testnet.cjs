@@ -16,6 +16,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { execFileSync } = require("node:child_process");
 const {
   Address,
   BASE_FEE,
@@ -28,7 +29,16 @@ const {
 } = require("@stellar/stellar-sdk");
 
 const ROOT = path.resolve(__dirname, "..");
-const WASM_DIR = path.join(ROOT, "packages/contracts/target/wasm32v1-none/release");
+function arg(name, argv = process.argv) {
+  const index = argv.indexOf(name);
+  return index === -1 ? undefined : argv[index + 1];
+}
+const WASM_DIR = path.resolve(
+  ROOT,
+  arg("--wasm-dir") ??
+    process.env.WASM_DIR ??
+    "packages/contracts/target/wasm32v1-none/release",
+);
 const OUT_FILE = path.resolve(ROOT, process.env.DEPLOYMENTS_FILE ?? "deployments/testnet.json");
 const SECRET_FILE = path.resolve(ROOT, process.env.SECRET_FILE ?? ".env.testnet.local");
 const RPC_URL = process.env.STELLAR_RPC_URL ?? "https://soroban-testnet.stellar.org";
@@ -114,6 +124,18 @@ async function lookupContractInstance(
     }
   }
   throw lastError;
+}
+
+function commandOutput(command, args) {
+  try {
+    return execFileSync(command, args, {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
 }
 
 function loadSecret() {
@@ -305,6 +327,12 @@ async function main() {
   existing.deployer = keypair.publicKey();
   existing.deployedAt = existing.deployedAt ?? new Date().toISOString();
   existing.contracts = existing.contracts ?? {};
+  existing.toolchain = existing.toolchain ?? {
+    target: "wasm32v1-none",
+    rustc: commandOutput("rustc", ["--version"]),
+    cargo: commandOutput("cargo", ["--version"]),
+  };
+  existing.sourceCommit = existing.sourceCommit ?? commandOutput("git", ["rev-parse", "HEAD"]);
 
   await deployContracts({
     server,

@@ -46,13 +46,20 @@ sha256sum packages/contracts/target/wasm32v1-none/release/*.wasm
 ### Testnet (automated, idempotent)
 
 ```bash
-SOROBAN_SOURCE_SECRET=S... node scripts/deploy-testnet.cjs
+NODE_PATH=apps/api/node_modules \
+SOROBAN_SOURCE_SECRET=S... \
+DEPLOYMENTS_FILE=deployments/testnet-YYYY-MM-DD.json \
+  node scripts/deploy-testnet.cjs --wasm-dir packages/contracts/target/wasm32v1-none/release
 node scripts/e2e-testnet.cjs
 ```
 
-The deployer writes `deployments/testnet.json` with contract ids, upload/create
-transaction hashes and WASM hashes, and resumes by verifying existing contract
-data against the RPC. When resuming:
+The deployer writes `DEPLOYMENTS_FILE` (default `deployments/testnet.json`) with
+contract ids, upload/create transaction hashes, WASM hashes, toolchain and
+source commit, and resumes by verifying existing contract data against the RPC.
+Use a new dated record for changed contracts; do not overwrite prior records.
+The current source-matched record is `deployments/testnet-2026-12-18.json`.
+For the full lifecycle run see `scripts/e2e-lifecycle-testnet.cjs` in this
+record's Testnet verification section. When resuming:
 
 - **Matching WASM hash:** the recorded contract is skipped.
 - **Mismatched WASM hash:** the script fails closed and refuses to overwrite the

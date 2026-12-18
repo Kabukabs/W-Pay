@@ -3,6 +3,13 @@
 Base URL: `${API_PUBLIC_URL}/v1` (local default `http://localhost:4000/v1`). Request
 and response bodies are JSON unless noted.
 
+The current source-matched Testnet contract ids (built = recorded = on-chain
+WASM hash) are in `deployments/testnet-2026-12-18.json`; configure them in
+`CONTRACT_*_ID` for the API. The hosted API still has the original 2026-11-12
+contract ids and older build until its environment is updated and redeployed.
+
+## Hosted status
+
 The hosted deployment has 7 migrations applied; migrations
 `0008_settlement_automation`, `0009_payment_links`,
 `0010_notification_events`, `0010_refresh_token_rotated_at`,

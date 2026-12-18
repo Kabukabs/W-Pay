@@ -1,4 +1,38 @@
-# Deployment Verification — 2026-12-04
+# Deployment Verification — 2026-12-04 (updated 2026-12-18)
+
+## Update — 2026-12-18: source-matched Testnet deployment
+
+A new source-matched deployment record was created:
+[`deployments/testnet-2026-12-18.json`](../deployments/testnet-2026-12-18.json).
+All 16 contracts were rebuilt from commit `8c6ce7a` with `rustc 1.100.1`
+(`wasm32v1-none`) and redeployed with a throwaway Friendbot key; the old
+2026-11-12 and 2026-11-22 records were not modified.
+
+The fail-closed verifier ran with `--record deployments/testnet-2026-12-18.json
+--wasm-dir packages/contracts/target/wasm32v1-none/release` and returned
+`verified 16/16 recorded contracts against testnet` (latest ledger `6319937`):
+network identity matched on RPC and Horizon, every on-chain WASM hash equalled
+the recorded hash and the locally built artifact, and every upload/create
+transaction succeeded. Record:
+[`deployments/testnet-2026-12-18-verification.json`](../deployments/testnet-2026-12-18-verification.json).
+
+Fresh live evidence is recorded in
+[`deployments/testnet-2026-12-18-lifecycle-e2e.json`](../deployments/testnet-2026-12-18-lifecycle-e2e.json):
+merchant suspend/reactivate (`approve` event), invoice payment with memo
+binding, direct checkout-path payment with invoice memo, net-cap refund
+rejections and `PartiallyRefunded`/`Refunded` statuses, refund rejection,
+escrow release/dispute/resolve, subscription subscribe/charge/cancel and
+settlement create/execute. The local API build against scratch PostgreSQL 16
+and Redis 7 confirmed the memo-bound checkout payment as `PAID`/`SETTLED` and
+rejected a wrong-memo control with `400`; see
+[`deployments/testnet-2026-12-18-api-confirmation.json`](../deployments/testnet-2026-12-18-api-confirmation.json)
+and [TESTNET_VERIFICATION.md](TESTNET_VERIFICATION.md#source-matched-rebuild-and-lifecycle-verification-2026-12-18).
+
+The hosted API/Neon deployment remains stale and still uses the original
+2026-11-12 contract ids; the owner must update `CONTRACT_*_ID` from the new
+record and redeploy. The 2026-12-04 record below is kept as written.
+
+## 2026-12-04 record
 
 This record covers **read-only** verification of the hosted API and the 16
 recorded Stellar Testnet contracts. No deployment, migration or transaction was
@@ -75,11 +109,10 @@ passphrase matched. For every contract the verifier checked that:
 Dated machine-readable record: `deployments/testnet-verification-2026-12-04.json`.
 Original record `deployments/testnet.json` was not modified.
 
-**Boundary:** this proves the deployed instances match the *deployment record*.
-It does not prove the deployed WASM matches the current Rust source. The three
-contracts changed after the 2026-11-30 rebuild (PaymentRouter, RefundManager,
-MerchantRegistry) need a Rust build and redeploy. `verify-testnet-deployments.cjs
---wasm-dir <release-dir>` performs that comparison when artifacts exist.
+**Boundary (as of 2026-12-04):** this proves the deployed instances match the
+*deployment record*. It did not prove the deployed WASM matched the current Rust
+source at that date. The 2026-12-18 update above resolves that for the new
+record by rebuilding with Rust and verifying with `--wasm-dir`.
 
 ## 3. Testnet transaction evidence (re-checked)
 
@@ -107,6 +140,7 @@ These are Testnet transactions. They are not evidence of Mainnet behaviour.
 
 - Hosted database migration count (no credentials).
 - Hosted route behaviour after redeploy (not deployed).
-- Deployed contracts vs current source (no Rust artifacts).
+- Deployed contracts vs current source (resolved for the 2026-12-18 record
+  above; not applicable to the historical 2026-11-12 record).
 - Web frontend deployment of the new QR/SEP-1 change (not deployed).
 - Mainnet anything.

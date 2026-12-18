@@ -24,8 +24,13 @@ assurance-related, not missing product code:
 
 1. The hosted API/database is still the pre-automation build: migrations `0008`
    and `0009` are not applied and the new routes return `404`.
-2. Three rebuilt contracts (PaymentRouter, RefundManager, MerchantRegistry) have
-   not been redeployed, because this environment has no Rust toolchain.
+2. ~~Three rebuilt contracts (PaymentRouter, RefundManager, MerchantRegistry)
+   have not been redeployed, because this environment has no Rust toolchain.~~
+   **Updated 2026-12-18:** all 16 contracts were rebuilt with Rust 1.100.1 and
+   redeployed in `deployments/testnet-2026-12-18.json`; the verifier proved
+   built = recorded = on-chain hashes 16/16 and lifecycle evidence was recorded.
+   The hosted API still needs `CONTRACT_*_ID` updated to the new record and a
+   redeploy.
 3. No multisig/hardware-key ceremony has been executed; the settlement operator
    is a single hot key.
 4. No production backup has run (owner secrets absent); only a local encrypted
@@ -40,10 +45,10 @@ assurance-related, not missing product code:
 | --- | --- | --- |
 | 7 migrations hosted, 8 in repo | README (2026-11-22) | **Stale.** Repo has 9 (`0008_settlement_automation`, `0009_payment_links`); hosted still has 7. |
 | 291 TypeScript tests | README (2026-11-30) | **Updated.** 320 passed, 2 skipped on 2026-12-04 with real Postgres/Redis; new money invariants and SDK/payment-link tests are included. |
-| 140 Rust tests | `docs/AUDIT.md`, `docs/V2_GAP_ANALYSIS.md` | **Contradicts README's 157.** Source contains 153 `#[test]` attributes. The Rust suite was not run here (no `cargo`); neither count is re-verified. |
+| 140 Rust tests | `docs/AUDIT.md`, `docs/V2_GAP_ANALYSIS.md` | **Updated 2026-12-18:** `cargo test` ran 165 tests, 0 failed with Rust 1.100.1; fmt/clippy/fixtures pass. |
 | No live Testnet settlement batch | ROADMAP | **Incorrect.** A supervised local API worker executed window `4` on 2026-11-22 (4 `SUCCESS` transactions); it is not a hosted run. ROADMAP corrected. |
 | `/v1/assets` and payment links deployed | implied by latest commit | **False for hosted.** Both return `404` on `wpay-api-six.vercel.app` on 2026-12-04. |
-| 16 contracts deployed and hashes match | DEPLOYMENTS.md | **Verified against deployment records.** On-chain WASM hashes match all 16 recorded hashes. A rebuild of current source could not be compared (no Rust). |
+| 16 contracts deployed and hashes match | DEPLOYMENTS.md | **Updated 2026-12-18:** rebuilt with Rust 1.100.1 and redeployed; built = recorded = on-chain hashes 16/16 (`deployments/testnet-2026-12-18-verification.json`). |
 
 ## 2. Evidence ledger (2026-12-04)
 
