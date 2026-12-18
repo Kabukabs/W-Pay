@@ -14,6 +14,20 @@ hosted deployment, contract redeployment or audit that did not happen.
 
 ### Added
 
+- **2026-12-18** — Source-matched Testnet redeploy and lifecycle evidence
+  (#58). Rebuilt all 16 contracts with `rustc 1.100.1`/`wasm32v1-none`,
+  redeployed them into `deployments/testnet-2026-12-18.json`, and verified
+  built = recorded = on-chain WASM hashes 16/16 with the fail-closed verifier
+  (`--record` and `--wasm-dir` options). Added
+  `scripts/e2e-lifecycle-testnet.cjs` and recorded fresh Testnet evidence for
+  merchant reactivation, invoice/checkout memo payments, net-cap refunds with
+  partial/full/rejected statuses, escrow release/dispute/resolve, subscription
+  subscribe/charge/cancel, settlement create/execute and local API memo-binding
+  confirmation. The deploy script records toolchain/source commit and accepts
+  `--wasm-dir`. **Required operator action:** update hosted `CONTRACT_*_ID`
+  values from `deployments/testnet-2026-12-18.json` and redeploy the API to use
+  the source-matched contracts; old deployment records are preserved.
+
 - **2026-12-18** — Soroban RPC failover, OpenAPI validation, token-verified
   payment events, and timelocked treasury thresholds. Added multi-endpoint RPC
   configuration (`STELLAR_RPC_URLS`, `STELLAR_RPC_FALLBACK_URLS`) with bounded

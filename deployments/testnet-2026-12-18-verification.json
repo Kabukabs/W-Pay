@@ -1,0 +1,382 @@
+{
+  "checkedAt": "2026-12-18T19:49:08.127Z",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "horizonUrl": "https://horizon-testnet.stellar.org",
+  "network": "testnet",
+  "networkIdentity": {
+    "recordedNetwork": "testnet",
+    "expectedPassphrase": "Test SDF Network ; September 2015",
+    "rpcPassphrase": "Test SDF Network ; September 2015",
+    "horizonPassphrase": "Test SDF Network ; September 2015",
+    "rpcMatches": true,
+    "horizonMatches": true,
+    "endpointsAgree": true,
+    "ok": true,
+    "errors": []
+  },
+  "latestLedger": 6319937,
+  "deployedAt": "2026-12-18T19:46:11.917Z",
+  "deployer": {
+    "address": "GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL",
+    "exists": true
+  },
+  "wasmDir": "/workspaces/W-Pay/packages/contracts/target/wasm32v1-none/release",
+  "contracts": [
+    {
+      "contract": "paymentRouter",
+      "contractId": "CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA",
+      "recordedWasmSha256": "86711fddd9664eaf83a8ff0ef6807b968879c483eed60235be5b70e6a2beda0f",
+      "onChainWasmSha256": "86711fddd9664eaf83a8ff0ef6807b968879c483eed60235be5b70e6a2beda0f",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319904,
+        "hash": "bbdfcbc82b603cd3e84ab01b943283ee00aa2071800405186a18fbac071460be"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319905,
+        "hash": "584a82c24171bcfffee292d07d98dadd04e7461114e22d75984ba100e9935291"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "86711fddd9664eaf83a8ff0ef6807b968879c483eed60235be5b70e6a2beda0f"
+    },
+    {
+      "contract": "invoiceManager",
+      "contractId": "CBD5R2DKUQ4M4ALY5SICBP7LEGYD3FSXCLOZZXEFCFUQNVKBVCFWHDUX",
+      "recordedWasmSha256": "2778b96dcd4a4b52c290f844d4c1b54cf34ac9f7514e18ae5cf3fe56d3f0ee6c",
+      "onChainWasmSha256": "2778b96dcd4a4b52c290f844d4c1b54cf34ac9f7514e18ae5cf3fe56d3f0ee6c",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319906,
+        "hash": "93e5a8a954acb76349fface721dc2b51bedd744f33e4b38c07f56120942ae8b4"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319907,
+        "hash": "f50ef70b98276246b92fcdfc4e995a91581d744ca628f0d972d78997a5f39643"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "2778b96dcd4a4b52c290f844d4c1b54cf34ac9f7514e18ae5cf3fe56d3f0ee6c"
+    },
+    {
+      "contract": "escrowManager",
+      "contractId": "CDGZK7ZJNEHB3AACZAXNAGKYQVKQISZ5QBN7BWLGZ7IPPUGZMPMPNGRP",
+      "recordedWasmSha256": "19fae2e325bc7f94036e2f7f7c91e4525edac6fb44fe3fd4beafb82f02342c64",
+      "onChainWasmSha256": "19fae2e325bc7f94036e2f7f7c91e4525edac6fb44fe3fd4beafb82f02342c64",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319908,
+        "hash": "c1228e180ad286b29c979d2be3bd0a9519fbcbdcbf55c49ea91e79f6e87a8b62"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319909,
+        "hash": "6e9803d1f0b9a4c911c2f27fde0f6a31cdbe1e19dcf30b2e13934cb085f58dc3"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "19fae2e325bc7f94036e2f7f7c91e4525edac6fb44fe3fd4beafb82f02342c64"
+    },
+    {
+      "contract": "refundManager",
+      "contractId": "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S",
+      "recordedWasmSha256": "85f1c47b81f0e1f29820e5e8927409150d7bb9513afc03cfad5dce75ccf359c9",
+      "onChainWasmSha256": "85f1c47b81f0e1f29820e5e8927409150d7bb9513afc03cfad5dce75ccf359c9",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319910,
+        "hash": "57c52ec71b3f3735268a13190cf8f197ddde6350efa83922286769320ada14e7"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319911,
+        "hash": "4d1e3f87269f8121ce494414d8020b640a6c169926834aa43318aa563831e9c8"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "85f1c47b81f0e1f29820e5e8927409150d7bb9513afc03cfad5dce75ccf359c9"
+    },
+    {
+      "contract": "subscriptionManager",
+      "contractId": "CCSPD4LV3JTYKIALHD2BONAFCX4OCVVG7FGHJ5JZPHRVORVYYU4DDOFX",
+      "recordedWasmSha256": "58165289ca841eeeb3f1f5ebb8533f3a37cd01d2c15ddb2d4e432c423323e1a2",
+      "onChainWasmSha256": "58165289ca841eeeb3f1f5ebb8533f3a37cd01d2c15ddb2d4e432c423323e1a2",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319913,
+        "hash": "84751eb4299d863af682ccdf24128d54bb948d5c880fb1ecc6c6e29c6a7ea71f"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319914,
+        "hash": "1dcbdf519b54cf9d2e17bb3af18a999fea20228daf2369498a54951e45b8adf6"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "58165289ca841eeeb3f1f5ebb8533f3a37cd01d2c15ddb2d4e432c423323e1a2"
+    },
+    {
+      "contract": "settlementManager",
+      "contractId": "CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM",
+      "recordedWasmSha256": "39e90d5414262200e0f71509bde0b410ae3b0149c6927b24992a0bd3adc639c1",
+      "onChainWasmSha256": "39e90d5414262200e0f71509bde0b410ae3b0149c6927b24992a0bd3adc639c1",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319915,
+        "hash": "d0204cfa0e20d635d6413c3d74e46c9822ba3cb1fec3cc831387a1287fbda965"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319916,
+        "hash": "c137749ec923d6c4d5cefec894b445bf4b2d1024d2c26a6bf5ba3204433bce2b"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "39e90d5414262200e0f71509bde0b410ae3b0149c6927b24992a0bd3adc639c1"
+    },
+    {
+      "contract": "merchantRegistry",
+      "contractId": "CA4YQUFEAZYSYLQADXNFUNGPSWMH3A5OZSZ65UD7JQQV3EB6VERDCMAT",
+      "recordedWasmSha256": "7c47b7fbcb939c22baadf8e5a23a4a3f84a25c3c8132003fbac3ca4f20b9d647",
+      "onChainWasmSha256": "7c47b7fbcb939c22baadf8e5a23a4a3f84a25c3c8132003fbac3ca4f20b9d647",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319917,
+        "hash": "6cd0fbf9db73eab81a8b71d69b4e62a47b7f243232b78341bb2388760ee0e495"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319918,
+        "hash": "00095b3b310dc274ba7643f57be1c3485d1444a592f9534de3398ce2a111acd1"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "7c47b7fbcb939c22baadf8e5a23a4a3f84a25c3c8132003fbac3ca4f20b9d647"
+    },
+    {
+      "contract": "treasuryVault",
+      "contractId": "CBNM3YSGK4APVETKBYTFVLPJXWVPWV6Y46L6WHEXPIFNWVKJU65QCBZX",
+      "recordedWasmSha256": "21f93dbcbd61d28aa00fcec4d269c820ed27a2a5bf754a0622787b4ca01fa3e8",
+      "onChainWasmSha256": "21f93dbcbd61d28aa00fcec4d269c820ed27a2a5bf754a0622787b4ca01fa3e8",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319919,
+        "hash": "6fcc51ebaaea2fc8ad3541db626db3c6d4f967f16e13da7aac7d3044fc5e4d71"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319920,
+        "hash": "856824a37575fa202604aea57c4835ebc66fdbf00e358209d32ccde559b8f209"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "21f93dbcbd61d28aa00fcec4d269c820ed27a2a5bf754a0622787b4ca01fa3e8"
+    },
+    {
+      "contract": "feeManager",
+      "contractId": "CC3NYXVF23O5WUUFHJRGPJOXL6LZCSIMLM5QF7PUSOA7OBESLDIZLFFS",
+      "recordedWasmSha256": "25124f6da88b1479f56b1a7bb43a2aacd399c2ac9ee1faf5ae7be1208789c602",
+      "onChainWasmSha256": "25124f6da88b1479f56b1a7bb43a2aacd399c2ac9ee1faf5ae7be1208789c602",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319921,
+        "hash": "899338aee9ce187638dbc1c72268defc9bdd7b3d52175c1cbcdf37e6efdfae8d"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319922,
+        "hash": "e19a87cc1594b8515473a7361e035237f58277a9b68b1722ab7eab2f5cbcc13d"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "25124f6da88b1479f56b1a7bb43a2aacd399c2ac9ee1faf5ae7be1208789c602"
+    },
+    {
+      "contract": "configurationManager",
+      "contractId": "CBRFEQI33C6THU6LEPRADT2S2PV53LCBCEM4AVPB42PQ3FDLSQJJHBVM",
+      "recordedWasmSha256": "6f2e7660767ac0f2f97f8dec25c930209078f344cd1cb28c2a159fbe48fe43a7",
+      "onChainWasmSha256": "6f2e7660767ac0f2f97f8dec25c930209078f344cd1cb28c2a159fbe48fe43a7",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319923,
+        "hash": "0bfb4e4b026322aa71004d4905a0299548bbf569d71f8dcfc69ad0aac64555cf"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319924,
+        "hash": "7975e6ef68d99aff28f4c1e1c08bfce188a9dba47e6cba4d24d8796ec7dcaf5c"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "6f2e7660767ac0f2f97f8dec25c930209078f344cd1cb28c2a159fbe48fe43a7"
+    },
+    {
+      "contract": "emergencyPause",
+      "contractId": "CD3MPQY5K6OIL2NYOXULP3EZXG2WSGOBIHEWYZTQ6GLZKFOPLVJLYKTE",
+      "recordedWasmSha256": "0858c3cfbea478332988c84149c74c727d7c6821582735a512e8f4852e927818",
+      "onChainWasmSha256": "0858c3cfbea478332988c84149c74c727d7c6821582735a512e8f4852e927818",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319925,
+        "hash": "a234ba28c5ae351ecde7d1db84230703e26f6aa59ffe09847134cf22502b94db"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319926,
+        "hash": "5f54c7b1e620d7ec2cb7411ca18f17a7dc4ff59a883f8cebee59181b07f498a4"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "0858c3cfbea478332988c84149c74c727d7c6821582735a512e8f4852e927818"
+    },
+    {
+      "contract": "roleManager",
+      "contractId": "CCGACEEWFPEQLVY7WFIOQ6ZMNM5FZ4W2SAW3KPXORWZFJXZTQDPZ2WGO",
+      "recordedWasmSha256": "41e97df17dd98a093f70aa0790bcce6bd882fb3e783ac13b30610dabddb4003c",
+      "onChainWasmSha256": "41e97df17dd98a093f70aa0790bcce6bd882fb3e783ac13b30610dabddb4003c",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319927,
+        "hash": "e20fed1dabb352e7eca90ae61a6a5cd69467fb2598045edcd109aff643ba66d7"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319928,
+        "hash": "657ad0d562778a85fa38028575f5bb39928e3df153a31d957b47e227bf37ed42"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "41e97df17dd98a093f70aa0790bcce6bd882fb3e783ac13b30610dabddb4003c"
+    },
+    {
+      "contract": "upgradeManager",
+      "contractId": "CBXTJLVGKA6SETJUHA7WA2JDLR7D6LQGOAVUXYNUZMD6CBRWOCMPPF7T",
+      "recordedWasmSha256": "27fb6206e46bb6b73ef4aab5d3ca620feedd48071056b442dfe967513aad22fc",
+      "onChainWasmSha256": "27fb6206e46bb6b73ef4aab5d3ca620feedd48071056b442dfe967513aad22fc",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319929,
+        "hash": "ba9f0db573b8a7ea1a8546c4d3c33e475ea97516879f0344e9e159b13f8bd66a"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319930,
+        "hash": "f4fbf6edef315f2ff1fbe30859c06bad478e118a8b45cb91db89657cfb6a1dc1"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "27fb6206e46bb6b73ef4aab5d3ca620feedd48071056b442dfe967513aad22fc"
+    },
+    {
+      "contract": "priceOracle",
+      "contractId": "CBIXV3UWIC3SUHISNDMEIHBDZLIG475ASSLGBDSJRO2PPFKW3I2ISS75",
+      "recordedWasmSha256": "490629d70b5ec11caf5fbefdb53fd47f94f8950da490cfd36d625c6c24929643",
+      "onChainWasmSha256": "490629d70b5ec11caf5fbefdb53fd47f94f8950da490cfd36d625c6c24929643",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319931,
+        "hash": "9f95799af1045762e6ed42b4d49dfb39b32491d0bb664e18e5a715144a80b23c"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319932,
+        "hash": "df9ab4ffcb8f41dbdab6fd058e39901521f04cf2aba0c4f9e67aed163ffbadc3"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "490629d70b5ec11caf5fbefdb53fd47f94f8950da490cfd36d625c6c24929643"
+    },
+    {
+      "contract": "governance",
+      "contractId": "CCHVQRRHS3LPRERVNL6OADGFQDPDMGTF2C2DL7RPDULLW6YZRKKAAAS7",
+      "recordedWasmSha256": "49643592d37c03316d455a774068ea1027ed8e053fc8ec92ff99d3a4a1998fed",
+      "onChainWasmSha256": "49643592d37c03316d455a774068ea1027ed8e053fc8ec92ff99d3a4a1998fed",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319933,
+        "hash": "9ed79070b7b4e2074a62e12ee2768e87f4074b723bf3c5b5ebc645cabe4ea28d"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319934,
+        "hash": "e78eeb40dc8011ce958f18c5765a5b9377f109663d6ba5bd93d50222d979943b"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "49643592d37c03316d455a774068ea1027ed8e053fc8ec92ff99d3a4a1998fed"
+    },
+    {
+      "contract": "impactNft",
+      "contractId": "CAXMT2RZT2FKKJDFLQZD34ABO4OBB3POB3W5FVA3S5FT2ONR2MH37VJD",
+      "recordedWasmSha256": "7276bfecff381c43d4159b416076660133de19dde7c0a4a2807963e6b139c4e8",
+      "onChainWasmSha256": "7276bfecff381c43d4159b416076660133de19dde7c0a4a2807963e6b139c4e8",
+      "instance": "contractExecutableWasm",
+      "upload": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319935,
+        "hash": "5a809e0ad521842db883b0d07e8cd977464dba5d396ff108ca284fc7bb673fbc"
+      },
+      "create": {
+        "found": true,
+        "successful": true,
+        "ledger": 6319936,
+        "hash": "ef2de9027bfa1055018e38fb30c664877fbaabcbc98aaae706b4cf8cde4596b9"
+      },
+      "ok": true,
+      "problems": [],
+      "builtWasmSha256": "7276bfecff381c43d4159b416076660133de19dde7c0a4a2807963e6b139c4e8"
+    }
+  ],
+  "contractsChecked": 16,
+  "failures": 0,
+  "ok": true,
+  "record": "deployments/testnet-2026-12-18.json"
+}

@@ -1,0 +1,126 @@
+{
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "deployedAt": "2026-12-18T19:46:11.917Z",
+  "deployer": "GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL",
+  "contracts": {
+    "paymentRouter": {
+      "contractId": "CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA",
+      "wasmSha256": "86711fddd9664eaf83a8ff0ef6807b968879c483eed60235be5b70e6a2beda0f",
+      "uploadTxHash": "bbdfcbc82b603cd3e84ab01b943283ee00aa2071800405186a18fbac071460be",
+      "createTxHash": "584a82c24171bcfffee292d07d98dadd04e7461114e22d75984ba100e9935291",
+      "deployedAt": "2026-12-18T19:46:20.971Z"
+    },
+    "invoiceManager": {
+      "contractId": "CBD5R2DKUQ4M4ALY5SICBP7LEGYD3FSXCLOZZXEFCFUQNVKBVCFWHDUX",
+      "wasmSha256": "2778b96dcd4a4b52c290f844d4c1b54cf34ac9f7514e18ae5cf3fe56d3f0ee6c",
+      "uploadTxHash": "93e5a8a954acb76349fface721dc2b51bedd744f33e4b38c07f56120942ae8b4",
+      "createTxHash": "f50ef70b98276246b92fcdfc4e995a91581d744ca628f0d972d78997a5f39643",
+      "deployedAt": "2026-12-18T19:46:31.516Z"
+    },
+    "escrowManager": {
+      "contractId": "CDGZK7ZJNEHB3AACZAXNAGKYQVKQISZ5QBN7BWLGZ7IPPUGZMPMPNGRP",
+      "wasmSha256": "19fae2e325bc7f94036e2f7f7c91e4525edac6fb44fe3fd4beafb82f02342c64",
+      "uploadTxHash": "c1228e180ad286b29c979d2be3bd0a9519fbcbdcbf55c49ea91e79f6e87a8b62",
+      "createTxHash": "6e9803d1f0b9a4c911c2f27fde0f6a31cdbe1e19dcf30b2e13934cb085f58dc3",
+      "deployedAt": "2026-12-18T19:46:42.007Z"
+    },
+    "refundManager": {
+      "contractId": "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S",
+      "wasmSha256": "85f1c47b81f0e1f29820e5e8927409150d7bb9513afc03cfad5dce75ccf359c9",
+      "uploadTxHash": "57c52ec71b3f3735268a13190cf8f197ddde6350efa83922286769320ada14e7",
+      "createTxHash": "4d1e3f87269f8121ce494414d8020b640a6c169926834aa43318aa563831e9c8",
+      "deployedAt": "2026-12-18T19:46:50.914Z"
+    },
+    "subscriptionManager": {
+      "contractId": "CCSPD4LV3JTYKIALHD2BONAFCX4OCVVG7FGHJ5JZPHRVORVYYU4DDOFX",
+      "wasmSha256": "58165289ca841eeeb3f1f5ebb8533f3a37cd01d2c15ddb2d4e432c423323e1a2",
+      "uploadTxHash": "84751eb4299d863af682ccdf24128d54bb948d5c880fb1ecc6c6e29c6a7ea71f",
+      "createTxHash": "1dcbdf519b54cf9d2e17bb3af18a999fea20228daf2369498a54951e45b8adf6",
+      "deployedAt": "2026-12-18T19:47:06.346Z"
+    },
+    "settlementManager": {
+      "contractId": "CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM",
+      "wasmSha256": "39e90d5414262200e0f71509bde0b410ae3b0149c6927b24992a0bd3adc639c1",
+      "uploadTxHash": "d0204cfa0e20d635d6413c3d74e46c9822ba3cb1fec3cc831387a1287fbda965",
+      "createTxHash": "c137749ec923d6c4d5cefec894b445bf4b2d1024d2c26a6bf5ba3204433bce2b",
+      "deployedAt": "2026-12-18T19:47:16.826Z"
+    },
+    "merchantRegistry": {
+      "contractId": "CA4YQUFEAZYSYLQADXNFUNGPSWMH3A5OZSZ65UD7JQQV3EB6VERDCMAT",
+      "wasmSha256": "7c47b7fbcb939c22baadf8e5a23a4a3f84a25c3c8132003fbac3ca4f20b9d647",
+      "uploadTxHash": "6cd0fbf9db73eab81a8b71d69b4e62a47b7f243232b78341bb2388760ee0e495",
+      "createTxHash": "00095b3b310dc274ba7643f57be1c3485d1444a592f9534de3398ce2a111acd1",
+      "deployedAt": "2026-12-18T19:47:27.313Z"
+    },
+    "treasuryVault": {
+      "contractId": "CBNM3YSGK4APVETKBYTFVLPJXWVPWV6Y46L6WHEXPIFNWVKJU65QCBZX",
+      "wasmSha256": "21f93dbcbd61d28aa00fcec4d269c820ed27a2a5bf754a0622787b4ca01fa3e8",
+      "uploadTxHash": "6fcc51ebaaea2fc8ad3541db626db3c6d4f967f16e13da7aac7d3044fc5e4d71",
+      "createTxHash": "856824a37575fa202604aea57c4835ebc66fdbf00e358209d32ccde559b8f209",
+      "deployedAt": "2026-12-18T19:47:36.219Z"
+    },
+    "feeManager": {
+      "contractId": "CC3NYXVF23O5WUUFHJRGPJOXL6LZCSIMLM5QF7PUSOA7OBESLDIZLFFS",
+      "wasmSha256": "25124f6da88b1479f56b1a7bb43a2aacd399c2ac9ee1faf5ae7be1208789c602",
+      "uploadTxHash": "899338aee9ce187638dbc1c72268defc9bdd7b3d52175c1cbcdf37e6efdfae8d",
+      "createTxHash": "e19a87cc1594b8515473a7361e035237f58277a9b68b1722ab7eab2f5cbcc13d",
+      "deployedAt": "2026-12-18T19:47:46.655Z"
+    },
+    "configurationManager": {
+      "contractId": "CBRFEQI33C6THU6LEPRADT2S2PV53LCBCEM4AVPB42PQ3FDLSQJJHBVM",
+      "wasmSha256": "6f2e7660767ac0f2f97f8dec25c930209078f344cd1cb28c2a159fbe48fe43a7",
+      "uploadTxHash": "0bfb4e4b026322aa71004d4905a0299548bbf569d71f8dcfc69ad0aac64555cf",
+      "createTxHash": "7975e6ef68d99aff28f4c1e1c08bfce188a9dba47e6cba4d24d8796ec7dcaf5c",
+      "deployedAt": "2026-12-18T19:47:57.109Z"
+    },
+    "emergencyPause": {
+      "contractId": "CD3MPQY5K6OIL2NYOXULP3EZXG2WSGOBIHEWYZTQ6GLZKFOPLVJLYKTE",
+      "wasmSha256": "0858c3cfbea478332988c84149c74c727d7c6821582735a512e8f4852e927818",
+      "uploadTxHash": "a234ba28c5ae351ecde7d1db84230703e26f6aa59ffe09847134cf22502b94db",
+      "createTxHash": "5f54c7b1e620d7ec2cb7411ca18f17a7dc4ff59a883f8cebee59181b07f498a4",
+      "deployedAt": "2026-12-18T19:48:05.974Z"
+    },
+    "roleManager": {
+      "contractId": "CCGACEEWFPEQLVY7WFIOQ6ZMNM5FZ4W2SAW3KPXORWZFJXZTQDPZ2WGO",
+      "wasmSha256": "41e97df17dd98a093f70aa0790bcce6bd882fb3e783ac13b30610dabddb4003c",
+      "uploadTxHash": "e20fed1dabb352e7eca90ae61a6a5cd69467fb2598045edcd109aff643ba66d7",
+      "createTxHash": "657ad0d562778a85fa38028575f5bb39928e3df153a31d957b47e227bf37ed42",
+      "deployedAt": "2026-12-18T19:48:16.416Z"
+    },
+    "upgradeManager": {
+      "contractId": "CBXTJLVGKA6SETJUHA7WA2JDLR7D6LQGOAVUXYNUZMD6CBRWOCMPPF7T",
+      "wasmSha256": "27fb6206e46bb6b73ef4aab5d3ca620feedd48071056b442dfe967513aad22fc",
+      "uploadTxHash": "ba9f0db573b8a7ea1a8546c4d3c33e475ea97516879f0344e9e159b13f8bd66a",
+      "createTxHash": "f4fbf6edef315f2ff1fbe30859c06bad478e118a8b45cb91db89657cfb6a1dc1",
+      "deployedAt": "2026-12-18T19:48:26.872Z"
+    },
+    "priceOracle": {
+      "contractId": "CBIXV3UWIC3SUHISNDMEIHBDZLIG475ASSLGBDSJRO2PPFKW3I2ISS75",
+      "wasmSha256": "490629d70b5ec11caf5fbefdb53fd47f94f8950da490cfd36d625c6c24929643",
+      "uploadTxHash": "9f95799af1045762e6ed42b4d49dfb39b32491d0bb664e18e5a715144a80b23c",
+      "createTxHash": "df9ab4ffcb8f41dbdab6fd058e39901521f04cf2aba0c4f9e67aed163ffbadc3",
+      "deployedAt": "2026-12-18T19:48:37.343Z"
+    },
+    "governance": {
+      "contractId": "CCHVQRRHS3LPRERVNL6OADGFQDPDMGTF2C2DL7RPDULLW6YZRKKAAAS7",
+      "wasmSha256": "49643592d37c03316d455a774068ea1027ed8e053fc8ec92ff99d3a4a1998fed",
+      "uploadTxHash": "9ed79070b7b4e2074a62e12ee2768e87f4074b723bf3c5b5ebc645cabe4ea28d",
+      "createTxHash": "e78eeb40dc8011ce958f18c5765a5b9377f109663d6ba5bd93d50222d979943b",
+      "deployedAt": "2026-12-18T19:48:46.217Z"
+    },
+    "impactNft": {
+      "contractId": "CAXMT2RZT2FKKJDFLQZD34ABO4OBB3POB3W5FVA3S5FT2ONR2MH37VJD",
+      "wasmSha256": "7276bfecff381c43d4159b416076660133de19dde7c0a4a2807963e6b139c4e8",
+      "uploadTxHash": "5a809e0ad521842db883b0d07e8cd977464dba5d396ff108ca284fc7bb673fbc",
+      "createTxHash": "ef2de9027bfa1055018e38fb30c664877fbaabcbc98aaae706b4cf8cde4596b9",
+      "deployedAt": "2026-12-18T19:48:56.698Z"
+    }
+  },
+  "toolchain": {
+    "target": "wasm32v1-none",
+    "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)"
+  },
+  "sourceCommit": "8c6ce7ab21ce816fbd0daa935bc65be9f49302b1"
+}

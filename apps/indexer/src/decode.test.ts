@@ -220,6 +220,21 @@ describe("planEvent", () => {
     });
   });
 
+  it("plans a merchant approve event, which reactivation also emits", () => {
+    const caller = Keypair.random().publicKey();
+    const decoded = decodeEvent(
+      rawEvent({
+        topics: [nativeToScVal("approve", { type: "symbol" }), nativeToScVal(7n, { type: "u64" })],
+        value: nativeToScVal(caller),
+      }),
+    );
+    expect(planEvent("merchantRegistry", decoded)).toMatchObject({
+      type: "merchant.status",
+      registryId: "7",
+      status: "ACTIVE",
+    });
+  });
+
   it("ignores events from other contracts with the same name", () => {
     const decoded = decodeEvent(
       rawEvent({

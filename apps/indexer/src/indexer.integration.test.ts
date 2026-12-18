@@ -729,6 +729,19 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     expect((await prisma.merchant.findUniqueOrThrow({ where: { id: m.id } })).status).toBe(
       "SUSPENDED",
     );
+    // Reactivation emits the same `approve` event as first approval.
+    expect(
+      await apply({
+        type: "merchant.status",
+        registryId: registryId.toString(),
+        status: "ACTIVE",
+        txHash: "d1".repeat(32),
+        ledger: 561,
+      }),
+    ).toBe(true);
+    expect((await prisma.merchant.findUniqueOrThrow({ where: { id: m.id } })).status).toBe(
+      "ACTIVE",
+    );
 
     const settlement = address();
     expect(
