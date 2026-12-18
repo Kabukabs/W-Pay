@@ -87,9 +87,15 @@ on commit `89aa100` (2026-11-22).
 1. **Webhook SSRF — fixed.** `apps/api/src/webhooks/url-guard.ts` resolves the
    host, rejects private/reserved IPv4 and IPv6 ranges (including mapped and
    embedded IPv4), blocks local hostnames and credentials in URLs, and blocks
-   redirects. It runs at registration and again at delivery; regression tests
-   cover both paths. `WEBHOOK_ALLOW_PRIVATE_TARGETS=1` is the deliberate local
-   test escape hatch.
+   redirects. It runs at registration and again at delivery. At delivery the
+   validated address set is pinned through a custom HTTP(S) agent lookup, so
+   the socket uses the same DNS answer that was validated instead of resolving
+   the merchant hostname a second time. Registration-time validation is an
+   early API check; delivery-time pinning is the enforced boundary. Regression
+   tests cover both paths, including a resolver whose answer changes after
+   validation. `WEBHOOK_ALLOW_PRIVATE_TARGETS=1` is the deliberate local test
+   escape hatch. Operators should still isolate the worker's egress: pinning
+   constrains this HTTP client, not unrelated outbound traffic.
 2. **Admin keys are centralized.** A single admin key can change fees up to the
    cap, pause, and propose upgrades. Use multisig/hardware wallets and a
    timelock; the upgrade manager's delay must be configured explicitly. The

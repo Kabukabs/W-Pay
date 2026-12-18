@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { assertSafeWebhookUrl, isForbiddenAddress, type HostResolver } from "./url-guard";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  assertSafeWebhookUrl,
+  isForbiddenAddress,
+  postJsonWebhook,
+  resolveWebhookTarget,
+  type HostResolver,
+} from "./url-guard";
 
 function resolverReturning(...addresses: string[]): HostResolver {
   return async () => addresses.map((address) => ({
@@ -124,5 +132,90 @@ describe("webhook url guard", () => {
     expect(isForbiddenAddress("8.8.8.8")).toBe(false);
     expect(isForbiddenAddress("2606:4700:4700::1111")).toBe(false);
     expect(isForbiddenAddress("not-an-ip")).toBe(true);
+  });
+});
+
+describe("pinned webhook delivery", () => {
+  it("returns one validated address set per attempt", async () => {
+    const target = await resolveWebhookTarget("https://hooks.example.com/wpay", {
+      resolver: resolverReturning("93.184.216.34", "93.184.216.35", "93.184.216.34"),
+    });
+    expect(target.hostname).toBe("hooks.example.com");
+    expect(target.addresses).toEqual([
+      { address: "93.184.216.34", family: 4 },
+      { address: "93.184.216.35", family: 4 },
+    ]);
+  });
+
+  it("does not call the resolver again during a pinned request", async () => {
+    const server = createServer((request, response) => {
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(200).end("ok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    let calls = 0;
+    const resolver: HostResolver = async () => {
+      calls += 1;
+      return [{ address: "127.0.0.1", family: 4 }];
+    };
+    try {
+      const response = await postJsonWebhook(`http://hooks.example.com:${port}/hook`, {
+        body: "{}",
+        headers: {},
+        timeoutMs: 2_000,
+        resolver,
+        allowPrivateTargets: true,
+      });
+      expect(response.ok).toBe(true);
+      expect(response.status).toBe(200);
+      expect(calls).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("pins the first validated answer when a resolver changes between calls", async () => {
+    let calls = 0;
+    const resolver: HostResolver = async () => {
+      calls += 1;
+      // A second resolution would produce a different answer. The pinned
+      // client must never ask the resolver again after validation.
+      return calls === 1
+        ? [{ address: "93.184.216.34", family: 4 }]
+        : [{ address: "127.0.0.1", family: 4 }];
+    };
+    const target = await resolveWebhookTarget("https://hooks.example.com/wpay", { resolver });
+    expect(target.addresses).toEqual([{ address: "93.184.216.34", family: 4 }]);
+    expect(calls).toBe(1);
+  });
+
+  it("does not follow redirects returned by the destination", async () => {
+    let hits = 0;
+    const server = createServer((request, response) => {
+      hits += 1;
+      request.resume();
+      request.on("end", () => {
+        response.writeHead(302, { location: `http://127.0.0.1:${(server.address() as AddressInfo).port}/forbidden` });
+        response.end();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const response = await postJsonWebhook(`http://hooks.example.com:${port}/hook`, {
+        body: "{}",
+        headers: {},
+        timeoutMs: 2_000,
+        resolver: resolverReturning("127.0.0.1"),
+        allowPrivateTargets: true,
+      });
+      expect(response).toEqual({ ok: false, status: 302 });
+      expect(hits).toBe(1);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
