@@ -75,10 +75,10 @@ describe("contract-generated event fixtures", () => {
   it("is generated from the expected contract set and records stable shapes", () => {
     expect(fixtures.schema_version).toBe(1);
     expect(fixtures.generated_by).toBe("wpay-event-fixtures");
-    expect(fixtures.events.length).toBe(40);
+    expect(fixtures.events.length).toBe(42);
 
     const contractEvents = fixtures.events.filter((event) => event.contract !== "shape");
-    expect(contractEvents.length).toBe(32);
+    expect(contractEvents.length).toBe(34);
     expect(new Set(contractEvents.map((event) => event.contract))).toEqual(new Set(CONTRACTS));
 
     // Every documented event payload shape has at least one generated fixture.
@@ -224,6 +224,18 @@ describe("contract-generated event fixtures", () => {
         contractSubId: "1",
         subscriber: SUBSCRIBER,
         refund: "1000",
+      },
+      "subscriptionManager.lapse": {
+        type: "subscription.lapsed",
+        contractSubId: "2",
+        prepaid: "0",
+      },
+      "subscriptionManager.topup": {
+        type: "subscription.topped_up",
+        contractSubId: "2",
+        subscriber: SUBSCRIBER,
+        cycles: "1",
+        prepaid: "1000",
       },
       "settlementManager.open": {
         type: "settlement.opened",

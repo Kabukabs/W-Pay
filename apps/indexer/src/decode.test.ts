@@ -176,6 +176,35 @@ describe("planEvent", () => {
     });
   });
 
+  it("plans subscription lapse and top-up events", () => {
+    const lapse = decodeEvent(
+      rawEvent({
+        topics: [nativeToScVal("lapse", { type: "symbol" }), nativeToScVal(5n, { type: "u64" })],
+        value: nativeToScVal([500n, 1n]),
+      }),
+    );
+    expect(planEvent("subscriptionManager", lapse)).toMatchObject({
+      type: "subscription.lapsed",
+      contractSubId: "5",
+      prepaid: "500",
+    });
+
+    const subscriber = Keypair.random().publicKey();
+    const topup = decodeEvent(
+      rawEvent({
+        topics: [nativeToScVal("topup", { type: "symbol" }), nativeToScVal(5n, { type: "u64" })],
+        value: nativeToScVal([subscriber, 2n, 2500n]),
+      }),
+    );
+    expect(planEvent("subscriptionManager", topup)).toMatchObject({
+      type: "subscription.topped_up",
+      contractSubId: "5",
+      subscriber,
+      cycles: "2",
+      prepaid: "2500",
+    });
+  });
+
   it("plans a merchant registration from the data tuple", () => {
     const owner = Keypair.random().publicKey();
     const decoded = decodeEvent(

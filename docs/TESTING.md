@@ -403,7 +403,8 @@ Measured 2026-11-12:
 
 The test-host fee is a local estimate; it is not the network charge. Note the
 rent component of the 20-entry settlement: a 50-entry batch exceeded the test
-host's budget in `auth.rs`, which is why the API caps batches at 20 entries.
+host's budget in `auth.rs`, which is why both the API and
+`SettlementManager.MAX_ENTRIES` cap batches at 20 entries.
 
 Real Testnet numbers, including transaction size and network simulation:
 

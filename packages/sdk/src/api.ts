@@ -28,6 +28,7 @@ import type {
   RequestRefundInput,
   SubscribeInput,
   SubscriptionPlanRecord,
+  TopUpSubscriptionInput,
   SubscriptionRecord,
   TransactionIntent,
   UpdateMerchantInput,
@@ -669,6 +670,12 @@ export class WPayApi {
       this.http.requestPage<SubscriptionRecord>("/v1/subscriptions", query),
     cancelIntent: (id: string) =>
       this.http.request<TransactionIntent>("POST", `/v1/subscriptions/${id}/cancel`),
+    topUpIntent: (id: string, input: TopUpSubscriptionInput) =>
+      this.http.request<{ subscription: SubscriptionRecord; transaction: TransactionIntent }>(
+        "POST",
+        `/v1/subscriptions/${id}/top-up`,
+        input,
+      ),
   };
 
   transactions = {

@@ -392,7 +392,8 @@ bounded by `maxPages` and audit-logged.
 
 Settlement batches can still be created with `POST /v1/settlements/batches`
 (1–20 entries, capped because a 50-entry execute exceeded the local Soroban
-budget) and advanced through link/intents/execute. Automatic settlement is
+budget; `SettlementManager.MAX_ENTRIES` enforces the same 20-entry cap on chain)
+and advanced through link/intents/execute. Automatic settlement is
 opt-in and must be configured deliberately:
 
 ```bash

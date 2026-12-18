@@ -10,7 +10,13 @@ import {
   ApiResponse,
   ApiSecurity,
 } from "@nestjs/swagger";
-import type { UserRole } from "@wpay/types";
+import {
+  SETTLEMENT_MAX_ENTRIES,
+  SUBSCRIPTION_MAX_CYCLES,
+  SUBSCRIPTION_MAX_INTERVAL_SECS,
+  SUBSCRIPTION_MIN_INTERVAL_SECS,
+  type UserRole,
+} from "@wpay/types";
 
 export type OpenApiSchema = Record<string, unknown>;
 export type SchemaLike = string | OpenApiSchema;
@@ -1040,8 +1046,16 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     {
       merchantId: { type: "string", minLength: 1 },
       token: ADDRESS,
-      amount: POSITIVE_I128,
-      intervalSecs: { type: "integer", minimum: 60 },
+      amount: {
+        ...POSITIVE_I128,
+        description:
+          "Positive i128 stroop amount encoded as a decimal string, at most 1000000000000000",
+      },
+      intervalSecs: {
+        type: "integer",
+        minimum: SUBSCRIPTION_MIN_INTERVAL_SECS,
+        maximum: SUBSCRIPTION_MAX_INTERVAL_SECS,
+      },
     },
     ["merchantId", "token", "amount", "intervalSecs"],
   ),
@@ -1049,9 +1063,15 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     {
       planId: { type: "string", minLength: 1 },
       subscriber: ADDRESS,
-      cycles: { type: "integer", minimum: 1, maximum: 120 },
+      cycles: { type: "integer", minimum: 1, maximum: SUBSCRIPTION_MAX_CYCLES },
     },
     ["planId", "subscriber", "cycles"],
+  ),
+  TopUpSubscriptionInput: object(
+    {
+      cycles: { type: "integer", minimum: 1, maximum: SUBSCRIPTION_MAX_CYCLES },
+    },
+    ["cycles"],
   ),
   CreateWebhookInput: object(
     {
@@ -1091,7 +1111,7 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
       entries: {
         type: "array",
         minItems: 1,
-        maxItems: 20,
+        maxItems: SETTLEMENT_MAX_ENTRIES,
         items: object(
           {
             payee: ACCOUNT_ADDRESS,
@@ -1176,6 +1196,13 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
     {
       subscription: ref("SubscriptionRecord"),
       transaction: { ...TRANSACTION_INTENT, nullable: true },
+    },
+    ["subscription", "transaction"],
+  ),
+  TopUpSubscriptionResponse: object(
+    {
+      subscription: ref("SubscriptionRecord"),
+      transaction: TRANSACTION_INTENT,
     },
     ["subscription", "transaction"],
   ),

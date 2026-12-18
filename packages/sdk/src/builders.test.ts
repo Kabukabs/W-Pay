@@ -68,6 +68,17 @@ describe("contract call builders", () => {
     expect(calls.cancelSettlementWindow(operator, 4n).method).toBe("cancel");
   });
 
+  it("encodes subscription top-up calls in contract argument order", () => {
+    const subscriber = Keypair.random().publicKey();
+    const call = calls.topUpSubscription(subscriber, 9n, 2);
+    expect(call.contract).toBe("subscriptionManager");
+    expect(call.method).toBe("top_up");
+    expect(call.args).toHaveLength(3);
+    expect(call.args[0]?.switch().name).toBe("scvAddress");
+    expect(call.args[1]?.switch().name).toBe("scvU64");
+    expect(call.args[2]?.switch().name).toBe("scvU32");
+  });
+
   it("rejects a malformed bytes32", () => {
     expect(() => scv.bytes32("not-hex")).toThrow(/bytes32/);
   });

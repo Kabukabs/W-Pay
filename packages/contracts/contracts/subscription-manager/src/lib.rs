@@ -33,6 +33,15 @@ use wpay_common::{
     RegistryClient, Role,
 };
 
+/// Minimum allowed plan interval (60 seconds), mirrored by the API schema.
+pub const MIN_INTERVAL_SECS: u64 = 60;
+/// Maximum allowed plan interval (365 days), mirrored by the API schema.
+pub const MAX_INTERVAL_SECS: u64 = 365 * 24 * 60 * 60;
+/// Maximum prepaid cycles per subscribe or top-up call, mirrored by the API.
+pub const MAX_CYCLES: u32 = 120;
+/// Maximum plan amount in token base units (1e15), mirrored by the API schema.
+pub const MAX_PLAN_AMOUNT: i128 = 1_000_000_000_000_000;
+
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SubscriptionStatus {
@@ -111,8 +120,14 @@ impl SubscriptionManager {
         pause::require_not_paused(&env)?;
         owner.require_auth();
         validation::require_positive(amount)?;
-        if interval_secs == 0 {
+        if amount > MAX_PLAN_AMOUNT {
+            return Err(Error::LimitExceeded);
+        }
+        if interval_secs < MIN_INTERVAL_SECS {
             return Err(Error::InvalidInput);
+        }
+        if interval_secs > MAX_INTERVAL_SECS {
+            return Err(Error::LimitExceeded);
         }
         let registry = Self::registry(env.clone())?;
         let merchant: Merchant = RegistryClient::new(&env, &registry).get(&merchant_id);
@@ -157,9 +172,7 @@ impl SubscriptionManager {
     ) -> Result<u64, Error> {
         pause::require_not_paused(&env)?;
         subscriber.require_auth();
-        if cycles == 0 {
-            return Err(Error::InvalidInput);
-        }
+        Self::validate_cycles(cycles)?;
         let plan = Self::get_plan(env.clone(), plan_id)?;
         if !plan.active {
             return Err(Error::InvalidState);
@@ -208,16 +221,87 @@ impl SubscriptionManager {
 
         // First cycle is charged immediately; the subscription is only created
         // if that charge succeeds.
-        Self::charge_cycle(&env, &mut subscription, &plan, &merchant)?;
+        let outcome = Self::charge_cycle(&env, &mut subscription, &plan, &merchant)?;
         env.events().publish(
             (symbol_short!("subscribe"), id),
             (plan_id, subscriber, cycles),
         );
+        if matches!(outcome, ChargeOutcome::Charged { lapsed: true }) {
+            Self::publish_lapse(&env, &subscription);
+        }
         Ok(id)
+    }
+
+    /// Tops up a subscription with additional prepaid cycles.
+    ///
+    /// Allowed for `Active` and `Lapsed` subscriptions; a `Lapsed` subscription
+    /// returns to `Active` once its prepaid balance covers the next cycle.
+    /// Returns the new prepaid balance. Cancelled subscriptions cannot be
+    /// topped up and must be recreated with `subscribe`.
+    pub fn top_up(
+        env: Env,
+        subscriber: Address,
+        subscription_id: u64,
+        cycles: u32,
+    ) -> Result<i128, Error> {
+        pause::require_not_paused(&env)?;
+        subscriber.require_auth();
+        Self::validate_cycles(cycles)?;
+        let mut subscription = Self::get_subscription(env.clone(), subscription_id)?;
+        if subscription.subscriber != subscriber {
+            return Err(Error::Unauthorized);
+        }
+        if subscription.status == SubscriptionStatus::Cancelled {
+            return Err(Error::InvalidState);
+        }
+        let plan = Self::get_plan(env.clone(), subscription.plan_id)?;
+        if !plan.active {
+            return Err(Error::InvalidState);
+        }
+        let registry = Self::registry(env.clone())?;
+        let merchant: Merchant = RegistryClient::new(&env, &registry).get(&plan.merchant_id);
+        if merchant.status != MerchantStatus::Active {
+            return Err(Error::InvalidState);
+        }
+        let total = plan
+            .amount
+            .checked_mul(cycles as i128)
+            .ok_or(Error::InvalidInput)?;
+        let prepaid = subscription
+            .prepaid
+            .checked_add(total)
+            .ok_or(Error::InvalidInput)?;
+        let held_key = DataKey::Held(plan.token.clone());
+        let held: i128 = env.storage().persistent().get(&held_key).unwrap_or(0);
+        let new_held = held.checked_add(total).ok_or(Error::InvalidInput)?;
+
+        tokens::transfer(
+            &env,
+            &plan.token,
+            &subscriber,
+            &env.current_contract_address(),
+            total,
+        );
+        subscription.prepaid = prepaid;
+        if subscription.status == SubscriptionStatus::Lapsed && prepaid >= plan.amount {
+            subscription.status = SubscriptionStatus::Active;
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::Subscription(subscription_id), &subscription);
+        env.storage().persistent().set(&held_key, &new_held);
+        env.events().publish(
+            (symbol_short!("topup"), subscription_id),
+            (subscriber, cycles, prepaid),
+        );
+        Ok(prepaid)
     }
 
     /// Advances one due cycle. Permissionless; the fixed plan price and the
     /// interval check bound what it can do.
+    ///
+    /// Returns the amount charged (`0` when the subscription had insufficient
+    /// prepaid balance and was persisted as `Lapsed` without moving funds).
     pub fn charge(env: Env, subscription_id: u64) -> Result<i128, Error> {
         let mut subscription = Self::get_subscription(env.clone(), subscription_id)?;
         if subscription.status != SubscriptionStatus::Active {
@@ -235,12 +319,23 @@ impl SubscriptionManager {
         if merchant.status != MerchantStatus::Active {
             return Err(Error::InvalidState);
         }
-        Self::charge_cycle(&env, &mut subscription, &plan, &merchant)?;
-        env.events().publish(
-            (symbol_short!("charge"), subscription_id),
-            (subscription.cycles_charged, plan.amount),
-        );
-        Ok(plan.amount)
+        let outcome = Self::charge_cycle(&env, &mut subscription, &plan, &merchant)?;
+        match outcome {
+            ChargeOutcome::Charged { lapsed } => {
+                env.events().publish(
+                    (symbol_short!("charge"), subscription_id),
+                    (subscription.cycles_charged, plan.amount),
+                );
+                if lapsed {
+                    Self::publish_lapse(&env, &subscription);
+                }
+                Ok(plan.amount)
+            }
+            ChargeOutcome::Lapsed => {
+                Self::publish_lapse(&env, &subscription);
+                Ok(0)
+            }
+        }
     }
 
     /// Cancels and refunds the unspent prepayment to the subscriber.
@@ -377,20 +472,47 @@ impl SubscriptionManager {
 }
 
 impl SubscriptionManager {
+    fn validate_cycles(cycles: u32) -> Result<(), Error> {
+        if cycles == 0 {
+            return Err(Error::InvalidInput);
+        }
+        if cycles > MAX_CYCLES {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(())
+    }
+
+    fn publish_lapse(env: &Env, subscription: &Subscription) {
+        env.events().publish(
+            (symbol_short!("lapse"), subscription.id),
+            (subscription.prepaid, subscription.cycles_charged),
+        );
+    }
+
     fn charge_cycle(
         env: &Env,
         subscription: &mut Subscription,
         plan: &Plan,
         merchant: &Merchant,
-    ) -> Result<(), Error> {
+    ) -> Result<ChargeOutcome, Error> {
         if subscription.prepaid < plan.amount {
             subscription.status = SubscriptionStatus::Lapsed;
             env.storage()
                 .persistent()
                 .set(&DataKey::Subscription(subscription.id), subscription);
-            return Err(Error::InsufficientFunds);
+            // Returning `Ok` keeps the `Lapsed` write committed; returning `Err`
+            // would roll it back on Soroban.
+            return Ok(ChargeOutcome::Lapsed);
         }
 
+        let next_due = subscription
+            .next_due
+            .checked_add(plan.interval_secs)
+            .ok_or(Error::InvalidInput)?;
+        let cycles_charged = subscription
+            .cycles_charged
+            .checked_add(1)
+            .ok_or(Error::InvalidInput)?;
         let fee_manager = env
             .storage()
             .instance()
@@ -420,19 +542,17 @@ impl SubscriptionManager {
         }
 
         subscription.prepaid -= plan.amount;
-        subscription.cycles_charged += 1;
-        subscription.next_due = subscription
-            .next_due
-            .checked_add(plan.interval_secs)
-            .ok_or(Error::InvalidInput)?;
-        if subscription.prepaid < plan.amount {
+        subscription.cycles_charged = cycles_charged;
+        subscription.next_due = next_due;
+        let lapsed = subscription.prepaid < plan.amount;
+        if lapsed {
             subscription.status = SubscriptionStatus::Lapsed;
         }
         env.storage()
             .persistent()
             .set(&DataKey::Subscription(subscription.id), subscription);
         Self::release_held_static(env, &plan.token, plan.amount);
-        Ok(())
+        Ok(ChargeOutcome::Charged { lapsed })
     }
 
     fn release_held(env: &Env, token: &Address, amount: i128) {
@@ -449,6 +569,12 @@ impl SubscriptionManager {
             .persistent()
             .set(&DataKey::Held(token.clone()), &held.saturating_sub(amount));
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ChargeOutcome {
+    Charged { lapsed: bool },
+    Lapsed,
 }
 
 #[cfg(test)]

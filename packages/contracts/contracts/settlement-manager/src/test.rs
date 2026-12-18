@@ -1,7 +1,7 @@
 extern crate std;
 
 use super::*;
-use soroban_sdk::testutils::Address as _;
+use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
 use soroban_sdk::Env;
 
@@ -131,18 +131,82 @@ fn invalid_period_is_rejected() {
         w.settlement.try_open_window(&w.admin, &w.token, &100, &100),
         Err(Ok(Error::InvalidInput))
     );
+    assert_eq!(
+        w.settlement.try_open_window(&w.admin, &w.token, &200, &100),
+        Err(Ok(Error::InvalidInput))
+    );
+    // Periods cannot start after the current ledger time.
+    w.env.ledger().set_timestamp(1_000);
+    assert_eq!(
+        w.settlement
+            .try_open_window(&w.admin, &w.token, &1_001, &2_000),
+        Err(Ok(Error::InvalidInput))
+    );
+    // A settlement window may span at most MAX_PERIOD_SECS.
+    assert_eq!(
+        w.settlement
+            .try_open_window(&w.admin, &w.token, &1_000, &(1_000 + MAX_PERIOD_SECS + 1)),
+        Err(Ok(Error::LimitExceeded))
+    );
+    assert!(w
+        .settlement
+        .try_open_window(&w.admin, &w.token, &0, &MAX_PERIOD_SECS)
+        .is_ok());
 }
 
 #[test]
-fn entry_cap_is_enforced() {
+fn duplicate_payee_is_rejected() {
     let w = world();
     let payee = Address::generate(&w.env);
-    for _ in 0..MAX_ENTRIES {
+    assert_eq!(
+        w.settlement.add_entry(&w.admin, &w.window, &payee, &100),
+        100
+    );
+    assert_eq!(
+        w.settlement.try_add_entry(&w.admin, &w.window, &payee, &50),
+        Err(Ok(Error::AlreadyExists))
+    );
+    assert_eq!(w.settlement.get_window(&w.window).entries.len(), 1);
+    assert_eq!(w.settlement.get_window(&w.window).total, 100);
+}
+
+#[test]
+fn entry_cap_is_enforced_at_boundary() {
+    let w = world();
+    assert_eq!(MAX_ENTRIES, 20);
+    for _ in 0..(MAX_ENTRIES - 1) {
+        let payee = Address::generate(&w.env);
         w.settlement.add_entry(&w.admin, &w.window, &payee, &1);
     }
     assert_eq!(
-        w.settlement.try_add_entry(&w.admin, &w.window, &payee, &1),
+        w.settlement.get_window(&w.window).entries.len(),
+        MAX_ENTRIES - 1
+    );
+    w.settlement
+        .add_entry(&w.admin, &w.window, &Address::generate(&w.env), &1);
+    assert_eq!(
+        w.settlement.get_window(&w.window).entries.len(),
+        MAX_ENTRIES
+    );
+    assert_eq!(
+        w.settlement
+            .try_add_entry(&w.admin, &w.window, &Address::generate(&w.env), &1),
         Err(Ok(Error::LimitExceeded))
+    );
+}
+
+#[test]
+fn entry_total_overflow_is_an_error() {
+    let w = world();
+    assert_eq!(
+        w.settlement
+            .try_add_entry(&w.admin, &w.window, &Address::generate(&w.env), &i128::MAX),
+        Ok(Ok(i128::MAX))
+    );
+    assert_eq!(
+        w.settlement
+            .try_add_entry(&w.admin, &w.window, &Address::generate(&w.env), &1),
+        Err(Ok(Error::InvalidInput))
     );
 }
 
@@ -170,16 +234,17 @@ fn zero_entry_amount_is_rejected() {
     );
 }
 
-/// Maximum-size batch (50 entries) metered locally. Run with:
+/// Maximum-size batch (MAX_ENTRIES = 20 entries) metered locally. Run with:
 /// cargo test -p wpay-settlement-manager settlement_resource_usage -- --nocapture
 #[test]
 fn settlement_resource_usage() {
     let w = world();
-    for _ in 0..20u32 {
+    for _ in 0..MAX_ENTRIES {
         w.settlement
             .add_entry(&w.admin, &w.window, &Address::generate(&w.env), &1);
     }
-    w.settlement.fund(&w.funder, &w.token, &20);
+    w.settlement
+        .fund(&w.funder, &w.token, &(MAX_ENTRIES as i128));
     w.settlement.close_window(&w.admin, &w.window);
     w.settlement.execute(&w.admin, &w.window);
 
