@@ -9,7 +9,7 @@ this page explains semantics and defaults. Never commit real values.
 | --- | --- | --- |
 | `DATABASE_URL` | — | PostgreSQL connection string |
 | `JWT_SECRET` | — | ≥ 32 chars; rotating it invalidates all sessions |
-| `STELLAR_NETWORK` | `testnet` | `testnet`, `futurenet` or `mainnet` |
+| `STELLAR_NETWORK` | `testnet` locally, **required in production** | `testnet`, `futurenet` or `mainnet` |
 
 ## API
 
@@ -31,13 +31,14 @@ this page explains semantics and defaults. Never commit real values.
 | `LOGIN_MAX_ATTEMPTS` | `5` | Failed sign-ins per account before a temporary lock (integer, 1-1000) |
 | `LOGIN_LOCKOUT_MINUTES` | `15` | Sliding window for the per-account lock; a successful login clears it (integer, 1-10080) |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
-| `ADMIN_ADDRESSES` | empty | Comma-separated `G...` addresses granted admin on login |
-| `SOROBAN_SOURCE_SECRET` | empty | Only for automated flows; never commit |
+| `ADMIN_ADDRESSES` | empty | Comma-separated 56-character `G...` Stellar account addresses granted admin on login |
+| `SOROBAN_SOURCE_SECRET` | empty | 56-character `S...` Stellar secret seed for automated flows; validated at boot without echoing the value; never commit |
 
-Production boot is fail-closed: `API_PUBLIC_URL`, `WEB_PUBLIC_URL` and
-`CORS_ORIGINS` must be HTTPS non-placeholder hosts, `JWT_SECRET` must not
-contain a template value, and Redis must be configured. The API exits with a
-configuration error instead of starting degraded.
+Production boot is fail-closed: `STELLAR_NETWORK` must be set explicitly,
+`API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS`, `STELLAR_RPC_URL` and
+`STELLAR_HORIZON_URL` must be HTTPS non-placeholder public hosts, `JWT_SECRET`
+must not contain a template value, and Redis must be configured. The API and
+indexer exit with a configuration error instead of starting degraded.
 
 ## Settlement automation
 
@@ -49,7 +50,7 @@ configuration error instead of starting degraded.
 | `SETTLEMENT_MAX_STEPS` | `5` | On-chain transactions attempted per batch per run (max 20) |
 | `SETTLEMENT_RETRY_MINUTES` | `30` | Base retry delay; doubles per failure up to 24 hours |
 | `SETTLEMENT_DELAY_ALERT_MINUTES` | `120` | Age at which an unexecuted batch creates an alert |
-| `SETTLEMENT_OPERATOR_ADDRESS` | empty | Operator address for intents when no signer secret is set |
+| `SETTLEMENT_OPERATOR_ADDRESS` | empty | 56-character `G...` operator account address for intents when no signer secret is set |
 
 `prepare`/`execute` require an operator address or `SOROBAN_SOURCE_SECRET`;
 `execute` requires `SOROBAN_SOURCE_SECRET` and the corresponding account must
@@ -58,16 +59,22 @@ silently skipping payouts.
 
 ## Contract ids
 
-Each contract has a dedicated variable (`CONTRACT_PAYMENT_ROUTER_ID`, …). Empty
-means "not configured": endpoints that need it return `503`, intents return
-`null`, and the health endpoint reports zero configured contracts. This is the
-expected state until you deploy.
+Each contract has a dedicated variable (`CONTRACT_PAYMENT_ROUTER_ID`, …). Every
+non-empty value must be a 56-character Soroban contract StrKey (`C...`); malformed
+values and `G...` account addresses fail startup validation with the variable
+name. Empty means "not configured": endpoints that need it return `503`, intents
+return `null`, and the health endpoint reports zero configured contracts. This is
+the expected state until you deploy.
 
 ## Networks
 
-`STELLAR_NETWORK` selects the RPC and Horizon endpoints from
-`@wpay/config`. Only mainnet should ever hold real value; testnet and futurenet
-are for development and are reset by the Stellar team without notice.
+`STELLAR_NETWORK` is required in production (no silent default) and defaults to
+`testnet` in development and test. It selects the canonical passphrase, RPC, and
+Horizon endpoints from `@wpay/config`. Optional `STELLAR_RPC_URL` and
+`STELLAR_HORIZON_URL` overrides must use `https://` and a real public hostname
+in production (rejecting `http://`, `localhost`, loopback IPs, and placeholder
+domains). Only mainnet should ever hold real value; testnet and futurenet are
+for development and are reset by the Stellar team without notice.
 
 ## Indexer
 

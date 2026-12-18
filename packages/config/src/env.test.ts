@@ -79,3 +79,113 @@ describe("runtime setting validation", () => {
     );
   });
 });
+
+const VALID_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+const VALID_CONTRACT = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+const VALID_SECRET = "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB33V";
+
+describe("Stellar network and endpoint validation", () => {
+  const prodBase = {
+    ...base,
+    NODE_ENV: "production",
+    STELLAR_NETWORK: "mainnet",
+  };
+
+  it("defaults STELLAR_NETWORK to testnet in development and test", () => {
+    expect(parse({ NODE_ENV: "development" }).STELLAR_NETWORK).toBe("testnet");
+    expect(parse({ NODE_ENV: "test" }).STELLAR_NETWORK).toBe("testnet");
+  });
+
+  it("requires an explicit STELLAR_NETWORK in production", () => {
+    expect(() => parseServerEnv({ ...base, NODE_ENV: "production" })).toThrow(/STELLAR_NETWORK/);
+    expect(() =>
+      parseServerEnv({ ...base, NODE_ENV: "production", STELLAR_NETWORK: "" }),
+    ).toThrow(/STELLAR_NETWORK/);
+  });
+
+  it("rejects insecure or placeholder Stellar RPC/Horizon URLs in production", () => {
+    for (const field of ["STELLAR_RPC_URL", "STELLAR_HORIZON_URL"] as const) {
+      expect(() =>
+        parseServerEnv({ ...prodBase, [field]: "http://rpc.stellar.example.org" }),
+      ).toThrow(new RegExp(`${field}.*https`));
+      expect(() => parseServerEnv({ ...prodBase, [field]: "https://localhost:8000" })).toThrow(
+        new RegExp(`${field}.*real public hostname`),
+      );
+      expect(() => parseServerEnv({ ...prodBase, [field]: "https://127.0.0.1:8000" })).toThrow(
+        new RegExp(`${field}.*real public hostname`),
+      );
+      expect(() => parseServerEnv({ ...prodBase, [field]: "https://rpc.example" })).toThrow(
+        new RegExp(`${field}.*real public hostname`),
+      );
+      expect(() => parseServerEnv({ ...prodBase, [field]: "https://rpc.example.com" })).toThrow(
+        new RegExp(`${field}.*real public hostname`),
+      );
+    }
+  });
+
+  it("accepts valid HTTPS public RPC/Horizon overrides in production", () => {
+    const parsed = parseServerEnv({
+      ...prodBase,
+      STELLAR_RPC_URL: "https://rpc.custom-provider.org",
+      STELLAR_HORIZON_URL: "https://horizon.custom-provider.org",
+    });
+    expect(parsed.env.STELLAR_RPC_URL).toBe("https://rpc.custom-provider.org");
+    expect(parsed.env.STELLAR_HORIZON_URL).toBe("https://horizon.custom-provider.org");
+  });
+});
+
+describe("Stellar StrKey validation", () => {
+  it("validates CONTRACT_*_ID format while allowing blank values", () => {
+    expect(parseServerEnv({ ...base, CONTRACT_PAYMENT_ROUTER_ID: "" }).contracts).toEqual({});
+    expect(
+      parseServerEnv({ ...base, CONTRACT_PAYMENT_ROUTER_ID: VALID_CONTRACT }).contracts
+        .paymentRouter,
+    ).toBe(VALID_CONTRACT);
+
+    for (const bad of ["C123", VALID_ACCOUNT, ` ${VALID_CONTRACT}`, `${VALID_CONTRACT} `, "placeholder"]) {
+      expect(() =>
+        parseServerEnv({ ...base, CONTRACT_PAYMENT_ROUTER_ID: bad }),
+      ).toThrow(/CONTRACT_PAYMENT_ROUTER_ID/);
+    }
+  });
+
+  it("requires G... account addresses for SETTLEMENT_OPERATOR_ADDRESS and ADMIN_ADDRESSES", () => {
+    const ok = parseServerEnv({
+      ...base,
+      SETTLEMENT_OPERATOR_ADDRESS: VALID_ACCOUNT,
+      ADMIN_ADDRESSES: `${VALID_ACCOUNT}, ${VALID_ACCOUNT}`,
+    });
+    expect(ok.env.SETTLEMENT_OPERATOR_ADDRESS).toBe(VALID_ACCOUNT);
+    expect(ok.adminAddresses).toEqual([VALID_ACCOUNT, VALID_ACCOUNT]);
+
+    expect(() =>
+      parseServerEnv({ ...base, SETTLEMENT_OPERATOR_ADDRESS: VALID_CONTRACT }),
+    ).toThrow(/SETTLEMENT_OPERATOR_ADDRESS/);
+    expect(() =>
+      parseServerEnv({ ...base, SETTLEMENT_OPERATOR_ADDRESS: "not-an-address" }),
+    ).toThrow(/SETTLEMENT_OPERATOR_ADDRESS/);
+
+    expect(() => parseServerEnv({ ...base, ADMIN_ADDRESSES: VALID_CONTRACT })).toThrow(
+      /ADMIN_ADDRESSES/,
+    );
+    expect(() =>
+      parseServerEnv({ ...base, ADMIN_ADDRESSES: `${VALID_ACCOUNT}, bad-entry` }),
+    ).toThrow(/ADMIN_ADDRESSES/);
+  });
+
+  it("validates SOROBAN_SOURCE_SECRET shape without leaking the secret", () => {
+    expect(parse({ SOROBAN_SOURCE_SECRET: VALID_SECRET }).SOROBAN_SOURCE_SECRET).toBe(
+      VALID_SECRET,
+    );
+
+    const leaked = "S_SECRET_SHOULD_NOT_APPEAR_IN_ERROR";
+    let caught: Error | undefined;
+    try {
+      parseServerEnv({ ...base, SOROBAN_SOURCE_SECRET: leaked });
+    } catch (error) {
+      caught = error as Error;
+    }
+    expect(caught?.message).toMatch(/SOROBAN_SOURCE_SECRET/);
+    expect(caught?.message).not.toContain(leaked);
+  });
+});

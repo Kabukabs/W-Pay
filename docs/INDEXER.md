@@ -18,15 +18,25 @@ STELLAR_RPC_URL        overrides the network default
 `main.ts` runs one pass immediately, then ticks on the interval. A tick that
 overlaps a previous one is skipped. Each configured contract runs independently:
 a failure for one contract is logged with its contract name and does not stop
-later contracts from ingesting and checkpointing. `/health` reports `ok` or
-`degraded`, the last run time, the last error, the number of unresolved
-projections and per-contract status (`status`, `lastLedger`, `error`,
-`lastSuccessLedger`, `lastSuccessAt`) plus `failedContracts`; `/metrics`
-exposes `wpay_indexer_last_run_timestamp_seconds`,
+later contracts from ingesting and checkpointing. `GET /health` returns HTTP
+`200` with `status: "ok"` only when the latest run succeeded, PostgreSQL queries
+succeeded (`databaseUp: true`), there are zero unresolved failures, and zero
+contracts failed; otherwise it returns HTTP `503` with `status: "degraded"`.
+The JSON payload includes `lastRun`, `lastAttemptAt`, `lastSuccessAt`,
+`lastError`, separate `lastRunError` and `lastDatabaseError` fields (so a DB
+query failure never erases an ingestion error), `databaseUp`, `unresolvedFailures`,
+per-contract status (`status`, `lastLedger`, `error`, `lastSuccessLedger`,
+`lastSuccessAt`), and `failedContracts`.
+
+`GET /metrics` always returns parseable Prometheus text format (HTTP `200`) even
+when PostgreSQL is unreachable, exposing `wpay_indexer_last_success_timestamp_seconds`,
+`wpay_indexer_last_attempt_timestamp_seconds`, `wpay_indexer_last_run_timestamp_seconds`
+(which tracks the last clean success and does not advance on failed ticks),
+`wpay_indexer_last_run_ok`, `wpay_indexer_database_up`,
+`wpay_indexer_run_failures_total`, `wpay_indexer_metrics_errors_total`,
 `wpay_indexer_unresolved_failures`, `wpay_indexer_contracts_failed`, and
-per-contract `wpay_indexer_contract_status`,
-`wpay_indexer_contract_last_ledger` and
-`wpay_indexer_contract_last_success_timestamp_seconds` series. Operators use:
+per-contract `wpay_indexer_contract_status`, `wpay_indexer_contract_last_ledger`,
+and `wpay_indexer_contract_last_success_timestamp_seconds` series. Operators use:
 
 | Route | Role | Purpose |
 | --- | --- | --- |

@@ -349,6 +349,8 @@ model SettlementWindow {
   lastError       String?
   lastAttemptAt   DateTime?
   nextAttemptAt   DateTime?
+  /// Set when a non-retryable failure parks the batch until an operator retries it.
+  terminalAt      DateTime?
   /// Set when a delayed/failed batch has already produced a notification.
   alertedAt       DateTime?
   updatedAt       DateTime         @default(now()) @updatedAt
@@ -359,7 +361,7 @@ model SettlementWindow {
 
   @@unique([token, periodStart, periodEnd])
   @@index([status, createdAt])
-  @@index([auto, status, nextAttemptAt])
+  @@index([auto, status, terminalAt, nextAttemptAt])
 }
 
 model SettlementEntry {

@@ -104,9 +104,13 @@ Safety properties:
 - **No guessing.** A token, payee, amount, or status mismatch between the local
   batch and the contract window is a non-retryable failure that requires an
   operator.
-- **Backoff and alerts.** Failures store `lastError`, increment `attempts`,
-  schedule exponential `nextAttemptAt`, and create one notification per batch.
-  An operator can clear the backoff with `POST /v1/admin/settlements/:id/retry`.
+- **Backoff, terminal parking, and alerts.** Retryable failures store
+  `lastError`, increment `attempts`, schedule exponential `nextAttemptAt`, and
+  create one notification per batch. Non-retryable failures (such as a
+  cancelled on-chain window or mismatched entries) set `terminalAt` so the
+  batch is parked and excluded from subsequent automatic passes instead of
+  looping. An operator can clear either the backoff or `terminalAt` with
+  `POST /v1/admin/settlements/:id/retry`.
 - **Cancellation release.** Payments in a `CANCELLED` window are released and
   become eligible for a later batch.
 

@@ -85,8 +85,16 @@ export function contractEnvVar(name: ContractName): string {
 export function contractsFromEnv(env: NodeJS.ProcessEnv | Record<string, string | undefined>): ContractIds {
   const ids: ContractIds = {};
   for (const name of CONTRACT_NAMES) {
-    const value = env[contractEnvVar(name)];
-    if (value) ids[name] = value;
+    const envVar = contractEnvVar(name);
+    const value = env[envVar];
+    if (value !== undefined && value !== "") {
+      if (!contractAddress.safeParse(value).success) {
+        throw new Error(
+          `${envVar} must be a valid Soroban contract ID (56-character C... StrKey)`,
+        );
+      }
+      ids[name] = value;
+    }
   }
   return ids;
 }
@@ -101,7 +109,36 @@ export function requireContract(ids: ContractIds, name: ContractName): string {
   return id;
 }
 
-const address = z.string().regex(/^[GC][A-Z2-7]{55}$/);
+const accountAddress = z
+  .string()
+  .regex(/^G[A-Z2-7]{55}$/, "must be a 56-character Stellar account StrKey (G...)");
+const contractAddress = z
+  .string()
+  .regex(/^C[A-Z2-7]{55}$/, "must be a 56-character Soroban contract StrKey (C...)");
+const secretSeed = z
+  .string()
+  .regex(/^S[A-Z2-7]{55}$/, "must be a 56-character Stellar secret seed (S...)");
+
+const PLACEHOLDER_HOSTS = ["example.com", "example", "configuration-required.invalid"];
+
+/** Validates that a URL uses HTTPS and points to a non-placeholder public host. */
+export function assertPublicHttps(name: string, value: string): void {
+  const url = new URL(value);
+  if (url.protocol !== "https:") {
+    throw new Error(`${name} must use https in production`);
+  }
+  const host = url.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    host === "0.0.0.0" ||
+    PLACEHOLDER_HOSTS.some((placeholder) => host === placeholder || host.endsWith(`.${placeholder}`))
+  ) {
+    throw new Error(`${name} must be a real public hostname in production`);
+  }
+}
 
 export const ServerEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -112,7 +149,7 @@ export const ServerEnvSchema = z.object({
   STELLAR_NETWORK: z.enum(["futurenet", "testnet", "mainnet"]).default("testnet"),
   STELLAR_RPC_URL: z.string().url().optional(),
   STELLAR_HORIZON_URL: z.string().url().optional(),
-  SOROBAN_SOURCE_SECRET: z.string().min(1).optional(),
+  SOROBAN_SOURCE_SECRET: secretSeed.optional(),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   API_PUBLIC_URL: z.string().url().default("http://localhost:4000"),
   WEB_PUBLIC_URL: z.string().url().default("http://localhost:3000"),
@@ -145,7 +182,7 @@ export const ServerEnvSchema = z.object({
   /** Alert when a batch is still not executed after this many minutes. */
   SETTLEMENT_DELAY_ALERT_MINUTES: z.coerce.number().int().min(1).max(10_080).default(120),
   /** Operator address used to prepare intents when no signer secret is set. */
-  SETTLEMENT_OPERATOR_ADDRESS: address.optional(),
+  SETTLEMENT_OPERATOR_ADDRESS: accountAddress.optional(),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(120),
   /** Fixed rate-limit window in milliseconds. */
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
@@ -190,12 +227,27 @@ export function parseServerEnv(env: NodeJS.ProcessEnv): {
       .join("; ");
     throw new Error(`invalid environment: ${issues}`);
   }
+  if (parsed.data.NODE_ENV === "production") {
+    if (!env.STELLAR_NETWORK?.trim()) {
+      throw new Error(
+        "STELLAR_NETWORK is required in production (expected futurenet, testnet or mainnet)",
+      );
+    }
+    if (parsed.data.STELLAR_RPC_URL) {
+      assertPublicHttps("STELLAR_RPC_URL", parsed.data.STELLAR_RPC_URL);
+    }
+    if (parsed.data.STELLAR_HORIZON_URL) {
+      assertPublicHttps("STELLAR_HORIZON_URL", parsed.data.STELLAR_HORIZON_URL);
+    }
+  }
   const adminAddresses = parsed.data.ADMIN_ADDRESSES.split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
   for (const candidate of adminAddresses) {
-    if (!address.safeParse(candidate).success) {
-      throw new Error(`ADMIN_ADDRESSES contains an invalid address: ${candidate}`);
+    if (!accountAddress.safeParse(candidate).success) {
+      throw new Error(
+        `ADMIN_ADDRESSES contains an invalid Stellar account address (expected 56-character G... StrKey): ${candidate}`,
+      );
     }
   }
   if (parsed.data.SETTLEMENT_AUTOMATION !== "off") {

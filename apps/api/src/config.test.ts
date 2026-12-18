@@ -1,3 +1,4 @@
+import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { clampPageSize } from "@wpay/config";
 import { loadConfig } from "./config";
@@ -9,6 +10,7 @@ const base = {
   REDIS_URL: "rediss://redis.internal:6379",
   API_PUBLIC_URL: "https://api.wpay.test",
   WEB_PUBLIC_URL: "https://wpay.test",
+  STELLAR_NETWORK: "testnet",
 };
 
 describe("production config", () => {
@@ -63,6 +65,82 @@ describe("production config", () => {
     expect(config.env.RATE_LIMIT_WINDOW_MS).toBe(60_000);
     const custom = loadConfig({ ...base, RATE_LIMIT_WINDOW_MS: "4000" });
     expect(custom.env.RATE_LIMIT_WINDOW_MS).toBe(4000);
+  });
+
+  it("requires an explicit STELLAR_NETWORK in production while defaulting in development", () => {
+    expect(() => loadConfig({ ...base, STELLAR_NETWORK: undefined })).toThrow(/STELLAR_NETWORK/);
+    const dev = loadConfig({
+      ...base,
+      NODE_ENV: "development",
+      REDIS_URL: undefined,
+      STELLAR_NETWORK: undefined,
+    });
+    expect(dev.network.name).toBe("testnet");
+  });
+
+  it("resolves canonical passphrases and default endpoints for each Stellar network", () => {
+    const testnet = loadConfig({ ...base, STELLAR_NETWORK: "testnet" });
+    expect(testnet.network.networkPassphrase).toBe("Test SDF Network ; September 2015");
+    expect(testnet.env.STELLAR_RPC_URL).toBe("https://soroban-testnet.stellar.org");
+    expect(testnet.env.STELLAR_HORIZON_URL).toBe("https://horizon-testnet.stellar.org");
+
+    const futurenet = loadConfig({ ...base, STELLAR_NETWORK: "futurenet" });
+    expect(futurenet.network.networkPassphrase).toBe("Test SDF Future Network ; October 2022");
+    expect(futurenet.env.STELLAR_RPC_URL).toBe("https://rpc-futurenet.stellar.org");
+    expect(futurenet.env.STELLAR_HORIZON_URL).toBe("https://horizon-futurenet.stellar.org");
+
+    const mainnet = loadConfig({ ...base, STELLAR_NETWORK: "mainnet" });
+    expect(mainnet.network.networkPassphrase).toBe("Public Global Stellar Network ; September 2015");
+    expect(mainnet.env.STELLAR_RPC_URL).toBe("https://soroban-rpc.stellar.org");
+    expect(mainnet.env.STELLAR_HORIZON_URL).toBe("https://horizon.stellar.org");
+  });
+
+  it("rejects insecure or placeholder Stellar RPC/Horizon overrides in production", () => {
+    expect(() =>
+      loadConfig({ ...base, STELLAR_RPC_URL: "http://rpc.wpay.test" }),
+    ).toThrow(/STELLAR_RPC_URL.*https/);
+    expect(() =>
+      loadConfig({ ...base, STELLAR_HORIZON_URL: "https://localhost:8000" }),
+    ).toThrow(/STELLAR_HORIZON_URL.*real public hostname/);
+    expect(() =>
+      loadConfig({ ...base, STELLAR_RPC_URL: "https://rpc.example.com" }),
+    ).toThrow(/STELLAR_RPC_URL.*real public hostname/);
+  });
+
+  it("validates contract IDs, account addresses, and secret seeds at config load", () => {
+    const validAccount = Keypair.random().publicKey();
+    const validSecret = Keypair.random().secret();
+    const validContract = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+
+    const ok = loadConfig({
+      ...base,
+      CONTRACT_PAYMENT_ROUTER_ID: validContract,
+      SETTLEMENT_OPERATOR_ADDRESS: validAccount,
+      ADMIN_ADDRESSES: validAccount,
+      SOROBAN_SOURCE_SECRET: validSecret,
+    });
+    expect(ok.contracts.paymentRouter).toBe(validContract);
+    expect(ok.sorobanSourceSecret).toBe(validSecret);
+
+    expect(() =>
+      loadConfig({ ...base, CONTRACT_PAYMENT_ROUTER_ID: validAccount }),
+    ).toThrow(/CONTRACT_PAYMENT_ROUTER_ID/);
+    expect(() =>
+      loadConfig({ ...base, SETTLEMENT_OPERATOR_ADDRESS: validContract }),
+    ).toThrow(/SETTLEMENT_OPERATOR_ADDRESS/);
+    expect(() =>
+      loadConfig({ ...base, ADMIN_ADDRESSES: validContract }),
+    ).toThrow(/ADMIN_ADDRESSES/);
+
+    const badChecksumSecret = `S${"A".repeat(55)}`;
+    let caught: Error | undefined;
+    try {
+      loadConfig({ ...base, SOROBAN_SOURCE_SECRET: badChecksumSecret });
+    } catch (error) {
+      caught = error as Error;
+    }
+    expect(caught?.message).toMatch(/SOROBAN_SOURCE_SECRET/);
+    expect(caught?.message).not.toContain(badChecksumSecret);
   });
 });
 

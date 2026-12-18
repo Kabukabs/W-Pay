@@ -13,6 +13,7 @@ const base = {
   REDIS_URL: "rediss://redis.internal:6379",
   API_PUBLIC_URL: "https://api.wpay.test",
   WEB_PUBLIC_URL: "https://wpay.test",
+  STELLAR_NETWORK: "testnet",
 };
 
 @Controller()

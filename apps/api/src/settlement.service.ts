@@ -416,6 +416,7 @@ export class SettlementAutomationService {
       where: {
         auto: true,
         status: { in: ["OPEN", "CLOSED"] },
+        terminalAt: null,
         OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
       },
       include: { entries: { orderBy: { payee: "asc" } } },
@@ -432,6 +433,7 @@ export class SettlementAutomationService {
       const claimed = await this.prisma.settlementWindow.updateMany({
         where: {
           id: window.id,
+          terminalAt: null,
           OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
         },
         data: {
@@ -465,6 +467,7 @@ export class SettlementAutomationService {
             executedAt: executedNow ? (window.executedAt ?? now) : window.executedAt,
             attempts: 0,
             lastError: null,
+            terminalAt: null,
             nextAttemptAt: executedNow
               ? null
               : new Date(now.getTime() + this.settings.retryMinutes * 60_000),
@@ -491,6 +494,7 @@ export class SettlementAutomationService {
           data: {
             lastError: message.slice(0, 2_000),
             nextAttemptAt: retryable ? new Date(now.getTime() + delayMinutes * 60_000) : null,
+            terminalAt: retryable ? null : now,
             alertedAt: window.alertedAt ?? now,
           },
         });
@@ -606,6 +610,7 @@ export class SettlementAutomationService {
       where: { id },
       data: {
         nextAttemptAt: now,
+        terminalAt: null,
         lastError: window.lastError ? `${window.lastError} (manual retry requested)` : null,
         alertedAt: null,
       },
@@ -642,6 +647,7 @@ export class SettlementAutomationService {
           lastError: row.lastError,
           lastAttemptAt: row.lastAttemptAt?.toISOString() ?? null,
           nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
+          terminalAt: row.terminalAt?.toISOString() ?? null,
           createdAt: row.createdAt.toISOString(),
           executedAt: row.executedAt?.toISOString() ?? null,
           entries: row.entries.map((entry) => ({
