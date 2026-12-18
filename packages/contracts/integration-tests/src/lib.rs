@@ -150,7 +150,7 @@ mod tests {
 
         let token = TokenClient::new(&p.env, &p.token);
         assert_eq!(token.balance(&p.settlement), 19_500);
-        assert_eq!(p.router.volume(&merchant_id), 20_000);
+        assert_eq!(p.router.volume(&merchant_id, &p.token), 20_000);
 
         // Partial refund approved by the settlement wallet.
         let refund = p.refunds.request(

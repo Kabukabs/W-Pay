@@ -282,11 +282,7 @@ export default function CheckoutPage(): React.ReactElement {
       setPhase("submitting");
       let submitted: { hash: string; status: string; ledger?: number | null };
       try {
-        submitted = await api.raw<{ hash: string; status: string; ledger?: number | null }>(
-          "POST",
-          "/v1/transactions/submit",
-          { xdr: signed.signedTxXdr },
-        );
+        submitted = await api.transactions.submit(signed.signedTxXdr);
       } catch (cause) {
         const reason = cause instanceof Error ? cause.message : "submit failed";
         throw new Error(

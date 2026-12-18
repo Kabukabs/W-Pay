@@ -50,7 +50,11 @@ pub enum DataKey {
     Registry,
     FeeManager,
     Treasury,
-    Volume(u64),
+    /// Cumulative gross volume processed for a merchant in one token.
+    /// Replaces the legacy unscoped `Volume(u64)` key; on upgrade the contract
+    /// must be redeployed or volumes re-indexed because old totals cannot be
+    /// attributed to a token.
+    VolumeByToken(u64, Address),
 }
 
 #[contract]
@@ -139,14 +143,11 @@ impl PaymentRouter {
             .instance()
             .set(&DataKey::NextPaymentId, &(id + 1));
 
-        let volume: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::Volume(merchant_id))
-            .unwrap_or(0);
+        let volume_key = DataKey::VolumeByToken(merchant_id, token.clone());
+        let volume: i128 = env.storage().persistent().get(&volume_key).unwrap_or(0);
         env.storage()
             .persistent()
-            .set(&DataKey::Volume(merchant_id), &(volume + amount));
+            .set(&volume_key, &(volume + amount));
 
         // The token is part of the event payload so the indexer and any other
         // consumer can verify which asset actually settled the payment.
@@ -200,11 +201,15 @@ impl PaymentRouter {
             .ok_or(Error::NotFound)
     }
 
-    /// Total amount ever processed for a merchant, in that merchant's token.
-    pub fn volume(env: Env, merchant_id: u64) -> i128 {
+    /// Total amount ever processed for a merchant in a specific token.
+    ///
+    /// Volume is isolated per `(merchant_id, token)` so payments in XLM and
+    /// USDC are never summed together. Refunds do not decrement this counter:
+    /// it tracks gross processed volume, matching the `payment` event history.
+    pub fn volume(env: Env, merchant_id: u64, token: Address) -> i128 {
         env.storage()
             .persistent()
-            .get(&DataKey::Volume(merchant_id))
+            .get(&DataKey::VolumeByToken(merchant_id, token))
             .unwrap_or(0)
     }
 

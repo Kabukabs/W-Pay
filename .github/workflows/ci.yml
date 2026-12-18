@@ -167,8 +167,25 @@ jobs:
         run: pnpm typecheck
       - name: Lint
         run: pnpm lint
-      - name: Tests
-        run: pnpm test
+      - name: Verify test suites are populated
+        run: pnpm test:suites
+      - name: Coverage
+        id: coverage
+        run: pnpm test:coverage
+      - name: Coverage summary
+        if: always() && steps.coverage.outcome != 'skipped'
+        run: node scripts/coverage-summary.mjs --require-all
+      - name: Upload coverage reports
+        if: always() && steps.coverage.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: |
+            apps/*/coverage
+            packages/*/coverage
+            tests/*/coverage
+          if-no-files-found: error
+          retention-days: 14
 
   browser:
     name: Browser matrix (Chromium, Firefox, WebKit)

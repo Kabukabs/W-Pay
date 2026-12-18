@@ -52,11 +52,7 @@ export default function Refunds({
       const address = wallet ?? (await freighterAddress());
       setWallet(address);
       const signedXdr = await signWithFreighter(next.xdr, next.networkPassphrase, address);
-      const submitted = await api.raw<{ hash: string; status: string }>(
-        "POST",
-        "/v1/transactions/submit",
-        { xdr: signedXdr },
-      );
+      const submitted = await api.transactions.submit(signedXdr);
       if (submitted.status !== "SUCCESS") {
         throw new Error(`transaction ${submitted.status.toLowerCase()} (${submitted.hash})`);
       }

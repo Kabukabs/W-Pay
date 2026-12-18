@@ -6,14 +6,15 @@
 pnpm contracts:test
 ```
 
-157 tests across 18 test binaries run on the Soroban test host: 155 behaviour
+165 tests across 18 test binaries run on the Soroban test host: 163 behaviour
 tests plus two `WPAY_BENCH` resource tests (payment creation and a 20-entry
 settlement execution). They cover access control, pause behaviour, state
 transitions, fee math, overflow, nested auth, unknown records, boundary
-amounts/lengths and cross-contract calls. The PaymentRouter, RefundManager and
-MerchantRegistry suites include regression cases for unauthorized admin setters,
-refund decisions from a rotated settlement wallet, duplicate/terminal
-transitions, fee/name/memo limits and non-positive refund requests.
+amounts/lengths, per-token volume isolation and cross-contract calls. The
+PaymentRouter, RefundManager and MerchantRegistry suites include regression
+cases for unauthorized admin setters, refund decisions from a rotated settlement
+wallet, duplicate/terminal transitions, fee/name/memo limits and non-positive
+refund requests.
 Snapshot files under `test_snapshots/` record ledger/auth intersections for key
 scenarios.
 
@@ -47,17 +48,26 @@ longer match the generated events.
 pnpm test
 ```
 
-291 tests pass and 2 are skipped, across seven packages:
+713 tests pass and 2 are skipped, across fifteen packages (measured
+2026-12-18 with Postgres and the JWT test secret):
 
 | Package | Tests | Focus |
 | --- | --- | --- |
-| `@wpay/api` | 206 | Access rules, API keys, cookie/CSRF session refresh with rotation and reuse revocation, production config fail-closed checks, validation, error envelope, rate-limit stores, webhook signature/retry/DLQ and concurrent claim, URL guard, settlement batches, memo-bound payment/invoice verification, merchant fee/ownership enforcement, settlement executor open/add/close/execute, resume, budget and mismatch paths, automatic settlement claiming/backoff/reconciliation, indexer replay/consistency endpoints, plus real-Postgres integration flows for payments, refunds, subscriptions, settlements, indexer operations and webhooks |
-| `@wpay/indexer` | 42 | Contract-generated event-fixture decoding and drift coverage, event decoding, projections for every domain, terminal-state protection on replay, duplicate-event scoping, replay resume semantics, `jsonSafe`, token hashing, checkpoints, durable/expired cursors, dead-letter retry/recovery, bounded historical replay, consistency invariants |
-| `@wpay/sdk` | 15 | HTTP client (credentials included, CSRF header, no refresh token in body, GET query never sent as a body), automatic refresh retry, call builders (including settlement windows), Soroban gateway, wallet signers |
-| `@wpay/hooks` | 9 | Freighter network passphrase/name matching and refusal to sign on a mismatched network |
+| `@wpay/api` | 390 | Access rules, API keys, cookie/CSRF session refresh with rotation and reuse revocation, production config fail-closed checks, validation, error envelope, rate-limit stores, webhook signature/retry/DLQ and concurrent claim, URL guard, settlement batches, memo-bound payment/invoice verification, merchant fee/ownership enforcement, settlement executor open/add/close/execute, resume, budget and mismatch paths, automatic settlement claiming/backoff/reconciliation, indexer replay/consistency endpoints, tokenized supply intent preconditions, per-token analytics/treasury breakdowns, plus real-Postgres integration flows for payments, refunds, subscriptions, settlements, indexer operations and webhooks |
+| `@wpay/indexer` | 71 | Contract-generated event-fixture decoding and drift coverage, event decoding, projections for every domain, terminal-state protection on replay, duplicate-event scoping, replay resume semantics, `jsonSafe`, token hashing, checkpoints, durable/expired cursors, dead-letter retry/recovery, bounded historical replay, consistency invariants |
+| `@wpay/sdk` | 49 | HTTP client (credentials included, CSRF header, no refresh token in body, GET query never sent as a body), automatic refresh retry, call builders (including settlement windows), typed transactions/treasury/settlements/admin methods with API-error paths, Soroban gateway, wallet signers |
+| `@wpay/config` | 69 | Environment validation, asset registry configuration, money conversion and fee splitting |
+| `@wpay/hooks` | 15 | Freighter network passphrase/name matching and refusal to sign on a mismatched network, asset hooks |
 | `@wpay/shared` | 10 | Cursor encoding, webhook HMAC/verification, wallet messages, error mapping |
+| `@wpay/types` | 15 | i128 amount/address/hash boundaries, pagination, auth, merchant, payment, invoice, link, escrow, refund, subscription and webhook schemas |
+| `@wpay/ui` | 5 | Tabs roving-tabindex keyboard behavior and shared UI primitives/helpers |
+| `@wpay/database` | 9 (+15 migration tests) | Cursor paging, bigint serialization, notifications; dedicated forward-migration suite via `pnpm test:migrations` |
+| `@wpay/admin-dashboard` | 5 | Permission helpers |
+| `@wpay/merchant-dashboard` | 14 | Checkout URL helpers and notifications inbox behavior |
+| `@wpay/web` | 15 | Checkout recovery, dashboard URL helpers, Stellar TOML resolution |
+| `@wpay/mobile` | 15 | Checkout configuration integration and invoice card behavior |
+| `@wpay/extension` | 21 | Invoice display, permissions and settings |
 | `@wpay/e2e` | 10 (+2 skipped) | Env-name mapping vs `.env.example`, fee/amount parity, call construction, wallet message, webhook tamper tests; live-API tests skip unless `WPAY_E2E_API_URL` is set |
-| `@wpay/database` | 4 | Cursor paging, bigint serialization, migration helpers; dedicated forward-migration suite via `pnpm test:migrations` |
 
 Without `DATABASE_URL`, the Postgres-backed files report as skipped rather than
 failing. To execute them all:
@@ -157,14 +167,80 @@ validate the same forward path there:
 
 ### Coverage
 
+Vitest coverage is configured for every package with a test suite. The shared
+preset lives in `vitest.coverage.ts` (source include/exclude patterns, v8
+provider, `text`/`json-summary`/`json`/`lcov`/`html` reporters, and report
+generation even when tests fail); each package has a `vitest.config.ts` with its
+own source include globs and measured thresholds.
+
+Run the suite inventory and full coverage locally with a reachable Postgres so
+the API/indexer integration files run:
+
 ```bash
-DATABASE_URL=... JWT_SECRET=... pnpm --filter @wpay/api test:coverage
+pnpm test:suites
+
+DATABASE_URL=postgresql://wpay:wpay@localhost:5432/wpay?schema=public \
+JWT_SECRET=test-secret-that-is-long-enough-for-validation \
+RATE_LIMIT_PER_MINUTE=100000 \
+pnpm test:coverage
 ```
 
-Measured 2026-11-30 on the current checkout: **88.16% statements**, 72.2%
-branches, 92.57% functions. The settlement executor is 90.42% statements after
-adding parser and execute-path tests. The 80% overall / 90% money-path targets
-are enforced by review, not by a coverage threshold in CI.
+Reports are written to each package's `coverage/` directory. The API package can
+also be run alone with `pnpm --filter @wpay/api test:coverage`. Without
+`DATABASE_URL`, Postgres-backed API/indexer tests skip and the API/indexer
+thresholds intentionally fail because the measured baseline assumes those tests
+ran.
+
+#### Baseline and thresholds
+
+Baselines were measured on 2026-12-18 with Postgres and the integration suites
+enabled. Thresholds are integer floors at or just below the measured values;
+`statements` and `lines` match because v8 treats top-level statements as lines.
+
+| Package | Statements | Branches | Functions | Lines | Enforced floor (stmts / branch / funcs / lines) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `@wpay/api` | 91.56% | 80.93% | 91.06% | 91.56% | 91 / 80 / 91 / 91 |
+| `@wpay/indexer` | 91.57% | 79.27% | 91.48% | 91.57% | 91 / 79 / 91 / 91 |
+| `@wpay/sdk` | 73.30% | 79.08% | 54.31% | 73.30% | 73 / 78 / 53 / 73 |
+| `@wpay/config` | 92.04% | 84.03% | 78.94% | 92.04% | 92 / 84 / 78 / 92 |
+| `@wpay/database` | 97.40% | 84.09% | 100% | 97.40% | 97 / 84 / 100 / 97 |
+| `@wpay/shared` | 80.98% | 89.65% | 55.55% | 80.98% | 80 / 89 / 55 / 80 |
+| `@wpay/types` | 100% | 100% | 100% | 100% | 100 / 100 / 100 / 100 |
+| `@wpay/ui` | 69.88% | 66.00% | 88.46% | 69.88% | 69 / 66 / 88 / 69 |
+| `@wpay/hooks` | 23.47% | 73.19% | 57.89% | 23.47% | 23 / 73 / 57 / 23 |
+| `@wpay/extension` | 58.60% | 80.14% | 88.00% | 58.60% | 58 / 80 / 88 / 58 |
+| `@wpay/mobile` | 57.71% | 81.81% | 84.61% | 57.71% | 57 / 81 / 84 / 57 |
+| `@wpay/web` | 33.09% | 77.65% | 61.90% | 33.09% | 33 / 77 / 61 / 33 |
+| `@wpay/admin-dashboard` | 2.87% | 44.00% | 40.00% | 2.87% | 2 / 44 / 40 / 2 |
+| `@wpay/merchant-dashboard` | 4.77% | 54.76% | 31.81% | 4.77% | 4 / 54 / 31 / 4 |
+| `@wpay/e2e` | — | — | — | — | No production source; tests run under coverage with a zero-file report |
+
+The API config also sets per-file floors for critical payment, auth, fee,
+webhook, rate-limit and settlement code: `src/config.ts`,
+`src/audit.service.ts`, `src/rate-limit.store.ts`,
+`src/settlement-executor.ts`, `src/modules/auth.ts`,
+`src/modules/payments.ts`, `src/modules/payment-links.ts`,
+`src/modules/invoices.ts`, `src/modules/merchants.ts`,
+`src/modules/operations.ts`, `src/modules/platform.ts`,
+`src/webhooks/url-guard.ts` and `src/webhooks/webhooks.service.ts`. Changes to
+these paths must not lower their file-level coverage.
+
+**Ratchet policy:** thresholds are floors and must not be lowered to make a PR
+pass. When coverage improves (or new tests cover a gap), raise the affected
+threshold in the same PR and update the baseline table above. New
+payment/auth/security code must include tests in the same PR and meet or exceed
+the existing file floor; CI runs `pnpm test:coverage`, appends the summary to the
+job summary, uploads `coverage-report` artifacts (HTML/LCOV/JSON), and fails the
+job when any global or per-file threshold regresses.
+
+#### Empty suites and suite inventory
+
+`pnpm test:suites` scans every workspace package with a `test` script and fails
+if it uses `--passWithNoTests`, has no `test:coverage` script, or contains zero
+test files. CI runs this before coverage so a package cannot pass green with no
+tests. `@wpay/types` and `@wpay/ui` now have populated suites; `@wpay/e2e`
+contains only cross-package tests and lists its zero production source files
+explicitly.
 
 ### Playwright browser flow
 

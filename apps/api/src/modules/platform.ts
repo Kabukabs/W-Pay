@@ -247,42 +247,92 @@ export class AnalyticsService {
     const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const payments = await this.prisma.payment.findMany({
       where: { merchantId, createdAt: { gte: since } },
-      select: { amount: true, fee: true, refunded: true, status: true, createdAt: true },
+      select: { token: true, amount: true, fee: true, refunded: true, status: true, createdAt: true },
       orderBy: { createdAt: "asc" },
       take: 5_000,
     });
-    const settled = payments.filter((payment) => payment.status !== "PENDING" && payment.status !== "FAILED");
-    const grossVolume = settled.reduce((sum, payment) => sum + payment.amount, 0n);
-    const feesPaid = settled.reduce((sum, payment) => sum + payment.fee, 0n);
-    const refundedVolume = settled.reduce((sum, payment) => sum + payment.refunded, 0n);
 
-    const byDay = new Map<string, { volume: bigint; count: number }>();
-    for (const payment of settled) {
+    type TokenBucket = {
+      grossVolume: bigint;
+      feesPaid: bigint;
+      refundedVolume: bigint;
+      paymentCount: number;
+      settledCount: number;
+      refundCount: number;
+      byDay: Map<string, { volume: bigint; count: number }>;
+    };
+    const buckets = new Map<string, TokenBucket>();
+    const bucketFor = (token: string): TokenBucket => {
+      let bucket = buckets.get(token);
+      if (!bucket) {
+        bucket = {
+          grossVolume: 0n,
+          feesPaid: 0n,
+          refundedVolume: 0n,
+          paymentCount: 0,
+          settledCount: 0,
+          refundCount: 0,
+          byDay: new Map(),
+        };
+        buckets.set(token, bucket);
+      }
+      return bucket;
+    };
+
+    for (const payment of payments) {
+      const bucket = bucketFor(payment.token);
+      bucket.paymentCount += 1;
+      if (payment.status === "PENDING" || payment.status === "FAILED") continue;
+      bucket.grossVolume += payment.amount;
+      bucket.feesPaid += payment.fee;
+      bucket.refundedVolume += payment.refunded;
+      bucket.settledCount += 1;
+      if (payment.refunded > 0n) bucket.refundCount += 1;
       const date = payment.createdAt.toISOString().slice(0, 10);
-      const bucket = byDay.get(date) ?? { volume: 0n, count: 0 };
-      bucket.volume += payment.amount;
-      bucket.count += 1;
-      byDay.set(date, bucket);
+      const day = bucket.byDay.get(date) ?? { volume: 0n, count: 0 };
+      day.volume += payment.amount;
+      day.count += 1;
+      bucket.byDay.set(date, day);
     }
 
-    const pendingRefunds = await this.prisma.refund.count({
+    const pendingRefunds = await this.prisma.refund.findMany({
       where: { merchantId, status: "PENDING" },
+      select: { payment: { select: { token: true } } },
     });
+    const pendingByToken = new Map<string, number>();
+    for (const refund of pendingRefunds) {
+      const token = refund.payment.token;
+      pendingByToken.set(token, (pendingByToken.get(token) ?? 0) + 1);
+      bucketFor(token);
+    }
 
-    return serializeBigInts({
+    return {
       merchantId,
-      grossVolume: grossVolume.toString(),
-      feesPaid: feesPaid.toString(),
-      refundedVolume: refundedVolume.toString(),
-      paymentCount: payments.length,
-      settledCount: settled.length,
-      refundCount: settled.filter((payment) => payment.refunded > 0n).length,
-      pendingRefunds,
-      averagePayment: settled.length > 0 ? (grossVolume / BigInt(settled.length)).toString() : "0",
-      daily: [...byDay.entries()]
-        .sort(([a], [b]) => (a < b ? -1 : 1))
-        .map(([date, bucket]) => ({ date, volume: bucket.volume.toString(), count: bucket.count })),
-    });
+      pendingRefunds: pendingRefunds.length,
+      byToken: [...buckets.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([token, bucket]) => ({
+          token,
+          grossVolume: bucket.grossVolume.toString(),
+          feesPaid: bucket.feesPaid.toString(),
+          refundedVolume: bucket.refundedVolume.toString(),
+          paymentCount: bucket.paymentCount,
+          settledCount: bucket.settledCount,
+          refundCount: bucket.refundCount,
+          pendingRefunds: pendingByToken.get(token) ?? 0,
+          averagePayment:
+            bucket.settledCount > 0
+              ? (bucket.grossVolume / BigInt(bucket.settledCount)).toString()
+              : "0",
+          daily: [...bucket.byDay.entries()]
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([date, day]) => ({
+              date,
+              volume: day.volume.toString(),
+              count: day.count,
+            })),
+        })),
+    };
   }
 }
 
@@ -523,17 +573,23 @@ export class PlatformService {
     } else {
       where = { merchant: { ownerUserId: user.id } };
     }
-    const fees = await this.prisma.payment.aggregate({
+    const rows = await this.prisma.payment.groupBy({
+      by: ["token"],
       where: { ...where, status: { in: ["SETTLED", "PARTIALLY_REFUNDED", "REFUNDED"] } },
       _sum: { fee: true, amount: true, refunded: true },
-      _count: true,
+      _count: { _all: true },
     });
     return {
-      feeRevenue: (fees._sum.fee ?? 0n).toString(),
-      grossVolume: (fees._sum.amount ?? 0n).toString(),
-      refundedVolume: (fees._sum.refunded ?? 0n).toString(),
-      paymentCount: fees._count,
       vaultConfigured: this.soroban.has("treasuryVault"),
+      byToken: rows
+        .map((row) => ({
+          token: row.token,
+          feeRevenue: (row._sum.fee ?? 0n).toString(),
+          grossVolume: (row._sum.amount ?? 0n).toString(),
+          refundedVolume: (row._sum.refunded ?? 0n).toString(),
+          paymentCount: row._count._all,
+        }))
+        .sort((a, b) => a.token.localeCompare(b.token)),
     };
   }
 

@@ -237,12 +237,21 @@ export class PaymentsService {
     });
     if (!row) throw new NotFoundException("payment not found");
     requireMerchantAccess(user, row.merchant);
+    if (row.status !== "PENDING") {
+      throw new ConflictException("payment is not pending");
+    }
+    if (row.merchant.status !== "ACTIVE") {
+      throw new ConflictException("merchant is not active");
+    }
+    if (!row.merchant.registryId) {
+      throw new ConflictException("merchant has no on-chain registry id");
+    }
     if (!this.soroban.configured) {
       throw new ServiceUnavailableException("Soroban contracts are not configured");
     }
     const intent = await this.soroban.paymentIntent({
       payer: row.payerAddress,
-      merchantId: row.merchant.registryId ?? 0n,
+      merchantId: row.merchant.registryId,
       token: row.token,
       amount: row.amount,
       memo: row.memo ?? "",
@@ -488,7 +497,7 @@ export class PaymentsController {
     return this.payments.get(user, id);
   }
 
-  @ApiRoute({"summary":"Build the payment transaction intent","description":"Returns an unsigned PaymentRouter create_payment transaction for the payment, or a conflict when the contract is not configured.","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"TransactionIntent","errors":[404,409,503]})
+  @ApiRoute({"summary":"Build the payment transaction intent","description":"Returns an unsigned PaymentRouter create_payment transaction only for a pending payment whose merchant is active and has an on-chain registry id. Finalized payments, inactive merchants and merchants without a registry id return 409; an unconfigured router returns 503. Repeated requests for the same pending payment are allowed for checkout retries.","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"TransactionIntent","errors":[404,409,503]})
   @Get(":id/intent")
   intent(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.payments.intent(user, id);

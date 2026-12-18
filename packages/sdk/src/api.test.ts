@@ -259,3 +259,437 @@ describe("WPayApi", () => {
     expect(health.status).toBe("ok");
   });
 });
+
+describe("typed transactions, treasury, settlements and admin endpoints", () => {
+  it("submits a signed transaction and aliases ledger to latestLedger", async () => {
+    const { api, fetchImpl } = client(() =>
+      jsonResponse(
+        {
+          hash: "abc123",
+          status: "SUCCESS",
+          ledger: 987,
+          returnValue: { id: "1" },
+        },
+        201,
+      ),
+    );
+    const controller = new AbortController();
+    const result = await api.transactions.submit("AAAA-signed-xdr", {
+      signal: controller.signal,
+    });
+    expect(result).toEqual({
+      hash: "abc123",
+      status: "SUCCESS",
+      ledger: 987,
+      latestLedger: 987,
+      returnValue: { id: "1" },
+    });
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.wpay.test/v1/transactions/submit");
+    expect(init?.method).toBe("POST");
+    expect(init?.credentials).toBe("include");
+    expect(JSON.parse(String(init?.body))).toEqual({ xdr: "AAAA-signed-xdr" });
+  });
+
+  it("returns failed transaction outcomes without throwing", async () => {
+    const { api } = client(() =>
+      jsonResponse({ hash: "bad", status: "FAILED" }, 201),
+    );
+    await expect(api.transactions.submit("bad-xdr")).resolves.toEqual({
+      hash: "bad",
+      status: "FAILED",
+    });
+  });
+
+  it("surfaces ApiError with status, code, message and details for transaction failures", async () => {
+    const { api } = client(() =>
+      jsonResponse(
+        {
+          statusCode: 400,
+          code: "VALIDATION_FAILED",
+          message: "invalid signed transaction envelope",
+          details: { field: "xdr" },
+        },
+        400,
+      ),
+    );
+    const error = await api.transactions.submit("not-an-envelope").catch((cause) => cause);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      statusCode: 400,
+      code: "VALIDATION_FAILED",
+      message: "invalid signed transaction envelope",
+      details: { field: "xdr" },
+    });
+  });
+
+  it("loads treasury overview with optional merchant scope and withdraws with a body", async () => {
+    const overview = {
+      vaultConfigured: true,
+      byToken: [
+        {
+          token: "native",
+          feeRevenue: "25",
+          grossVolume: "1000",
+          refundedVolume: "0",
+          paymentCount: 2,
+        },
+      ],
+    };
+    const { api, fetchImpl } = client((url) =>
+      url.includes("withdraw-intent")
+        ? jsonResponse(
+            {
+              xdr: "intent-xdr",
+              networkPassphrase: "Test SDF Network ; September 2015",
+              contractId: "C123",
+              method: "withdraw",
+              description: "Withdraw treasury fees",
+            },
+            201,
+          )
+        : jsonResponse(overview),
+    );
+
+    await expect(api.treasury.overview({ merchantId: "m_1" })).resolves.toEqual(overview);
+    let [url, init] = fetchImpl.mock.calls[0]!;
+    expect(init?.method).toBe("GET");
+    expect(init?.body).toBeUndefined();
+    expect(String(url)).toBe(
+      "https://api.wpay.test/v1/treasury/overview?merchantId=m_1",
+    );
+
+    await api.treasury.overview();
+    expect(String(fetchImpl.mock.calls[1]![0])).toBe(
+      "https://api.wpay.test/v1/treasury/overview",
+    );
+
+    const intent = await api.treasury.withdrawIntent({
+      token: "native",
+      to: "G".padEnd(56, "A"),
+      amount: "100",
+    });
+    expect(intent.xdr).toBe("intent-xdr");
+    [url, init] = fetchImpl.mock.calls[2]!;
+    expect(String(url)).toBe("https://api.wpay.test/v1/treasury/withdraw-intent");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      token: "native",
+      to: "G".padEnd(56, "A"),
+      amount: "100",
+    });
+  });
+
+  it("uses typed settlement CRUD and intent endpoints", async () => {
+    const window = {
+      id: "w_1",
+      token: "native",
+      periodStart: "2026-12-01T00:00:00.000Z",
+      periodEnd: "2026-12-02T00:00:00.000Z",
+      status: "OPEN",
+      total: "1000",
+      windowIdOnChain: null,
+      txHash: null,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      executedAt: null,
+      entries: [],
+    };
+    const { api, fetchImpl } = client((url) => {
+      if (url.endsWith("/intents")) {
+        return jsonResponse({ windowIdOnChain: "42", intents: [] }, 201);
+      }
+      if (url.endsWith("/execute-intent") || url.endsWith("/cancel-intent")) {
+        return jsonResponse({ intent: null }, 201);
+      }
+      if (url.includes("/link")) return jsonResponse({ ...window, windowIdOnChain: "42" }, 201);
+      if (url.endsWith("/v1/settlements/batches")) {
+        return jsonResponse({ window, intent: null }, 201);
+      }
+      return jsonResponse(window);
+    });
+
+    await expect(api.settlements.get("w/1")).resolves.toMatchObject({ id: "w_1" });
+    expect(String(fetchImpl.mock.calls[0]![0])).toBe(
+      "https://api.wpay.test/v1/settlements/w%2F1",
+    );
+
+    const created = await api.settlements.createBatch({
+      token: "C".padEnd(56, "A"),
+      periodStart: window.periodStart,
+      periodEnd: window.periodEnd,
+      entries: [{ payee: "G".padEnd(56, "A"), amount: "1000" }],
+    });
+    expect(created.window.id).toBe("w_1");
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]![1]?.body))).toMatchObject({
+      token: "C".padEnd(56, "A"),
+      entries: [{ payee: "G".padEnd(56, "A"), amount: "1000" }],
+    });
+
+    await expect(api.settlements.link("w_1", "42")).resolves.toMatchObject({
+      windowIdOnChain: "42",
+    });
+    await expect(api.settlements.intents("w_1")).resolves.toEqual({
+      windowIdOnChain: "42",
+      intents: [],
+    });
+    await expect(api.settlements.executeIntent("w_1")).resolves.toEqual({ intent: null });
+    await expect(api.settlements.cancelIntent("w_1")).resolves.toEqual({ intent: null });
+
+    expect(String(fetchImpl.mock.calls[2]![0])).toContain("/v1/settlements/w_1/link");
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]![1]?.body))).toEqual({ windowId: "42" });
+    expect(String(fetchImpl.mock.calls[3]![0])).toContain("/v1/settlements/w_1/intents");
+    expect(String(fetchImpl.mock.calls[4]![0])).toContain(
+      "/v1/settlements/w_1/execute-intent",
+    );
+    expect(String(fetchImpl.mock.calls[5]![0])).toContain("/v1/settlements/w_1/cancel-intent");
+  });
+
+  it("exposes settlement automation run, status, reconciliation and retry", async () => {
+    const runSummary = {
+      mode: "prepare",
+      releasedPayments: 0,
+      batchesCreated: 1,
+      paymentsAssigned: 1,
+      assignedTotal: "1000",
+      batches: [{ id: "w_1", token: "native", total: "1000", entries: 1 }],
+      execution: { attempted: 0, executed: 0, pending: 0, failed: 0, skipped: "prepare_only" },
+      alerts: 0,
+      errors: [],
+    };
+    const { api, fetchImpl } = client((url) => {
+      if (url.includes("/run")) return jsonResponse(runSummary, 201);
+      if (url.includes("/automation")) {
+        return jsonResponse(
+          {
+            mode: "prepare",
+            operatorAddress: null,
+            executorAvailable: false,
+            items: [],
+            nextCursor: null,
+          },
+          200,
+        );
+      }
+      if (url.includes("/reconciliation")) {
+        return jsonResponse(
+          {
+            generatedAt: "2026-12-18T00:00:00.000Z",
+            filters: { merchantId: "m_1", token: null },
+            settings: {
+              mode: "prepare",
+              holdHours: 24,
+              maxEntries: 20,
+              retryMinutes: 5,
+              alertMinutes: 30,
+              executorAvailable: false,
+            },
+            tokens: [],
+            invariants: {
+              settledWithoutTx: 0,
+              paidInvoicesWithoutPayment: 0,
+              executedWithoutTx: 0,
+              unallocatedPayments: 0,
+              windowTotalMismatch: [],
+            },
+            payments: null,
+            merchants: null,
+            windows: null,
+            treasury: null,
+          },
+          200,
+        );
+      }
+      return jsonResponse(
+        { retrying: true, nextAttemptAt: "2026-12-18T00:00:00.000Z" },
+        201,
+      );
+    });
+
+    await expect(api.adminSettlements.run({ execute: false })).resolves.toEqual(runSummary);
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body))).toEqual({
+      execute: false,
+    });
+    expect(String(fetchImpl.mock.calls[0]![0])).toBe(
+      "https://api.wpay.test/v1/admin/settlements/run",
+    );
+
+    await api.adminSettlements.automation(25);
+    expect(String(fetchImpl.mock.calls[1]![0])).toBe(
+      "https://api.wpay.test/v1/admin/settlements/automation?limit=25",
+    );
+
+    const reconciliation = await api.settlements.admin.reconciliation({
+      merchantId: "m_1",
+      token: "native",
+    });
+    expect(reconciliation.payments).toBeNull();
+    expect(String(fetchImpl.mock.calls[2]![0])).toBe(
+      "https://api.wpay.test/v1/admin/settlements/reconciliation?merchantId=m_1&token=native",
+    );
+
+    await expect(api.adminSettlements.retry("w/1")).resolves.toMatchObject({ retrying: true });
+    expect(String(fetchImpl.mock.calls[3]![0])).toBe(
+      "https://api.wpay.test/v1/admin/settlements/w%2F1/retry",
+    );
+  });
+
+  it("exposes typed emergency controls, audit logs, indexer operations and admin merchants", async () => {
+    const intent = {
+      xdr: "pause-xdr",
+      networkPassphrase: "Test SDF Network ; September 2015",
+      contractId: "C_PAUSE",
+      method: "pause",
+      description: "Pause all contracts",
+    };
+    const { api, fetchImpl } = client((url) => {
+      if (url.endsWith("/admin/pause")) return jsonResponse(intent, 201);
+      if (url.endsWith("/admin/unpause")) {
+        return jsonResponse({ ...intent, xdr: "unpause-xdr" }, 201);
+      }
+      if (url.includes("/admin/audit-logs")) {
+        return jsonResponse({ items: [], nextCursor: null });
+      }
+      if (url.endsWith("/admin/indexer/status")) {
+        return jsonResponse(
+          { unresolvedFailures: 1, checkpoints: [], recent: [] },
+          200,
+        );
+      }
+      if (url.includes("/admin/indexer/failures") && url.includes("/resolve")) {
+        return jsonResponse({ resolved: true }, 201);
+      }
+      if (url.includes("/admin/indexer/failures")) {
+        return jsonResponse({ items: [], nextCursor: null });
+      }
+      if (url.endsWith("/admin/indexer/replay")) {
+        return jsonResponse(
+          {
+            contractId: "C_PAY",
+            fromLedger: 10,
+            pages: 1,
+            fetched: 0,
+            inserted: 0,
+            skipped: 0,
+            applied: 0,
+            failed: 0,
+            lastLedger: 10,
+            done: true,
+          },
+          201,
+        );
+      }
+      if (url.endsWith("/admin/indexer/consistency")) {
+        return jsonResponse(
+          {
+            generatedAt: "2026-12-18T00:00:00.000Z",
+            ok: true,
+            contracts: [],
+            events: {
+              total: 0,
+              byKind: {},
+              oldestLedger: null,
+              latestLedger: null,
+            },
+            failures: { unresolved: 0, oldestUnresolvedAt: null, maxAttempts: 0 },
+            gaps: { unresolved: 0, oldestDetectedAt: null, items: [] },
+            invariants: {
+              settledWithoutContractLink: 0,
+              paidInvoicesWithoutPayment: 0,
+              executedWindowsWithoutTx: 0,
+              unknownEvents: 0,
+            },
+          },
+          200,
+        );
+      }
+      return jsonResponse({ items: [], nextCursor: null });
+    });
+
+    await expect(api.admin.pause()).resolves.toEqual(intent);
+    await expect(api.admin.unpause()).resolves.toMatchObject({ xdr: "unpause-xdr" });
+    await api.admin.auditLogs({ action: "payment.refunded", limit: 10 });
+    await api.admin.auditLogs.list({ entity: "Payment" });
+    await expect(api.admin.indexerStatus()).resolves.toMatchObject({ unresolvedFailures: 1 });
+    await api.admin.indexerFailures(5);
+    await expect(api.admin.resolveIndexerFailure("fail/1")).resolves.toEqual({
+      resolved: true,
+    });
+    await expect(
+      api.admin.indexerReplay({ contract: "paymentRouter", fromLedger: 10, maxPages: 1 }),
+    ).resolves.toMatchObject({ done: true });
+    await expect(api.admin.indexerConsistency()).resolves.toMatchObject({ ok: true });
+    await api.admin.merchants({ status: "ACTIVE", limit: 20 });
+    await api.admin.merchants.list({ cursor: "c_1" });
+
+    const calls = fetchImpl.mock.calls.map(([url, init]) => ({
+      method: init?.method,
+      url: String(url),
+      body: init?.body,
+    }));
+    expect(calls[0]).toMatchObject({
+      method: "POST",
+      url: "https://api.wpay.test/v1/admin/pause",
+    });
+    expect(calls[1]).toMatchObject({
+      method: "POST",
+      url: "https://api.wpay.test/v1/admin/unpause",
+    });
+    expect(calls[2]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/audit-logs?action=payment.refunded&limit=10",
+    });
+    expect(calls[3]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/audit-logs?entity=Payment",
+    });
+    expect(calls[4]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/indexer/status",
+    });
+    expect(calls[5]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/indexer/failures?limit=5",
+    });
+    expect(calls[6]).toMatchObject({
+      method: "POST",
+      url: "https://api.wpay.test/v1/admin/indexer/failures/fail%2F1/resolve",
+    });
+    expect(calls[7]).toMatchObject({
+      method: "POST",
+      url: "https://api.wpay.test/v1/admin/indexer/replay",
+      body: JSON.stringify({ contract: "paymentRouter", fromLedger: 10, maxPages: 1 }),
+    });
+    expect(calls[8]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/indexer/consistency",
+    });
+    expect(calls[9]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/merchants?status=ACTIVE&limit=20",
+    });
+    expect(calls[10]).toMatchObject({
+      method: "GET",
+      url: "https://api.wpay.test/v1/admin/merchants?cursor=c_1",
+    });
+  });
+
+  it("surfaces ApiError for failed admin operations", async () => {
+    const { api } = client(() =>
+      jsonResponse(
+        {
+          statusCode: 403,
+          code: "FORBIDDEN",
+          message: "only an ADMIN may trigger signed settlement execution",
+        },
+        403,
+      ),
+    );
+    await expect(api.adminSettlements.run({ execute: true })).rejects.toMatchObject({
+      name: "ApiError",
+      statusCode: 403,
+      code: "FORBIDDEN",
+      message: "only an ADMIN may trigger signed settlement execution",
+    });
+    await expect(api.admin.pause()).rejects.toBeInstanceOf(ApiError);
+  });
+});

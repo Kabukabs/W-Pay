@@ -1,9 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { WPayApi } from "@wpay/sdk/api";
+import type { SettlementBatchSummary, WPayApi } from "@wpay/sdk/api";
 import type { TransactionIntent, UserRole } from "@wpay/types";
-import type { SettlementRow } from "../lib/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input, Textarea, statusTone } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
@@ -25,7 +24,7 @@ export default function SettlementsPanel({
 }): React.ReactElement {
   const canCancel = adminCapabilities(role).settlementCancellation;
   const cancelDisabled = settlementCancelDisabled(role);
-  const [items, setItems] = usePanelState<SettlementRow[]>("a:settlements:items", []);
+  const [items, setItems] = usePanelState<SettlementBatchSummary[]>("a:settlements:items", []);
   const [token, setToken] = usePanelState("a:settlements:token", "");
   const [periodStart, setPeriodStart] = usePanelState("a:settlements:periodStart", "");
   const [periodEnd, setPeriodEnd] = usePanelState("a:settlements:periodEnd", "");
@@ -67,16 +66,12 @@ export default function SettlementsPanel({
     setError(null);
     setNotice(null);
     try {
-      const result = await api.raw<{ window: SettlementRow; intent: TransactionIntent | null }>(
-        "POST",
-        "/v1/settlements/batches",
-        {
-          token,
-          periodStart: new Date(periodStart).toISOString(),
-          periodEnd: new Date(periodEnd).toISOString(),
-          entries: parseEntries(),
-        },
-      );
+      const result = await api.settlements.createBatch({
+        token,
+        periodStart: new Date(periodStart).toISOString(),
+        periodEnd: new Date(periodEnd).toISOString(),
+        entries: parseEntries(),
+      });
       setNotice(
         result.intent
           ? "Settlement batch saved. Sign the window transaction to open it on chain."
@@ -100,7 +95,7 @@ export default function SettlementsPanel({
       return;
     }
     try {
-      await api.raw("POST", `/v1/settlements/${id}/link`, { windowId });
+      await api.settlements.link(id, windowId);
       setNotice(`Batch linked to on-chain window ${windowId}.`);
       await reload();
     } catch (cause) {
@@ -110,10 +105,7 @@ export default function SettlementsPanel({
 
   async function buildIntents(id: string): Promise<void> {
     try {
-      const result = await api.raw<{ windowIdOnChain: string | null; intents: TransactionIntent[] }>(
-        "POST",
-        `/v1/settlements/${id}/intents`,
-      );
+      const result = await api.settlements.intents(id);
       if (result.intents.length === 0) {
         setNotice(
           "No transaction was built. Configure the settlement contract and an operator wallet first.",
@@ -142,10 +134,7 @@ export default function SettlementsPanel({
       return;
     }
     try {
-      const result = await api.raw<{ intent: TransactionIntent | null }>(
-        "POST",
-        `/v1/settlements/${id}/execute-intent`,
-      );
+      const result = await api.settlements.executeIntent(id);
       if (!result.intent) {
         setNotice("Settlement execution is not available; configure the settlement contract.");
         return;
@@ -165,10 +154,7 @@ export default function SettlementsPanel({
       return;
     }
     try {
-      const result = await api.raw<{ intent: TransactionIntent | null }>(
-        "POST",
-        `/v1/settlements/${id}/cancel-intent`,
-      );
+      const result = await api.settlements.cancelIntent(id);
       if (!result.intent) {
         setNotice("Settlement cancellation is not available; configure the settlement contract.");
         return;

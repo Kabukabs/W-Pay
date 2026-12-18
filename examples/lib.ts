@@ -158,11 +158,7 @@ export async function payInvoice(input: {
 
   let result: { hash: string; status: string; ledger?: number } | undefined;
   try {
-    result = await api.raw<{ hash: string; status: string; ledger?: number }>(
-      "POST",
-      "/v1/transactions/submit",
-      { xdr: signed.signedTxXdr },
-    );
+    result = await api.transactions.submit(signed.signedTxXdr);
   } catch (error) {
     if (error instanceof ApiError && error.statusCode < 500) throw error;
     console.warn(

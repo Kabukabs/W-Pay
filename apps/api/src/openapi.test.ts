@@ -443,8 +443,8 @@ describe("OpenAPI document", () => {
       SubscriptionRecord: ["prepaid"],
       SettlementWindow: ["total"],
       SettlementEntry: ["amount"],
-      AnalyticsOverview: ["grossVolume", "feesPaid", "refundedVolume", "averagePayment"],
-      TreasuryOverview: ["feeRevenue", "grossVolume", "refundedVolume"],
+      AnalyticsTokenOverview: ["grossVolume", "feesPaid", "refundedVolume", "averagePayment"],
+      TreasuryTokenOverview: ["feeRevenue", "grossVolume", "refundedVolume"],
     };
     for (const [record, fields] of Object.entries(i128Fields)) {
       const properties = components.schemas[record]?.properties as

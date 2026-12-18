@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useState } from "react";
-import type { HealthStatus } from "@wpay/sdk/api";
+import type { AdminMerchantRecord, HealthStatus } from "@wpay/sdk/api";
 import type { TransactionIntent } from "@wpay/types";
 import {
   Alert,
@@ -20,7 +20,7 @@ import { clearPanelState } from "@wpay/hooks/tabs";
 import { LazyPanel, PanelLoading } from "../components/LazyPanel";
 import Login from "../features/login";
 import { ADMIN_TABS, type Tab } from "../lib/tabs";
-import type { AdminMerchant, PendingIntent } from "../lib/types";
+import type { PendingIntent } from "../lib/types";
 import { adminCapabilities, adminOnlyReason, roleBadge } from "../lib/permissions";
 
 const MerchantsPanel = dynamic(() => import("../features/merchants"), {
@@ -55,7 +55,7 @@ const IntentSignerPanel = dynamic(() => import("../features/intent-signer"), {
 export default function AdminDashboard(): React.ReactElement {
   const session = useSession();
   const [health, setHealth] = useState<HealthStatus | null>(null);
-  const [merchants, setMerchants] = useState<AdminMerchant[]>([]);
+  const [merchants, setMerchants] = useState<AdminMerchantRecord[]>([]);
   const [tab, setTab] = useState<Tab>("merchants");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -70,7 +70,7 @@ export default function AdminDashboard(): React.ReactElement {
     try {
       const [healthStatus, merchantPage] = await Promise.all([
         session.api.health(),
-        session.api.raw<{ items: AdminMerchant[] }>("GET", "/v1/admin/merchants"),
+        session.api.admin.merchants(),
       ]);
       setHealth(healthStatus);
       setMerchants(merchantPage.items);
@@ -129,10 +129,10 @@ export default function AdminDashboard(): React.ReactElement {
 
   async function setStatus(id: string, action: "approve" | "suspend"): Promise<void> {
     try {
-      const result = await session.api.raw<{ transaction: TransactionIntent | null }>(
-        "POST",
-        `/v1/merchants/${id}/${action}`,
-      );
+      const result =
+        action === "approve"
+          ? await session.api.merchants.approve(id)
+          : await session.api.merchants.suspend(id);
       if (result.transaction) {
         queueIntent(result.transaction, `Merchant ${action}`, load);
       } else {
@@ -158,7 +158,8 @@ export default function AdminDashboard(): React.ReactElement {
       return;
     }
     try {
-      const transaction = await session.api.raw<TransactionIntent>("POST", `/v1/admin/${action}`);
+      const transaction =
+        action === "pause" ? await session.api.admin.pause() : await session.api.admin.unpause();
       queueIntent(transaction, `Emergency ${action}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : `${action} failed`);

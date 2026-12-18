@@ -97,7 +97,41 @@ fn payment_splits_fee_and_net() {
     assert_eq!(token.balance(&w.treasury), 250);
     assert_eq!(token.balance(&w.settlement), 9_750);
     assert_eq!(token.balance(&w.payer), 90_000);
-    assert_eq!(w.router.volume(&w.merchant_id), 10_000);
+    assert_eq!(w.router.volume(&w.merchant_id, &w.token), 10_000);
+}
+
+#[test]
+fn volume_is_isolated_per_token_and_not_decremented_by_refunds() {
+    let w = world();
+    let admin = w.admin.clone();
+    w.router.grant_role(&admin, &Role::Operator, &admin);
+
+    let second_sac = w.env.register_stellar_asset_contract_v2(w.admin.clone());
+    let second_token = second_sac.address();
+    StellarAssetClient::new(&w.env, &second_token).mint(&w.payer, &100_000);
+
+    let first_payment = w.router.create_payment(
+        &w.payer,
+        &w.merchant_id,
+        &w.token,
+        &10_000,
+        &string(&w.env, "xlm"),
+    );
+    w.router.create_payment(
+        &w.payer,
+        &w.merchant_id,
+        &second_token,
+        &25_000,
+        &string(&w.env, "usdc"),
+    );
+
+    assert_eq!(w.router.volume(&w.merchant_id, &w.token), 10_000);
+    assert_eq!(w.router.volume(&w.merchant_id, &second_token), 25_000);
+    assert_eq!(w.router.volume(&w.merchant_id, &w.treasury), 0);
+
+    w.router.record_refund(&admin, &first_payment, &4_000);
+    assert_eq!(w.router.volume(&w.merchant_id, &w.token), 10_000);
+    assert_eq!(w.router.volume(&w.merchant_id, &second_token), 25_000);
 }
 
 #[test]

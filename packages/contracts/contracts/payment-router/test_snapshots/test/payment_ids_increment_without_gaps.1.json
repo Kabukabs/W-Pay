@@ -1013,10 +1013,13 @@
               "key": {
                 "vec": [
                   {
-                    "symbol": "Volume"
+                    "symbol": "VolumeByToken"
                   },
                   {
                     "u64": "1"
+                  },
+                  {
+                    "address": "CCFPZOCU33AWX2NKX47XD6W5JNYFP7MU57DTQFB5XOOQSJLSSC4PMX25"
                   }
                 ]
               },

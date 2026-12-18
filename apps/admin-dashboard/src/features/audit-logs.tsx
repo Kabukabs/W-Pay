@@ -1,22 +1,20 @@
 "use client";
 
 import { useCallback, useEffect } from "react";
-import type { WPayApi } from "@wpay/sdk/api";
-import type { AuditLog } from "../lib/types";
+import type { AuditLogRecord, WPayApi } from "@wpay/sdk/api";
 import { Alert, Button, Card, EmptyState, Input } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { TableRegion } from "../components/TableRegion";
 
 export default function AuditLogs({ api }: { api: WPayApi }): React.ReactElement {
-  const [items, setItems] = usePanelState<AuditLog[]>("a:audit:items", []);
+  const [items, setItems] = usePanelState<AuditLogRecord[]>("a:audit:items", []);
   const [action, setAction] = usePanelState("a:audit:action", "");
   const [error, setError] = usePanelState<string | null>("a:audit:error", null);
 
   const reload = useCallback(async () => {
     setError(null);
     try {
-      const query = action ? `?action=${encodeURIComponent(action)}` : "";
-      const page = await api.raw<{ items: AuditLog[] }>("GET", `/v1/admin/audit-logs${query}`);
+      const page = await api.admin.auditLogs({ action: action || undefined });
       setItems(page.items);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "failed to load audit logs");

@@ -621,9 +621,9 @@ const READY_RESPONSE = object(
   ["ready", "database", "soroban", "redis", "indexer"],
 );
 
-const ANALYTICS_OVERVIEW = object(
+const ANALYTICS_TOKEN_OVERVIEW = object(
   {
-    merchantId: { type: "string" },
+    token: { type: "string" },
     grossVolume: STRING_I128,
     feesPaid: STRING_I128,
     refundedVolume: STRING_I128,
@@ -643,18 +643,35 @@ const ANALYTICS_OVERVIEW = object(
       ),
     ),
   },
-  ["merchantId", "grossVolume", "feesPaid", "refundedVolume", "paymentCount", "settledCount", "refundCount", "pendingRefunds", "averagePayment", "daily"],
+  ["token", "grossVolume", "feesPaid", "refundedVolume", "paymentCount", "settledCount", "refundCount", "pendingRefunds", "averagePayment", "daily"],
 );
 
-const TREASURY_OVERVIEW = object(
+const ANALYTICS_OVERVIEW = object(
   {
+    merchantId: { type: "string" },
+    pendingRefunds: { type: "integer" },
+    byToken: array(ref("AnalyticsTokenOverview")),
+  },
+  ["merchantId", "pendingRefunds", "byToken"],
+);
+
+const TREASURY_TOKEN_OVERVIEW = object(
+  {
+    token: { type: "string" },
     feeRevenue: STRING_I128,
     grossVolume: STRING_I128,
     refundedVolume: STRING_I128,
     paymentCount: { type: "integer" },
-    vaultConfigured: { type: "boolean" },
   },
-  ["feeRevenue", "grossVolume", "refundedVolume", "paymentCount", "vaultConfigured"],
+  ["token", "feeRevenue", "grossVolume", "refundedVolume", "paymentCount"],
+);
+
+const TREASURY_OVERVIEW = object(
+  {
+    vaultConfigured: { type: "boolean" },
+    byToken: array(ref("TreasuryTokenOverview")),
+  },
+  ["vaultConfigured", "byToken"],
 );
 
 const SETTLEMENT_BATCH_CREATED = object(
@@ -765,14 +782,133 @@ const SETTLEMENT_RETRY_RESULT = object(
   ["retrying", "nextAttemptAt"],
 );
 
+const RECONCILIATION_PAYMENT_TOTALS = object(
+  {
+    count: { type: "integer" },
+    gross: STRING_I128,
+    fees: STRING_I128,
+    refunded: STRING_I128,
+    payable: STRING_I128,
+    allocated: STRING_I128,
+    unallocated: STRING_I128,
+  },
+  ["count", "gross", "fees", "refunded", "payable", "allocated", "unallocated"],
+);
+
+const RECONCILIATION_MERCHANT = object(
+  {
+    merchantId: { type: "string" },
+    name: { type: "string" },
+    settlementAddress: { type: "string" },
+    paymentCount: { type: "integer" },
+    gross: STRING_I128,
+    fees: STRING_I128,
+    refunded: STRING_I128,
+    payable: STRING_I128,
+    allocated: STRING_I128,
+  },
+  ["merchantId", "name", "settlementAddress", "paymentCount", "gross", "fees", "refunded", "payable", "allocated"],
+);
+
+const RECONCILIATION_WINDOW_STAT = object(
+  {
+    token: { type: "string" },
+    status: { type: "string" },
+    count: { type: "integer" },
+    total: STRING_I128,
+  },
+  ["token", "status", "count", "total"],
+);
+
+const RECONCILIATION_WINDOWS = object(
+  {
+    byStatus: {
+      type: "object",
+      additionalProperties: ref("ReconciliationWindowStat"),
+    },
+    stale: { type: "integer" },
+    failed: { type: "integer" },
+  },
+  ["byStatus", "stale", "failed"],
+);
+
+const RECONCILIATION_TREASURY = object(
+  {
+    feeRevenue: STRING_I128,
+    grossVolume: STRING_I128,
+    refundedVolume: STRING_I128,
+  },
+  ["feeRevenue", "grossVolume", "refundedVolume"],
+);
+
+const RECONCILIATION_WINDOW_MISMATCH = object(
+  {
+    token: { type: "string" },
+    id: { type: "string" },
+    total: STRING_I128,
+    entryTotal: STRING_I128,
+  },
+  ["id", "total", "entryTotal"],
+);
+
+const RECONCILIATION_INVARIANTS = object(
+  {
+    settledWithoutTx: { type: "integer" },
+    paidInvoicesWithoutPayment: { type: "integer" },
+    executedWithoutTx: { type: "integer" },
+    unallocatedPayments: { type: "integer" },
+    windowTotalMismatch: array(ref("ReconciliationWindowMismatch")),
+  },
+  [
+    "settledWithoutTx",
+    "paidInvoicesWithoutPayment",
+    "executedWithoutTx",
+    "unallocatedPayments",
+    "windowTotalMismatch",
+  ],
+);
+
+const RECONCILIATION_TOKEN_REPORT = object(
+  {
+    token: { type: "string" },
+    payments: ref("ReconciliationPaymentTotals"),
+    merchants: array(ref("ReconciliationMerchant")),
+    windows: ref("ReconciliationWindows"),
+    treasury: ref("ReconciliationTreasury"),
+    invariants: ref("ReconciliationInvariants"),
+  },
+  ["token", "payments", "merchants", "windows", "treasury", "invariants"],
+);
+
 const RECONCILIATION_RESULT = object(
   {
     generatedAt: TIMESTAMP,
-    tokens: array({ type: "object" }),
-    discrepancies: array({ type: "object" }),
-    summary: { type: "object" },
+    filters: object(
+      {
+        merchantId: NULLABLE_STRING,
+        token: NULLABLE_STRING,
+      },
+      ["merchantId", "token"],
+    ),
+    settings: object(
+      {
+        mode: { type: "string" },
+        holdHours: { type: "number" },
+        maxEntries: { type: "integer" },
+        retryMinutes: { type: "number" },
+        alertMinutes: { type: "number" },
+        executorAvailable: { type: "boolean" },
+      },
+      ["mode", "holdHours", "maxEntries", "retryMinutes", "alertMinutes", "executorAvailable"],
+    ),
+    tokens: array(ref("ReconciliationTokenReport")),
+    invariants: ref("ReconciliationInvariants"),
+    payments: { ...RECONCILIATION_PAYMENT_TOTALS, nullable: true },
+    merchants: { ...array(ref("ReconciliationMerchant")), nullable: true },
+    windows: { ...RECONCILIATION_WINDOWS, nullable: true },
+    treasury: { ...RECONCILIATION_TREASURY, nullable: true },
   },
-  ["generatedAt", "tokens", "discrepancies"],
+  ["generatedAt", "filters", "settings", "tokens", "invariants", "payments", "merchants", "windows", "treasury"],
 );
 
 const API_ERROR_BODY = object(
@@ -1070,13 +1206,23 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   HealthIndexer: HEALTH_INDEXER,
   HealthResponse: HEALTH_RESPONSE,
   ReadyResponse: READY_RESPONSE,
+  AnalyticsTokenOverview: ANALYTICS_TOKEN_OVERVIEW,
   AnalyticsOverview: ANALYTICS_OVERVIEW,
+  TreasuryTokenOverview: TREASURY_TOKEN_OVERVIEW,
   TreasuryOverview: TREASURY_OVERVIEW,
   TransactionSubmitResult: TRANSACTION_SUBMIT_RESULT,
   SettlementRunSummary: SETTLEMENT_RUN_SUMMARY,
   SettlementAutomationItem: SETTLEMENT_AUTOMATION_ITEM,
   SettlementAutomationStatus: SETTLEMENT_AUTOMATION_STATUS,
   SettlementRetryResult: SETTLEMENT_RETRY_RESULT,
+  ReconciliationPaymentTotals: RECONCILIATION_PAYMENT_TOTALS,
+  ReconciliationMerchant: RECONCILIATION_MERCHANT,
+  ReconciliationWindowStat: RECONCILIATION_WINDOW_STAT,
+  ReconciliationWindows: RECONCILIATION_WINDOWS,
+  ReconciliationTreasury: RECONCILIATION_TREASURY,
+  ReconciliationWindowMismatch: RECONCILIATION_WINDOW_MISMATCH,
+  ReconciliationInvariants: RECONCILIATION_INVARIANTS,
+  ReconciliationTokenReport: RECONCILIATION_TOKEN_REPORT,
   ReconciliationResult: RECONCILIATION_RESULT,
   DeletedResponse: object({ deleted: { type: "boolean", enum: [true] } }, ["deleted"]),
   ReadResponse: object({ read: { type: "integer" } }, ["read"]),

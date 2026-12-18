@@ -1,6 +1,6 @@
 "use client";
 
-import type { AdminMerchant } from "../lib/types";
+import type { AdminMerchantRecord } from "@wpay/sdk/api";
 import { Badge, Button, Card, EmptyState, statusTone } from "@wpay/ui";
 import { TableRegion } from "../components/TableRegion";
 
@@ -8,7 +8,7 @@ export default function Merchants({
   merchants,
   onStatus,
 }: {
-  merchants: AdminMerchant[];
+  merchants: AdminMerchantRecord[];
   onStatus: (id: string, action: "approve" | "suspend") => Promise<void>;
 }): React.ReactElement {
   return (

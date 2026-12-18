@@ -8,12 +8,20 @@ See [docs/INSTALL.md](docs/INSTALL.md). Required before a pull request:
 pnpm typecheck
 pnpm test
 pnpm lint
+DATABASE_URL=postgresql://wpay:wpay@localhost:5432/wpay?schema=public \
+JWT_SECRET=test-secret-that-is-long-enough-for-validation \
+pnpm test:coverage
+pnpm test:suites
 pnpm docs:links
 pnpm contracts:test
 pnpm contracts:fixtures:check
 pnpm contracts:build
 cargo fmt --all --manifest-path packages/contracts/Cargo.toml -- --check
 ```
+
+Coverage thresholds and the ratchet policy are documented in
+[docs/TESTING.md](docs/TESTING.md#coverage). Do not lower a threshold to make a
+change pass; add tests and raise the affected floor when coverage improves.
 
 Describe in the PR what you ran; do not claim checks you did not run.
 
@@ -33,7 +41,8 @@ private process in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
   unless it is. Placeholders are better than invented ids or results.
 - **Money paths need tests.** Changes to fee math, refund authorization, payment
   state transitions or settlement require unit tests, and contract changes
-  require a test that fails before the fix.
+  require a test that fails before the fix. New payment/auth/security code must
+  also meet the per-file coverage floors in `apps/api/vitest.config.ts`.
 - **No panics in contracts** for user-reachable input; return `Error`.
 - **Authorization first.** Every new entry point must call `require_auth()` and
   check the appropriate role; add a negative test.

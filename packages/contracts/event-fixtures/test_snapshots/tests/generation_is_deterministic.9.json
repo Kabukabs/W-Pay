@@ -753,10 +753,13 @@
               "key": {
                 "vec": [
                   {
-                    "symbol": "Volume"
+                    "symbol": "VolumeByToken"
                   },
                   {
                     "u64": "1"
+                  },
+                  {
+                    "address": "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN"
                   }
                 ]
               },
