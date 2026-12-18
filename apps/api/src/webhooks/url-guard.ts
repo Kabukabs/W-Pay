@@ -1,16 +1,33 @@
 import { BadRequestException } from "@nestjs/common";
-import { lookup } from "node:dns/promises";
+import { lookup as dnsLookup } from "node:dns/promises";
+import * as http from "node:http";
+import * as https from "node:https";
 import { isIP } from "node:net";
 
 export interface ResolvedAddress {
   address: string;
-  family: number;
+  family: 4 | 6;
 }
 
 export type HostResolver = (hostname: string) => Promise<ResolvedAddress[]>;
 
-const defaultResolver: HostResolver = async (hostname) =>
-  lookup(hostname, { all: true, verbatim: true });
+/** Explicit Nest token so tests can inject a deterministic DNS resolver. */
+export const WEBHOOK_HOST_RESOLVER = Symbol("WEBHOOK_HOST_RESOLVER");
+
+const defaultResolver: HostResolver = async (hostname) => {
+  const resolved = await dnsLookup(hostname, { all: true, verbatim: true });
+  return resolved.map((entry) => ({
+    address: entry.address,
+    family: (entry.family === 6 ? 6 : 4) as 4 | 6,
+  }));
+};
+
+export interface ResolvedWebhookTarget {
+  url: URL;
+  hostname: string;
+  addresses: ResolvedAddress[];
+  allowPrivateTargets: boolean;
+}
 
 /** Opt-out used only by local integration tests that target a loopback server. */
 export function allowPrivateWebhookTargets(): boolean {
@@ -107,15 +124,14 @@ function isForbiddenHostname(hostname: string): boolean {
   );
 }
 
-/**
- * Validates a webhook destination before registration and again before every
- * delivery attempt. Rejects credential-bearing URLs, non-http(s) schemes and
- * any host that is (or resolves to) loopback/private/link-local/reserved space.
- */
-export async function assertSafeWebhookUrl(
+function normalizeHostname(hostname: string): string {
+  return hostname.toLowerCase().replace(/^\[|\]$/g, "");
+}
+
+export async function resolveWebhookTarget(
   raw: string,
-  options: { requireHttps?: boolean; resolver?: HostResolver } = {},
-): Promise<URL> {
+  options: { requireHttps?: boolean; resolver?: HostResolver; allowPrivateTargets?: boolean } = {},
+): Promise<ResolvedWebhookTarget> {
   let url: URL;
   try {
     url = new URL(raw);
@@ -132,17 +148,19 @@ export async function assertSafeWebhookUrl(
     throw new BadRequestException("webhook url must not contain credentials");
   }
 
-  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const hostname = normalizeHostname(url.hostname);
   if (!hostname) throw new BadRequestException("webhook url must include a host");
-  if (isForbiddenHostname(hostname)) {
+  const allowPrivate = options.allowPrivateTargets === true;
+  if (!allowPrivate && isForbiddenHostname(hostname)) {
     throw new BadRequestException("webhook url host is not allowed");
   }
 
   if (isIP(hostname)) {
-    if (isForbiddenAddress(hostname)) {
+    if (!allowPrivate && isForbiddenAddress(hostname)) {
       throw new BadRequestException("webhook url host is not allowed");
     }
-    return url;
+    const family = isIP(hostname) === 6 ? 6 : 4;
+    return { url, hostname, addresses: [{ address: hostname, family }], allowPrivateTargets: allowPrivate };
   }
 
   let resolved: ResolvedAddress[];
@@ -154,8 +172,154 @@ export async function assertSafeWebhookUrl(
   if (resolved.length === 0) {
     throw new BadRequestException("webhook url host could not be resolved");
   }
-  if (resolved.some((entry) => isForbiddenAddress(entry.address))) {
+  if (!allowPrivate && resolved.some((entry) => isForbiddenAddress(entry.address))) {
     throw new BadRequestException("webhook url resolves to a private or reserved address");
   }
-  return url;
+  // Pin a stable, validated address set for this delivery attempt.
+  const seen = new Set<string>();
+  const addresses = resolved.filter((entry) => {
+    const key = `${entry.family}:${entry.address}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { url, hostname, addresses, allowPrivateTargets: allowPrivate };
+}
+
+/**
+ * Validates a webhook destination before registration and again before every
+ * delivery attempt. Rejects credential-bearing URLs, non-http(s) schemes and
+ * any host that is (or resolves to) loopback/private/link-local/reserved space.
+ */
+export async function assertSafeWebhookUrl(
+  raw: string,
+  options: { requireHttps?: boolean; resolver?: HostResolver } = {},
+): Promise<URL> {
+  const target = await resolveWebhookTarget(raw, options);
+  return target.url;
+}
+
+type LookupCallback = (error: NodeJS.ErrnoException | null, address: string, family: number) => void;
+type LookupAllCallback = (error: NodeJS.ErrnoException | null, addresses: Array<{ address: string; family: number }>) => void;
+
+/**
+ * Returns an HTTP(S) dispatcher that connects only to the pre-validated
+ * addresses for the validated hostname. This removes the DNS re-resolution
+ * gap between validation and the actual socket connect.
+ */
+export function createPinnedDispatcher(target: ResolvedWebhookTarget): http.Agent | https.Agent {
+  const allowed = new Map(target.addresses.map((entry) => [entry.address, entry.family]));
+  const fail = (callback: LookupCallback | LookupAllCallback, message: string, all?: boolean): void => {
+    const error = new Error(message);
+    if (all) (callback as LookupAllCallback)(error, []);
+    else (callback as LookupCallback)(error, "", 4);
+  };
+  const lookup = (
+    hostname: string,
+    options: { all?: boolean },
+    callback: LookupCallback | LookupAllCallback,
+  ): void => {
+    const normalized = normalizeHostname(hostname);
+    if (normalized !== target.hostname) {
+      fail(callback, "webhook delivery hostname mismatch", options.all);
+      return;
+    }
+    const entries = [...allowed.entries()].map(([address, family]) => ({ address, family }));
+    if (entries.length === 0) {
+      fail(callback, "webhook delivery target has no allowed address", options.all);
+      return;
+    }
+    // Defense in depth: never hand a forbidden address to the socket layer.
+    if (entries.some((entry) => isForbiddenAddress(entry.address)) && !target.allowPrivateTargets) {
+      fail(callback, "webhook delivery target resolved to a forbidden address", options.all);
+      return;
+    }
+    if (options.all) {
+      (callback as LookupAllCallback)(null, entries);
+      return;
+    }
+    const first = entries[0]!;
+    (callback as LookupCallback)(null, first.address, first.family);
+  };
+
+  const common = {
+    keepAlive: false,
+    lookup: lookup as never,
+  };
+  return target.url.protocol === "https:" ? new https.Agent(common) : new http.Agent(common);
+}
+
+export interface SafeWebhookResponse {
+  ok: boolean;
+  status: number;
+}
+
+/**
+ * Delivers a webhook POST using a pinned DNS resolution. The hostname is
+ * resolved and validated once, and the HTTP client connects only to those
+ * validated addresses via a custom lookup. This prevents a DNS answer from
+ * changing between validation and connection.
+ */
+export async function postJsonWebhook(
+  rawUrl: string,
+  options: {
+    body: string;
+    headers: Record<string, string>;
+    timeoutMs: number;
+    requireHttps?: boolean;
+    resolver?: HostResolver;
+    allowPrivateTargets?: boolean;
+  },
+): Promise<SafeWebhookResponse> {
+  const target = await resolveWebhookTarget(rawUrl, {
+    requireHttps: options.requireHttps,
+    resolver: options.resolver,
+    allowPrivateTargets: options.allowPrivateTargets,
+  });
+  const agent = createPinnedDispatcher(target);
+  const transport = target.url.protocol === "https:" ? https : http;
+
+  return await new Promise<SafeWebhookResponse>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      agent.destroy();
+      fn();
+    };
+
+    const request = transport.request(
+      target.url,
+      {
+        method: "POST",
+        agent,
+        headers: {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(options.body),
+          ...options.headers,
+        },
+      },
+      (response) => {
+        // Drain the body so the socket can close; we only need the status.
+        response.resume();
+        response.on("error", () => undefined);
+        const status = response.statusCode ?? 0;
+        finish(() => resolve({ ok: status >= 200 && status < 300, status }));
+      },
+    );
+
+    request.on("error", (error) => finish(() => reject(error)));
+    request.on("timeout", () => {
+      request.destroy(new Error("webhook delivery timed out"));
+    });
+    const timer = setTimeout(() => {
+      request.destroy(new Error("webhook delivery timed out"));
+    }, options.timeoutMs);
+    // Node's request timeout can be unreliable across versions; the timer above is authoritative.
+    request.setTimeout(options.timeoutMs);
+
+    request.write(options.body);
+    request.end();
+  });
 }

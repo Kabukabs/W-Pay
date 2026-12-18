@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig } from "../config";
 import type { PrismaService } from "../prisma.service";
+import type { HostResolver } from "./url-guard";
 import { WebhooksService } from "./webhooks.service";
 
-function service(env: Record<string, unknown>) {
-  return new WebhooksService({} as PrismaService, { env } as unknown as AppConfig);
+function service(env: Record<string, unknown>, resolver?: HostResolver) {
+  return new WebhooksService({} as PrismaService, { env } as unknown as AppConfig, undefined, resolver);
 }
 
 describe("WebhooksService configuration", () => {
@@ -22,6 +23,12 @@ describe("WebhooksService configuration", () => {
     const instance = service({ NODE_ENV: "test" });
     expect(instance.maxAttempts).toBe(6);
     expect(instance.timeoutMs).toBe(5_000);
+  });
+
+  it("accepts an injectable DNS resolver for deterministic delivery tests", () => {
+    const resolver: HostResolver = async () => [{ address: "93.184.216.34", family: 4 }];
+    const instance = service({ NODE_ENV: "test" }, resolver);
+    expect(instance).toBeInstanceOf(WebhooksService);
   });
 
   it("ignores ambient process.env overrides", () => {

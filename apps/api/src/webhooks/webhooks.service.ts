@@ -14,7 +14,13 @@ import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
 import { requireMerchantAccess, type AuthUser } from "../common";
-import { allowPrivateWebhookTargets, assertSafeWebhookUrl } from "./url-guard";
+import {
+  allowPrivateWebhookTargets,
+  assertSafeWebhookUrl,
+  postJsonWebhook,
+  WEBHOOK_HOST_RESOLVER,
+  type HostResolver,
+} from "./url-guard";
 
 const SECRET_PREFIX = "whsec_";
 const CLAIM_LEASE_MS = 60_000;
@@ -63,17 +69,20 @@ export class WebhooksService implements OnModuleInit {
   private readonly audit: AuditService;
   readonly maxAttempts: number;
   readonly timeoutMs: number;
+  private readonly resolver?: HostResolver;
 
   constructor(
     private readonly prisma: PrismaService,
     @Inject(APP_CONFIG) config: AppConfig,
     @Optional() audit?: AuditService,
+    @Optional() @Inject(WEBHOOK_HOST_RESOLVER) resolver?: HostResolver,
   ) {
     this.config = config;
     this.audit = audit ?? new AuditService(prisma);
     const env = config.env as WebhookDeliveryConfig;
     this.maxAttempts = env.WEBHOOK_MAX_ATTEMPTS ?? 6;
     this.timeoutMs = env.WEBHOOK_TIMEOUT_MS ?? 5_000;
+    this.resolver = resolver;
   }
 
   onModuleInit(): void {
@@ -93,6 +102,7 @@ export class WebhooksService implements OnModuleInit {
     requireMerchantAccess(user, merchant);
     await assertSafeWebhookUrl(input.url, {
       requireHttps: this.config.env.NODE_ENV === "production",
+      resolver: this.resolver,
     });
     const secret = `${SECRET_PREFIX}${randomBytes(24).toString("hex")}`;
     const row = await this.prisma.webhookEndpoint.create({
@@ -298,24 +308,33 @@ export class WebhooksService implements OnModuleInit {
     let error: string | undefined;
 
     try {
-      if (!allowPrivateWebhookTargets()) {
-        await assertSafeWebhookUrl(delivery.endpoint.url, {
-          requireHttps: this.config.env.NODE_ENV === "production",
-        });
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), this.timeoutMs);
-      const response = await fetch(delivery.endpoint.url, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
+      // One resolution feeds both validation and the socket. The legacy local
+      // test escape hatch is still honoured, but it no longer creates a
+      // second, unpinned delivery path.
+      const response = await postJsonWebhook(delivery.endpoint.url, {
         body,
-        signal: controller.signal,
-        redirect: "error",
-      }).finally(() => clearTimeout(timer));
+        headers: { ...headers },
+        timeoutMs: this.timeoutMs,
+        requireHttps: this.config.env.NODE_ENV === "production",
+        resolver: this.resolver,
+        allowPrivateTargets: allowPrivateWebhookTargets(),
+      });
       status = response.status;
       if (!response.ok) error = `HTTP ${response.status}`;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      const message = cause instanceof Error ? cause.message : String(cause);
+      // Avoid leaking internal network details (resolved IPs, socket errors).
+      if (
+        /private|reserved|not allowed|could not be resolved|credentials|https|hostname mismatch|forbidden address/i.test(
+          message,
+        )
+      ) {
+        error = "webhook destination is not allowed";
+      } else if (/timed out|abort/i.test(message)) {
+        error = "webhook delivery timed out";
+      } else {
+        error = "webhook delivery failed";
+      }
     }
 
     const attempts = delivery.attempts + 1;
