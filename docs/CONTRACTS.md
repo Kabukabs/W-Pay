@@ -67,6 +67,40 @@ Events: `threshold` (immediate change; topic `(threshold, token)`, data `(caller
 amount)`), `thrpend` (`(caller, amount, execute_after)`), `threxec` (`(caller,
 amount)`), `thrcancel` (`(caller, amount)`).
 
+**ConfigurationManager key/type/range rules**: every write is validated before
+storage; wrong key/value pairings return `InvalidInput`, bounds violations
+return `InvalidInput` or `LimitExceeded` as noted, and rejected writes leave the
+stored value, `version` and events unchanged.
+
+| Key | Required value | Allowed range / rule |
+| --- | --- | --- |
+| `PlatformFeeBps`, `MaxFeeBps` | `U32` | `0..=ABSOLUTE_MAX_FEE_BPS` (1_000 bps = 10%); above → `LimitExceeded` |
+| `Treasury`, `PriceOracle`, `EmergencyPause` | `Address` | any address |
+| `SettlementWindowSecs` | `U64` | `1..=30 days` (`MIN_SETTLEMENT_WINDOW_SECS..=MAX_SETTLEMENT_WINDOW_SECS`); `0` → `InvalidInput`, above max → `LimitExceeded` |
+| `MinPaymentAmount` | `I128` | `0..=MAX_MIN_PAYMENT_AMOUNT` (1_000_000_000_000_000); negative → `InvalidInput`, above max → `LimitExceeded` |
+| `Custom(Symbol)` | any | rejected with `InvalidInput` until an explicit schema registry exists |
+
+**Governance parameters and execution**:
+- `initialize` bounds `voting_period_secs` to
+  `MIN_VOTING_PERIOD_SECS..=MAX_VOTING_PERIOD_SECS` (60 seconds – 30 days) and
+  `quorum` to `1..=MAX_MEMBERS` (1–100). Admin-only
+  `set_voting_period(caller, secs)` and `set_quorum(caller, quorum)` apply the
+  same validation, emit `vperiod` / `quorum` events, and affect only proposals
+  created afterwards.
+- `quorum` is an absolute count of yes votes and is snapshotted into each
+  `Proposal` at `propose` time. Quorum/live-voting semantics: a quorum larger
+  than the current member count makes proposals unpassable (they finalize as
+  `Rejected`); admins must keep quorum achievable. Membership is checked live
+  when casting a vote, so a removed member cannot cast new votes, but votes
+  already cast before removal stay counted.
+- `payload` is a 32-byte commitment to the exact action approved (the
+  `UpgradeManager` wasm hash for upgrades, or a deterministic hash of target
+  contract + entry point + arguments for parameter changes). `mark_executed`
+  requires the admin to pass the executed action hash matching `payload`
+  (otherwise `InvalidInput`), transitions `Passed → Executed` once, and emits
+  `executed` with topics `(executed, proposal_id)` and data `(caller, hash)`.
+  Governance combines with `UpgradeManager`'s delay; it never replaces it.
+
 ## Fee math
 
 `fee = floor(amount * bps / 10_000)`, `net = amount - fee`. The router rejects

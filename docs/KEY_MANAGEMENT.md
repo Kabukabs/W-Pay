@@ -55,10 +55,16 @@ hardware wallets before the ceremony.
   `MIN_DELAY_SECS = 3_600` (1 hour) and `MAX_DELAY_SECS = 2_592_000` (30 days).
   Set production delay to at least 48–72 hours; the deployment script's default
   is only a test value.
-- `governance` allows member proposals, one vote per member, quorum on yes votes
-  and a strict majority over no votes. It does not execute actions itself;
-  `mark_executed` is an explicit admin call. Combine it with the upgrade delay,
-  not as a replacement for it.
+- `governance` allows member proposals, one vote per member, an absolute quorum
+  on yes votes and a strict majority over no votes. Voting period is bounded to
+  1 minute–30 days and quorum to 1–`MAX_MEMBERS`; admins update them through
+  `set_voting_period`/`set_quorum`, while each proposal snapshots the quorum in
+  force at proposal creation. Membership removal blocks new votes but does not
+  erase votes already cast. A proposal payload is a 32-byte commitment to the
+  exact action (the `UpgradeManager` wasm hash for upgrades); `mark_executed`
+  requires the matching executed action hash and emits an `executed` event. It
+  does not execute actions itself; combine it with the upgrade delay, not as a
+  replacement for it.
 - `emergency-pause` is a fast, narrow power (pause/unpause). It should be held by
   a separate 2-of-3 or 2-of-4 ops account so an upgrade signer cannot silently
   pause payments.
