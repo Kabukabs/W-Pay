@@ -1,0 +1,28 @@
+# Sample installation values for gitops/apps/wpay-api.yaml. The *.wpay.test
+# origins are documentation-only examples that pass production validation and
+# let Argo CD render the chart; replace every one with a real public HTTPS
+# origin before syncing. Pin image.digests to signed release digests too.
+image:
+  registry: ghcr.io/win-pay
+  tag: latest
+
+config:
+  STELLAR_NETWORK: testnet
+  API_PUBLIC_URL: https://api.wpay.test
+  WEB_PUBLIC_URL: https://pay.wpay.test
+  CORS_ORIGINS: https://pay.wpay.test,https://merchant.wpay.test,https://admin.wpay.test
+  TRUST_PROXY: "1"
+
+ingress:
+  enabled: true
+  className: nginx
+  apiHost: api.wpay.test
+  webHost: pay.wpay.test
+
+dashboards:
+  merchant-dashboard:
+    enabled: false
+    host: merchant.wpay.test
+  admin-dashboard:
+    enabled: false
+    host: admin.wpay.test

@@ -1,3 +1,6 @@
+# Build this image with --build-arg NEXT_PUBLIC_API_URL=<public API origin>.
+# NEXT_PUBLIC_API_URL is inlined by next build; setting it in this Deployment
+# after the image is built has no effect on the browser bundle.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -15,15 +18,9 @@ spec:
     spec:
       containers:
         - name: web
-          image: ghcr.io/example/wpay-web:latest
+          image: ghcr.io/win-pay/wpay-web:latest
           ports:
             - containerPort: 3000
-          env:
-            - name: NEXT_PUBLIC_API_URL
-              valueFrom:
-                configMapKeyRef:
-                  name: wpay-config
-                  key: API_PUBLIC_URL
           readinessProbe:
             httpGet:
               path: /

@@ -149,6 +149,16 @@ the public HTTPS API origin and must appear in the API's CORS allow-list
 configuration error; it never silently falls back to localhost. Each app has an
 `.env.example` and `vercel.json`; see [VERCEL.md](VERCEL.md).
 
+The same contract applies to container and Kubernetes deployments: supply
+`--build-arg NEXT_PUBLIC_API_URL=<public API origin>` to
+`infra/docker/next.Dockerfile`, which fails the build when the argument is
+missing. Injecting the variable into a running pod does not rewrite the already
+inlined bundle, so neither the plain manifests nor the Helm chart set it at
+runtime. The chart's default hosts are `configuration-required.invalid`
+sentinels that fail `helm lint`/`helm template` until operators provide real
+hosts; `helm/wpay/values-production.yaml` and the `*.wpay.test` values in
+`k8s/configmap.yaml` are sample origins that must be replaced before use.
+
 `VITE_API_URL` is the equivalent for the mobile PWA. The merchant dashboard and
 mobile app build checkout links from `NEXT_PUBLIC_CHECKOUT_URL` /
 `VITE_CHECKOUT_URL`. On localhost and 127.0.0.1 the merchant dashboard falls back

@@ -24,9 +24,7 @@ spec:
           image: "{{ include "wpay.image" (dict "root" $ "key" $name) }}"
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           ports: [{ containerPort: {{ $app.port }} }]
-          env:
-            - name: NEXT_PUBLIC_API_URL
-              value: {{ $.Values.config.API_PUBLIC_URL | quote }}
+          # The public API URL is baked into the image at build time.
           readinessProbe:
             httpGet: { path: /, port: {{ $app.port }} }
           livenessProbe:

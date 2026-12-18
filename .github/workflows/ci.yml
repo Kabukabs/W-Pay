@@ -108,6 +108,23 @@ jobs:
           cache: pnpm
       - name: Install (supply-chain policy enforced by pnpm-workspace allowBuilds)
         run: pnpm install --frozen-lockfile
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - name: Validate Helm reference chart
+        run: |
+          helm lint helm/wpay --values helm/wpay/values-production.yaml
+          helm template wpay helm/wpay --values helm/wpay/values-production.yaml > /tmp/wpay-reference.yaml
+          grep -F 'API_PUBLIC_URL: "https://api.wpay.test"' /tmp/wpay-reference.yaml
+          grep -F 'WEB_PUBLIC_URL: "https://pay.wpay.test"' /tmp/wpay-reference.yaml
+          grep -F 'CORS_ORIGINS: "https://pay.wpay.test,https://merchant.wpay.test,https://admin.wpay.test"' /tmp/wpay-reference.yaml
+          if grep -q 'name: NEXT_PUBLIC_API_URL' /tmp/wpay-reference.yaml; then
+            echo 'runtime NEXT_PUBLIC_API_URL is not supported' >&2
+            exit 1
+          fi
+          if helm template wpay helm/wpay > /tmp/wpay-default.yaml 2>/tmp/wpay-default.err; then
+            echo 'default Helm values must fail closed on placeholder hosts' >&2
+            exit 1
+          fi
+          grep -q 'configuration-required.invalid' /tmp/wpay-default.err
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level=high
       - name: Validate Prisma schema and scripts
@@ -258,7 +275,9 @@ jobs:
             build-args: ""
           - name: web
             dockerfile: infra/docker/next.Dockerfile
-            build-args: "APP=web"
+            build-args: |
+              APP=web
+              NEXT_PUBLIC_API_URL=https://api.ci.test
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1

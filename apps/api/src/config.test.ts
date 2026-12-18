@@ -1,7 +1,17 @@
+import { readFileSync } from "node:fs";
 import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { clampPageSize } from "@wpay/config";
 import { loadConfig } from "./config";
+
+function configFromYaml(source: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const line of source.split(/\r?\n/)) {
+    const match = line.match(/^\s{2}([A-Z][A-Z0-9_]*):\s*"?([^"#]*?)"?\s*$/);
+    if (match) values[match[1]!] = match[2]!;
+  }
+  return values;
+}
 
 const base = {
   NODE_ENV: "production",
@@ -40,6 +50,23 @@ describe("production config", () => {
     expect(() =>
       loadConfig({ ...base, JWT_SECRET: "replace-with-at-least-32-random-characters" }),
     ).toThrow(/placeholder/);
+  });
+
+  it("accepts the committed sample production references with real secrets", () => {
+    const plain = configFromYaml(
+      readFileSync(new URL("../../../k8s/configmap.yaml", import.meta.url), "utf8"),
+    );
+    expect(() => loadConfig({ ...base, ...plain })).not.toThrow();
+
+    const sample = configFromYaml(
+      readFileSync(new URL("../../../helm/wpay/values-production.yaml", import.meta.url), "utf8"),
+    );
+    expect(() => loadConfig({ ...base, ...sample })).not.toThrow();
+
+    const defaults = configFromYaml(
+      readFileSync(new URL("../../../helm/wpay/values.yaml", import.meta.url), "utf8"),
+    );
+    expect(() => loadConfig({ ...base, ...defaults })).toThrow(/real public hostname/);
   });
 
   it("defaults browser cookies to Secure and SameSite=None in production", () => {
