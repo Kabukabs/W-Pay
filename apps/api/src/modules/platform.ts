@@ -121,46 +121,91 @@ export class HealthController {
   /**
    * Visibility only: a healthy API can serve traffic while the indexer catches
    * up, so indexer lag never fails readiness. Thirty minutes is well past the
-   * normal poll interval and flags a stalled worker.
+   * normal poll interval and flags a stalled worker. Never throws when the
+   * database is unreachable so /health and /health/ready stay structured (#127).
    */
   private async indexerHealth(): Promise<{
-    status: "up" | "stale" | "not_started";
+    status: "up" | "stale" | "not_started" | "unavailable";
     lagSeconds: number | null;
-    checkpoints: number;
-    unresolvedFailures: number;
+    checkpoints: number | null;
+    unresolvedFailures: number | null;
+    unresolvedGaps: number | null;
   }> {
-    const [latest, checkpoints, unresolvedFailures] = await Promise.all([
-      this.prisma.indexerCheckpoint.findFirst({
-        orderBy: { updatedAt: "desc" },
-        select: { updatedAt: true },
-      }),
-      this.prisma.indexerCheckpoint.count(),
-      this.prisma.indexerFailure.count({ where: { resolvedAt: null } }),
-    ]);
-    if (!latest) {
-      return { status: "not_started", lagSeconds: null, checkpoints, unresolvedFailures };
+    try {
+      const [latest, checkpoints, unresolvedFailures, unresolvedGaps] = await Promise.all([
+        this.prisma.indexerCheckpoint.findFirst({
+          orderBy: { updatedAt: "desc" },
+          select: { updatedAt: true },
+        }),
+        this.prisma.indexerCheckpoint.count(),
+        this.prisma.indexerFailure.count({ where: { resolvedAt: null } }),
+        typeof (this.prisma as unknown as { indexerGap?: { count: Function } }).indexerGap?.count ===
+        "function"
+          ? this.prisma.indexerGap.count({ where: { resolvedAt: null } })
+          : Promise.resolve(0),
+      ]);
+      if (!latest) {
+        return {
+          status: "not_started",
+          lagSeconds: null,
+          checkpoints,
+          unresolvedFailures,
+          unresolvedGaps,
+        };
+      }
+      const lagSeconds = Math.max(0, Math.floor((Date.now() - latest.updatedAt.getTime()) / 1000));
+      return {
+        status: lagSeconds > 1_800 ? "stale" : "up",
+        lagSeconds,
+        checkpoints,
+        unresolvedFailures,
+        unresolvedGaps,
+      };
+    } catch {
+      return {
+        status: "unavailable",
+        lagSeconds: null,
+        checkpoints: null,
+        unresolvedFailures: null,
+        unresolvedGaps: null,
+      };
     }
-    const lagSeconds = Math.max(0, Math.floor((Date.now() - latest.updatedAt.getTime()) / 1000));
-    return {
-      status: lagSeconds > 1_800 ? "stale" : "up",
-      lagSeconds,
-      checkpoints,
-      unresolvedFailures,
-    };
   }
 
   /** Minimal Prometheus exposition; the full stack scrapes this endpoint. */
   @Public()
   @Get("/metrics")
   async metrics(@Res() response: Response): Promise<void> {
-    const [payments, invoices, refunds, merchants] = await Promise.all([
-      this.prisma.payment.count(),
-      this.prisma.invoice.count(),
-      this.prisma.refund.count(),
-      this.prisma.merchant.count(),
-    ]);
-    const settlement = await settlementMetrics(this.prisma, this.config);
+    let databaseUp = 1;
+    let payments = 0;
+    let invoices = 0;
+    let refunds = 0;
+    let merchants = 0;
+    let settlement = "";
+    try {
+      await this.prisma.$queryRaw`SELECT 1`;
+      [payments, invoices, refunds, merchants] = await Promise.all([
+        this.prisma.payment.count(),
+        this.prisma.invoice.count(),
+        this.prisma.refund.count(),
+        this.prisma.merchant.count(),
+      ]);
+      settlement = await settlementMetrics(this.prisma, this.config);
+    } catch {
+      databaseUp = 0;
+    }
+    const indexer = await this.indexerHealth();
+    const indexerUp = indexer.status === "up" || indexer.status === "not_started" ? 1 : 0;
     const lines = [
+      "# HELP wpay_database_up Whether PostgreSQL is reachable (1 = up, 0 = down)",
+      "# TYPE wpay_database_up gauge",
+      `wpay_database_up ${databaseUp}`,
+      "# HELP wpay_indexer_up Whether the indexer status is healthy (1 = up/not_started, 0 = stale/unavailable)",
+      "# TYPE wpay_indexer_up gauge",
+      `wpay_indexer_up ${indexerUp}`,
+      "# HELP wpay_indexer_unresolved_gaps Unresolved Soroban RPC retention history gaps",
+      "# TYPE wpay_indexer_unresolved_gaps gauge",
+      `wpay_indexer_unresolved_gaps ${indexer.unresolvedGaps ?? 0}`,
       "# HELP wpay_payments_total Payments recorded",
       "# TYPE wpay_payments_total gauge",
       `wpay_payments_total ${payments}`,
@@ -178,7 +223,7 @@ export class HealthController {
       `wpay_contracts_configured ${Object.keys(this.config.contracts).length}`,
     ];
     response.setHeader("content-type", "text/plain; version=0.0.4");
-    response.send(`${lines.join("\n")}\n${settlement}`);
+    response.send(settlement ? `${lines.join("\n")}\n${settlement}` : `${lines.join("\n")}\n`);
   }
 }
 

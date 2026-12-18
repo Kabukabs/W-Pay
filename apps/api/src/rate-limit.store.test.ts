@@ -105,6 +105,34 @@ describe("MemoryRateLimitStore", () => {
       vi.useRealTimers();
     }
   });
+
+  it("enforces maxKeys by evicting the oldest active bucket when no windows have expired", async () => {
+    const store = new MemoryRateLimitStore(2);
+    await store.hit("a", 60_000);
+    await store.hit("b", 60_000);
+    expect(store.size()).toBe(2);
+
+    // Inserting "c" while "a" and "b" are both active must evict "a" (oldest) without exceeding maxKeys.
+    const c1 = await store.hit("c", 60_000);
+    expect(c1.count).toBe(1);
+    expect(store.size()).toBe(2);
+
+    // "b" was retained and keeps its counter.
+    const b2 = await store.hit("b", 60_000);
+    expect(b2.count).toBe(2);
+    expect(store.size()).toBe(2);
+
+    // "a" was evicted, so hitting it starts a fresh window and evicts "b" (now oldest).
+    const aNew = await store.hit("a", 60_000);
+    expect(aNew.count).toBe(1);
+    expect(store.size()).toBe(2);
+  });
+
+  it("rejects non-positive or non-finite maxKeys", () => {
+    expect(() => new MemoryRateLimitStore(0)).toThrow(RangeError);
+    expect(() => new MemoryRateLimitStore(-5)).toThrow(RangeError);
+    expect(() => new MemoryRateLimitStore(Number.NaN)).toThrow(RangeError);
+  });
 });
 
 describe("RedisRateLimitStore", () => {
@@ -202,6 +230,20 @@ describe("RedisRateLimitStore", () => {
     const store = new RedisRateLimitStore(redis);
     await store.close();
     expect(redis.quitCalls).toBe(1);
+  });
+
+  it("keeps fallback keys bounded when Redis is degraded", async () => {
+    const redis = new FakeRedis();
+    redis.failNext = true;
+    const store = new RedisRateLimitStore(redis, undefined, 2);
+
+    expect((await store.hit("k1", 60_000)).count).toBe(1);
+    expect((await store.hit("k2", 60_000)).count).toBe(1);
+    expect((await store.hit("k3", 60_000)).count).toBe(1);
+
+    // k2 was retained; k1 was evicted by the bounded fallback store.
+    expect((await store.hit("k2", 60_000)).count).toBe(2);
+    expect((await store.hit("k1", 60_000)).count).toBe(1);
   });
 });
 

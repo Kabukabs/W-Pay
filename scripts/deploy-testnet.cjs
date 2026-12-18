@@ -67,6 +67,55 @@ if (ONLY.length && TARGETS.length !== ONLY.length) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function isContractNotFoundError(error) {
+  if (!error || typeof error !== "object") return false;
+  return (
+    error.code === 404 &&
+    typeof error.message === "string" &&
+    error.message.includes("Could not obtain contract instance")
+  );
+}
+
+function describeRpcError(error) {
+  if (error instanceof Error) return error.message;
+  if (error && typeof error === "object") {
+    const parts = [];
+    if ("code" in error && error.code !== undefined) parts.push(`code=${String(error.code)}`);
+    if ("status" in error && error.status !== undefined) parts.push(`status=${String(error.status)}`);
+    if ("message" in error && error.message !== undefined) parts.push(String(error.message));
+    if (parts.length > 0) return parts.join(" ");
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return String(error);
+    }
+  }
+  return String(error);
+}
+
+async function lookupContractInstance(
+  server,
+  contractId,
+  { maxAttempts = 2, retryDelayMs = 500, sleepImpl = sleep } = {},
+) {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const instance = await server.getContractInstance(contractId);
+      return { status: "found", instance };
+    } catch (error) {
+      if (isContractNotFoundError(error)) {
+        return { status: "not_found" };
+      }
+      lastError = error;
+      if (attempt < maxAttempts && retryDelayMs > 0) {
+        await sleepImpl(retryDelayMs);
+      }
+    }
+  }
+  throw lastError;
+}
+
 function loadSecret() {
   if (process.env.SOROBAN_SOURCE_SECRET) return process.env.SOROBAN_SOURCE_SECRET.trim();
   if (fs.existsSync(SECRET_FILE)) {
@@ -127,6 +176,113 @@ async function submit(operation, label) {
 
 let keypair;
 
+async function deployContracts({
+  server: rpcServer,
+  keypair: deployerKeypair,
+  targets = TARGETS,
+  wasmDir = WASM_DIR,
+  outFile = OUT_FILE,
+  existing,
+  lookupRetries = 2,
+  retryDelayMs = 500,
+  sleepImpl = sleep,
+  submitFn = submit,
+  log = console.log,
+  warn = console.warn,
+}) {
+  for (const [name, crate] of targets) {
+    const wasmPath = path.join(wasmDir, `${crate}.wasm`);
+    if (!fs.existsSync(wasmPath)) throw new Error(`missing wasm: ${wasmPath}`);
+    const wasm = fs.readFileSync(wasmPath);
+    const wasmSha256 = crypto.createHash("sha256").update(wasm).digest("hex");
+    const previous = existing.contracts[name];
+    if (previous?.contractId) {
+      let lookup;
+      try {
+        lookup = await lookupContractInstance(rpcServer, previous.contractId, {
+          maxAttempts: lookupRetries,
+          retryDelayMs,
+          sleepImpl,
+        });
+      } catch (error) {
+        throw new Error(
+          `${name}: failed to verify existing contract ${previous.contractId} via RPC ` +
+            `(${describeRpcError(error)}). Aborting without modifying ${path.relative(ROOT, outFile)}; ` +
+            `retry once the RPC endpoint is healthy.`,
+        );
+      }
+
+      if (lookup.status === "found") {
+        const executable = lookup.instance.executable();
+        if (executable.switch().name !== "contractExecutableWasm") {
+          throw new Error(
+            `${name}: ${previous.contractId} exists but is not a WASM contract ` +
+              `(${executable.switch().name}); refusing to treat it as deployed`,
+          );
+        }
+        const onChainSha256 = Buffer.from(executable.wasmHash()).toString("hex");
+        if (onChainSha256 !== wasmSha256) {
+          // The local build differs from the deployed instance. Skipping here
+          // would let a stale contract be reported as current, so fail closed.
+          // Redeploying creates a new contract id: use a new DEPLOYMENTS_FILE so
+          // the existing record and its transaction history are preserved, then
+          // update the contract ids and re-verify.
+          throw new Error(
+            `${name}: existing contract ${previous.contractId} runs wasm ` +
+              `${onChainSha256}, but the local build is ${wasmSha256}. ` +
+              `Refusing to skip a changed contract. Redeploy with a new ` +
+              `DEPLOYMENTS_FILE to preserve this record.`,
+          );
+        }
+        log(
+          `== ${name}: already deployed ${previous.contractId} (wasm hash matches), skipping`,
+        );
+        continue;
+      }
+
+      // Only a definitive 404 (contract not found on-chain) reaches here.
+      // Archive the prior record before deploying a replacement so its
+      // contractId and transaction hashes are never silently lost.
+      existing.archivedContracts = existing.archivedContracts ?? [];
+      existing.archivedContracts.push({
+        name,
+        ...previous,
+        archivedAt: new Date().toISOString(),
+        reason: "not_found_on_chain",
+      });
+      warn(
+        `== ${name}: recorded contract ${previous.contractId} was not found on-chain; ` +
+          `archiving prior record and deploying a replacement`,
+      );
+    }
+
+    log(`== ${name}: uploading ${crate}.wasm (${wasmSha256})`);
+    const upload = await submitFn(Operation.uploadContractWasm({ wasm }), `${name}.upload`);
+    const create = await submitFn(
+      Operation.createCustomContract({
+        address: new Address(deployerKeypair.publicKey()),
+        wasmHash: Buffer.from(wasmSha256, "hex"),
+        salt: crypto.randomBytes(32),
+      }),
+      `${name}.create`,
+    );
+    const contractId = typeof create.returnValue === "string" ? create.returnValue : null;
+    if (!contractId || !contractId.startsWith("C")) {
+      throw new Error(`${name}: create transaction ${create.hash} returned no contract id`);
+    }
+    existing.contracts[name] = {
+      contractId,
+      wasmSha256,
+      uploadTxHash: upload.hash,
+      createTxHash: create.hash,
+      deployedAt: new Date().toISOString(),
+    };
+    fs.mkdirSync(path.dirname(outFile), { recursive: true });
+    fs.writeFileSync(outFile, `${JSON.stringify(existing, null, 2)}\n`);
+    log(`   contract ${contractId} (deploy tx ${create.hash})`);
+  }
+}
+
 async function main() {
   const secret = loadSecret();
   if (secret) {
@@ -150,77 +306,31 @@ async function main() {
   existing.deployedAt = existing.deployedAt ?? new Date().toISOString();
   existing.contracts = existing.contracts ?? {};
 
-  for (const [name, crate] of TARGETS) {
-    const wasmPath = path.join(WASM_DIR, `${crate}.wasm`);
-    if (!fs.existsSync(wasmPath)) throw new Error(`missing wasm: ${wasmPath}`);
-    const wasm = fs.readFileSync(wasmPath);
-    const wasmSha256 = crypto.createHash("sha256").update(wasm).digest("hex");
-    const previous = existing.contracts[name];
-    if (previous?.contractId) {
-      const instance = await server
-        .getContractInstance(previous.contractId)
-        .catch(() => null);
-      if (instance) {
-        const executable = instance.executable();
-        if (executable.switch().name !== "contractExecutableWasm") {
-          throw new Error(
-            `${name}: ${previous.contractId} exists but is not a WASM contract ` +
-              `(${executable.switch().name}); refusing to treat it as deployed`,
-          );
-        }
-        const onChainSha256 = Buffer.from(executable.wasmHash()).toString("hex");
-        if (onChainSha256 !== wasmSha256) {
-          // The local build differs from the deployed instance. Skipping here
-          // would let a stale contract be reported as current, so fail closed.
-          // Redeploying creates a new contract id: use a new DEPLOYMENTS_FILE so
-          // the existing record and its transaction history are preserved, then
-          // update the contract ids and re-verify.
-          throw new Error(
-            `${name}: existing contract ${previous.contractId} runs wasm ` +
-              `${onChainSha256}, but the local build is ${wasmSha256}. ` +
-              `Refusing to skip a changed contract. Redeploy with a new ` +
-              `DEPLOYMENTS_FILE to preserve this record.`,
-          );
-        }
-        console.log(
-          `== ${name}: already deployed ${previous.contractId} (wasm hash matches), skipping`,
-        );
-        continue;
-      }
-    }
-
-    console.log(`== ${name}: uploading ${crate}.wasm (${wasmSha256})`);
-    const upload = await submit(Operation.uploadContractWasm({ wasm }), `${name}.upload`);
-    const create = await submit(
-      Operation.createCustomContract({
-        address: new Address(keypair.publicKey()),
-        wasmHash: Buffer.from(wasmSha256, "hex"),
-        salt: crypto.randomBytes(32),
-      }),
-      `${name}.create`,
-    );
-    const contractId = typeof create.returnValue === "string" ? create.returnValue : null;
-    if (!contractId || !contractId.startsWith("C")) {
-      throw new Error(`${name}: create transaction ${create.hash} returned no contract id`);
-    }
-    existing.contracts[name] = {
-      contractId,
-      wasmSha256,
-      uploadTxHash: upload.hash,
-      createTxHash: create.hash,
-      deployedAt: new Date().toISOString(),
-    };
-    fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-    fs.writeFileSync(OUT_FILE, `${JSON.stringify(existing, null, 2)}\n`);
-    console.log(`   contract ${contractId} (deploy tx ${create.hash})`);
-  }
+  await deployContracts({
+    server,
+    keypair,
+    targets: TARGETS,
+    wasmDir: WASM_DIR,
+    outFile: OUT_FILE,
+    existing,
+  });
 
   const count = TARGETS.filter(([name]) => existing.contracts[name]?.contractId).length;
   console.log(`\n${count}/${TARGETS.length} selected contracts deployed on testnet.`);
   console.log(`recorded in ${path.relative(ROOT, OUT_FILE)}`);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  CONTRACTS,
+  isContractNotFoundError,
+  describeRpcError,
+  lookupContractInstance,
+  deployContracts,
+};

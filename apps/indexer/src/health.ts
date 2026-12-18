@@ -29,6 +29,7 @@ export interface IndexerHealthInput {
   runFailuresTotal?: number;
   metricsErrorsTotal?: number;
   unresolvedFailures: number;
+  unresolvedGaps?: number;
   contractStates: Record<string, ContractRunState>;
 }
 
@@ -43,6 +44,7 @@ export interface IndexerHealthSnapshot {
   lastDatabaseError: string | null;
   databaseUp: boolean;
   unresolvedFailures: number;
+  unresolvedGaps: number;
   contracts: number;
   failedContracts: string[];
   perContract: Record<string, ContractRunState>;
@@ -89,16 +91,11 @@ export function buildHealthSnapshot(input: IndexerHealthInput): IndexerHealthSna
   const failedContracts = states
     .filter((state) => state.status === "failed")
     .map((state) => state.contract);
-  const lastRunError = input.lastRunError !== undefined ? input.lastRunError : input.lastError;
-  const lastDatabaseError = input.lastDatabaseError ?? null;
-  const databaseUp = input.databaseUp ?? lastDatabaseError === null;
-  const lastAttemptAt = input.lastAttemptAt ?? input.lastRun;
-  const lastSuccessAt = input.lastSuccessAt === undefined ? input.lastRun : input.lastSuccessAt;
+  const unresolvedGaps = input.unresolvedGaps ?? 0;
   const degraded =
-    Boolean(lastRunError) ||
-    Boolean(lastDatabaseError) ||
-    !databaseUp ||
+    Boolean(input.lastError) ||
     input.unresolvedFailures > 0 ||
+    unresolvedGaps > 0 ||
     failedContracts.length > 0;
   return {
     status: degraded ? "degraded" : "ok",
@@ -111,6 +108,7 @@ export function buildHealthSnapshot(input: IndexerHealthInput): IndexerHealthSna
     lastDatabaseError,
     databaseUp,
     unresolvedFailures: input.unresolvedFailures,
+    unresolvedGaps,
     contracts: states.length,
     failedContracts,
     perContract: Object.fromEntries(states.map((state) => [state.contract, state])),
@@ -150,6 +148,8 @@ export function renderMetrics(input: IndexerHealthInput): string {
     `wpay_indexer_metrics_errors_total ${input.metricsErrorsTotal ?? 0}`,
     "# TYPE wpay_indexer_unresolved_failures gauge",
     `wpay_indexer_unresolved_failures ${input.unresolvedFailures}`,
+    "# TYPE wpay_indexer_unresolved_gaps gauge",
+    `wpay_indexer_unresolved_gaps ${input.unresolvedGaps ?? 0}`,
     "# TYPE wpay_indexer_leader gauge",
     `wpay_indexer_leader ${input.leader ? 1 : 0}`,
     "# TYPE wpay_indexer_contracts_failed gauge",

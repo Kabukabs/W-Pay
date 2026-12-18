@@ -349,8 +349,8 @@ model SettlementWindow {
   lastError       String?
   lastAttemptAt   DateTime?
   nextAttemptAt   DateTime?
-  /// Set when a non-retryable failure parks the batch until an operator retries it.
-  terminalAt      DateTime?
+  /// False when a non-retryable execution error stops automatic retries (#124).
+  autoRetryable   Boolean          @default(true)
   /// Set when a delayed/failed batch has already produced a notification.
   alertedAt       DateTime?
   updatedAt       DateTime         @default(now()) @updatedAt
@@ -361,7 +361,7 @@ model SettlementWindow {
 
   @@unique([token, periodStart, periodEnd])
   @@index([status, createdAt])
-  @@index([auto, status, terminalAt, nextAttemptAt])
+  @@index([auto, status, autoRetryable, nextAttemptAt])
 }
 
 model SettlementEntry {
@@ -524,4 +524,22 @@ model IndexerFailure {
   @@unique([contractId, eventIndex])
   @@index([resolvedAt, createdAt])
   @@index([txHash])
+}
+
+/// Durable record of a Soroban RPC retention-induced ledger history gap (#123).
+model IndexerGap {
+  id                   String    @id @default(cuid())
+  contractId           String
+  requestedStartLedger Int
+  retainedOldestLedger Int
+  retainedLatestLedger Int
+  reason               String
+  detectedAt           DateTime  @default(now())
+  resolvedAt           DateTime?
+  resolvedBy           String?
+  resolutionNote       String?
+
+  @@unique([contractId, requestedStartLedger, retainedOldestLedger])
+  @@index([resolvedAt, detectedAt])
+  @@index([contractId, resolvedAt])
 }

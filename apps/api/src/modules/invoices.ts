@@ -184,7 +184,13 @@ export class InvoicesService {
     return toInvoiceRecord(row);
   }
 
-  /** Public checkout view: no merchant-internal fields. */
+  /**
+   * Public checkout view: no merchant-internal fields.
+   *
+   * `memo` is always the canonical on-chain `PaymentRouter` memo (`row.number`)
+   * used by `payIntent` and verified by `confirmPayment`; any merchant-supplied
+   * note stored on `row.memo` is exposed as `reference`.
+   */
   async publicInvoice(number: string): Promise<PublicInvoiceRecord> {
     const row = await this.prisma.invoice.findUnique({
       where: { number },
@@ -194,6 +200,8 @@ export class InvoicesService {
     const { fee, net } = splitAmount(row.amount, row.merchant.feeBps);
     return {
       ...toInvoiceRecord(row),
+      memo: row.number,
+      reference: row.memo,
       customerEmail: null,
       paymentId: null,
       merchantName: row.merchant.name,
