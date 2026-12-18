@@ -5,6 +5,24 @@
 //! type; reads return `None` for unset keys and typed getters return a typed
 //! error instead of panicking.
 //!
+//! Key/type/range rules, enforced before any write is stored:
+//! * `PlatformFeeBps` and `MaxFeeBps` require `U32` in
+//!   `0..=ABSOLUTE_MAX_FEE_BPS` (1_000 bps = 10%); values above the ceiling
+//!   fail with `LimitExceeded`.
+//! * `Treasury`, `PriceOracle` and `EmergencyPause` require `Address`.
+//! * `SettlementWindowSecs` requires `U64` in
+//!   `MIN_SETTLEMENT_WINDOW_SECS..=MAX_SETTLEMENT_WINDOW_SECS` (1 second to
+//!   30 days); zero fails with `InvalidInput` and values above the maximum
+//!   fail with `LimitExceeded`.
+//! * `MinPaymentAmount` requires `I128` in `0..=MAX_MIN_PAYMENT_AMOUNT`;
+//!   negative values fail with `InvalidInput` and values above the maximum
+//!   fail with `LimitExceeded`.
+//! * `Custom(Symbol)` keys are rejected with `InvalidInput` until an explicit
+//!   schema/registry exists. A custom key never bypasses type validation.
+//!
+//! Any other key/value variant pairing fails with `InvalidInput`. Rejected
+//! writes leave the stored value and version untouched and emit no event.
+//!
 //! Security assumptions:
 //! * Only an admin may write (`set`), and every write is preceded by
 //!   [`validate`], which rejects out-of-range fee values.
@@ -58,6 +76,15 @@ pub enum DataKey {
 
 /// Hard ceiling on platform fees (10%).
 pub const ABSOLUTE_MAX_FEE_BPS: u32 = 1_000;
+
+/// Minimum settlement window (1 second).
+pub const MIN_SETTLEMENT_WINDOW_SECS: u64 = 1;
+
+/// Maximum settlement window (30 days).
+pub const MAX_SETTLEMENT_WINDOW_SECS: u64 = 30 * 86_400;
+
+/// Maximum minimum-payment threshold (matches the treasury threshold bound).
+pub const MAX_MIN_PAYMENT_AMOUNT: i128 = 1_000_000_000_000_000;
 
 #[contract]
 pub struct ConfigurationManager;
@@ -137,30 +164,38 @@ impl ConfigurationManager {
 
 /// Type- and range-checks a configuration value.
 fn validate(key: &ConfigKey, value: &ConfigValue) -> Result<(), Error> {
-    match (key, value) {
-        (ConfigKey::PlatformFeeBps, ConfigValue::U32(bps))
-        | (ConfigKey::MaxFeeBps, ConfigValue::U32(bps)) => {
-            if *bps > ABSOLUTE_MAX_FEE_BPS {
-                return Err(Error::LimitExceeded);
+    match key {
+        ConfigKey::PlatformFeeBps | ConfigKey::MaxFeeBps => match value {
+            ConfigValue::U32(bps) if *bps <= ABSOLUTE_MAX_FEE_BPS => Ok(()),
+            ConfigValue::U32(_) => Err(Error::LimitExceeded),
+            _ => Err(Error::InvalidInput),
+        },
+        ConfigKey::Treasury | ConfigKey::PriceOracle | ConfigKey::EmergencyPause => match value {
+            ConfigValue::Address(_) => Ok(()),
+            _ => Err(Error::InvalidInput),
+        },
+        ConfigKey::SettlementWindowSecs => match value {
+            ConfigValue::U64(secs) if *secs < MIN_SETTLEMENT_WINDOW_SECS => {
+                Err(Error::InvalidInput)
             }
-        }
-        (ConfigKey::MinPaymentAmount, ConfigValue::I128(amount)) => {
-            if *amount < 0 {
-                return Err(Error::InvalidInput);
+            ConfigValue::U64(secs) if *secs > MAX_SETTLEMENT_WINDOW_SECS => {
+                Err(Error::LimitExceeded)
             }
-        }
-        (ConfigKey::SettlementWindowSecs, ConfigValue::U64(secs)) => {
-            if *secs == 0 {
-                return Err(Error::InvalidInput);
+            ConfigValue::U64(_) => Ok(()),
+            _ => Err(Error::InvalidInput),
+        },
+        ConfigKey::MinPaymentAmount => match value {
+            ConfigValue::I128(amount) if *amount < 0 => Err(Error::InvalidInput),
+            ConfigValue::I128(amount) if *amount > MAX_MIN_PAYMENT_AMOUNT => {
+                Err(Error::LimitExceeded)
             }
-        }
-        (ConfigKey::Treasury, ConfigValue::Address(_))
-        | (ConfigKey::PriceOracle, ConfigValue::Address(_))
-        | (ConfigKey::EmergencyPause, ConfigValue::Address(_)) => {}
-        (_, ConfigValue::U32(_)) => {}
-        _ => {}
+            ConfigValue::I128(_) => Ok(()),
+            _ => Err(Error::InvalidInput),
+        },
+        // Custom keys need an explicit schema before they can be written;
+        // accepting arbitrary variants would defeat typed configuration.
+        ConfigKey::Custom(_) => Err(Error::InvalidInput),
     }
-    Ok(())
 }
 
 #[cfg(test)]

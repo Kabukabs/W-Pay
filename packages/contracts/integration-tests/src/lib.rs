@@ -10,8 +10,10 @@
 
 #[cfg(test)]
 mod tests {
+    use configuration_manager::{ConfigKey, ConfigValue, ConfigurationManagerClient};
     use emergency_pause::EmergencyPauseClient;
     use fee_manager::FeeManagerClient;
+    use governance::{GovernanceClient, ProposalStatus};
     use invoice_manager::{InvoiceManagerClient, InvoiceStatus};
     use merchant_registry::MerchantRegistryClient;
     use payment_router::{PaymentRouterClient, PaymentStatus};
@@ -19,8 +21,9 @@ mod tests {
     use refund_manager::RefundManagerClient;
     use soroban_sdk::testutils::{Address as _, Ledger as _};
     use soroban_sdk::token::{StellarAssetClient, TokenClient};
-    use soroban_sdk::{symbol_short, Address, Env, String};
+    use soroban_sdk::{symbol_short, Address, BytesN, Env, String};
     use treasury_vault::TreasuryVaultClient;
+    use upgrade_manager::UpgradeManagerClient;
     use wpay_common::Role;
 
     struct Platform {
@@ -243,5 +246,92 @@ mod tests {
             Err(Ok(wpay_common::Error::InvalidState))
         );
         let _ = &p.env;
+    }
+
+    #[test]
+    fn configuration_typed_getters_and_rejected_writes() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let config_id = env.register(configuration_manager::ConfigurationManager, ());
+        let config = ConfigurationManagerClient::new(&env, &config_id);
+        config.initialize(&admin);
+
+        let treasury = Address::generate(&env);
+        config.set(&admin, &ConfigKey::PlatformFeeBps, &ConfigValue::U32(250));
+        config.set(
+            &admin,
+            &ConfigKey::Treasury,
+            &ConfigValue::Address(treasury.clone()),
+        );
+        config.set(
+            &admin,
+            &ConfigKey::MinPaymentAmount,
+            &ConfigValue::I128(500),
+        );
+
+        assert_eq!(config.get_u32(&ConfigKey::PlatformFeeBps), 250);
+        assert_eq!(config.get_address(&ConfigKey::Treasury), treasury);
+        assert_eq!(config.get_i128(&ConfigKey::MinPaymentAmount), 500);
+        assert_eq!(config.version(), 4);
+
+        assert_eq!(
+            config.try_set(
+                &admin,
+                &ConfigKey::PlatformFeeBps,
+                &ConfigValue::I128(999_999_999)
+            ),
+            Err(Ok(wpay_common::Error::InvalidInput))
+        );
+        assert_eq!(
+            config.try_set(
+                &admin,
+                &ConfigKey::SettlementWindowSecs,
+                &ConfigValue::Address(treasury)
+            ),
+            Err(Ok(wpay_common::Error::InvalidInput))
+        );
+        assert_eq!(config.get_u32(&ConfigKey::PlatformFeeBps), 250);
+        assert_eq!(config.version(), 4);
+    }
+
+    #[test]
+    fn governance_payload_binds_to_upgrade_hash() {
+        let env = Env::default();
+        env.mock_all_auths();
+        env.ledger().set_timestamp(1_000);
+        let admin = Address::generate(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+
+        let gov_id = env.register(governance::Governance, ());
+        let gov = GovernanceClient::new(&env, &gov_id);
+        gov.initialize(&admin, &1_000, &2);
+        gov.add_member(&admin, &alice);
+        gov.add_member(&admin, &bob);
+
+        let upgrade_id = env.register(upgrade_manager::UpgradeManager, ());
+        let upgrades = UpgradeManagerClient::new(&env, &upgrade_id);
+        upgrades.initialize(&admin, &upgrade_manager::MIN_DELAY_SECS);
+
+        let wasm_hash = BytesN::from_array(&env, &[5u8; 32]);
+        let proposal_id = gov.propose(&alice, &wasm_hash, &text(&env, "upgrade wasm"));
+        gov.vote(&alice, &proposal_id, &true);
+        gov.vote(&bob, &proposal_id, &true);
+        env.ledger().set_timestamp(2_000);
+        assert_eq!(gov.finalize(&proposal_id), ProposalStatus::Passed);
+
+        let executable_at = upgrades.propose(&admin, &wasm_hash);
+        env.ledger().set_timestamp(executable_at);
+        let executed_hash = upgrades.execute(&admin);
+        assert_eq!(executed_hash, wasm_hash);
+
+        let wrong_hash = BytesN::from_array(&env, &[6u8; 32]);
+        assert_eq!(
+            gov.try_mark_executed(&admin, &proposal_id, &wrong_hash),
+            Err(Ok(wpay_common::Error::InvalidInput))
+        );
+        gov.mark_executed(&admin, &proposal_id, &executed_hash);
+        assert_eq!(gov.get(&proposal_id).status, ProposalStatus::Executed);
     }
 }
