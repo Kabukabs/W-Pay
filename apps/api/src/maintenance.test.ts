@@ -175,6 +175,43 @@ describe("MaintenanceService", () => {
     expect(result.webhooks).toMatchObject({ delivered: 0, error: "database unavailable" });
     expect(result.indexer).toMatchObject({ fetched: 3 });
   });
+
+  it("marks the pass degraded when the indexer records failed event projections", async () => {
+    const original = [...indexerResults];
+    indexerResults.splice(
+      0,
+      indexerResults.length,
+      { fetched: 4, inserted: 3, skipped: 0, applied: 2, failed: 1, lastLedger: 43 },
+      { fetched: 1, inserted: 1, skipped: 0, applied: 1, failed: 0, lastLedger: 43 },
+    );
+    try {
+      const { instance } = service();
+      const result = await instance.run();
+      expect(result.ok).toBe(false);
+      expect(result.indexer).toEqual({
+        contracts: 2,
+        fetched: 5,
+        inserted: 4,
+        applied: 3,
+        failed: 1,
+      });
+
+      process.env.CRON_SECRET = "cron-secret-value";
+      const ctrl = new MaintenanceController(instance);
+      const error = await ctrl.run("Bearer cron-secret-value").catch((cause) => cause);
+      expect(error).toBeInstanceOf(HttpException);
+      expect(error.getStatus()).toBe(502);
+      expect(error.getResponse()).toMatchObject({
+        code: "MAINTENANCE_DEGRADED",
+        details: {
+          ok: false,
+          indexer: { contracts: 2, fetched: 5, inserted: 4, applied: 3, failed: 1 },
+        },
+      });
+    } finally {
+      indexerResults.splice(0, indexerResults.length, ...original);
+    }
+  });
 });
 
 describe("MaintenanceController", () => {

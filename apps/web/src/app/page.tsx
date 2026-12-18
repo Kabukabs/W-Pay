@@ -216,7 +216,12 @@ export default function CheckoutPage(): React.ReactElement {
     setPhase("confirming");
     try {
       const confirmed = await api.invoices.confirmPayment(invoice.number, hash);
-      setInvoice({ ...invoice, ...confirmed });
+      setInvoice({
+        ...invoice,
+        ...confirmed,
+        memo: invoice.memo,
+        reference: confirmed.memo ?? invoice.reference,
+      });
       if (confirmed.txHash) setTxHash(confirmed.txHash);
       clearPendingCheckout(invoice.number);
       setPhase("confirmed");
@@ -307,7 +312,12 @@ export default function CheckoutPage(): React.ReactElement {
 
       setPhase("confirming");
       const confirmed = await api.invoices.confirmPayment(invoice.number, submitted.hash);
-      setInvoice({ ...invoice, ...confirmed });
+      setInvoice({
+        ...invoice,
+        ...confirmed,
+        memo: invoice.memo,
+        reference: confirmed.memo ?? invoice.reference,
+      });
       if (confirmed.txHash) setTxHash(confirmed.txHash);
       clearPendingCheckout(invoice.number);
       setPhase("confirmed");
@@ -499,6 +509,12 @@ export default function CheckoutPage(): React.ReactElement {
                   <div>
                     <span className="wp-label">Memo</span>
                     <span className="wp-mono">{invoice.memo}</span>
+                  </div>
+                ) : null}
+                {invoice.reference && invoice.reference !== invoice.memo ? (
+                  <div>
+                    <span className="wp-label">Reference</span>
+                    <span className="wp-mono">{invoice.reference}</span>
                   </div>
                 ) : null}
               </div>

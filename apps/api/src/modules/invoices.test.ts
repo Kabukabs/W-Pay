@@ -129,3 +129,101 @@ describe("InvoicesService.create", () => {
     expect(prisma.invoice.create).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("InvoicesService memo semantics", () => {
+  const PAYER = `G${"B".repeat(55)}`;
+
+  function makeRow(memo: string | null) {
+    return {
+      id: "inv_1",
+      number: "INV-202612-0123456789ABCDEF",
+      merchantId: "m_1",
+      token: TOKEN,
+      amount: 5000n,
+      memo,
+      status: "OPEN",
+      dueAt: new Date(Date.now() + 60_000),
+      paidAt: null,
+      paymentId: null,
+      contractInvoiceId: null,
+      contractPaymentId: null,
+      txHash: null,
+      customerEmail: "buyer@example.com",
+      createdAt: new Date(),
+      paymentLinkId: null,
+      merchant: { ...MERCHANT, feeBps: 250 },
+    };
+  }
+
+  it("exposes invoice.number as public memo and merchant memo as reference", async () => {
+    const rowWithMemo = makeRow("deposit");
+    const rowWithoutMemo = makeRow(null);
+    const findUnique = vi
+      .fn()
+      .mockResolvedValueOnce(rowWithMemo)
+      .mockResolvedValueOnce(rowWithoutMemo);
+
+    const service = new InvoicesService(
+      { invoice: { findUnique } } as unknown as PrismaService,
+      {} as unknown as SorobanService,
+      { record: vi.fn() } as unknown as AuditService,
+      { network: { name: "testnet" }, contracts: {} } as unknown as AppConfig,
+    );
+
+    const pubWithMemo = await service.publicInvoice(rowWithMemo.number);
+    expect(pubWithMemo.memo).toBe(rowWithMemo.number);
+    expect(pubWithMemo.reference).toBe("deposit");
+    expect(pubWithMemo.customerEmail).toBeNull();
+
+    const pubWithoutMemo = await service.publicInvoice(rowWithoutMemo.number);
+    expect(pubWithoutMemo.memo).toBe(rowWithoutMemo.number);
+    expect(pubWithoutMemo.reference).toBeNull();
+  });
+
+  it("uses invoice.number on-chain in payIntent and rejects mismatched memo in confirmPayment", async () => {
+    const row = makeRow("deposit");
+    const paymentIntent = vi.fn(async () => ({ xdr: "XDR", networkPassphrase: "Test SDF Network ; September 2015" }));
+    const verifyPaymentTransaction = vi.fn(async () => null);
+    const paymentCreate = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      id: "pay_1",
+      ...data,
+    }));
+
+    const service = new InvoicesService(
+      {
+        invoice: { findUnique: vi.fn(async () => row) },
+        payment: {
+          findFirst: vi.fn(async () => null),
+          create: paymentCreate,
+        },
+      } as unknown as PrismaService,
+      {
+        has: () => true,
+        configured: true,
+        paymentIntent,
+        gateway: { awaitTransaction: vi.fn(async () => ({ status: "SUCCESS", ledger: 10 })) },
+        verifyPaymentTransaction,
+      } as unknown as SorobanService,
+      { record: vi.fn() } as unknown as AuditService,
+      { network: { name: "testnet" }, contracts: {} } as unknown as AppConfig,
+    );
+
+    const intent = await service.payIntent(row.number, { payer: PAYER });
+    expect(intent.paymentId).toBe("pay_1");
+    expect(paymentIntent).toHaveBeenCalledWith(
+      expect.objectContaining({ memo: row.number }),
+    );
+    expect(paymentCreate).toHaveBeenCalledWith({
+      data: expect.objectContaining({ memo: row.number }),
+    });
+
+    await expect(service.confirmPayment(row.number, "a".repeat(64))).rejects.toThrow(
+      /PaymentRouter payment with this invoice memo/,
+    );
+    expect(verifyPaymentTransaction).toHaveBeenCalledWith(
+      "a".repeat(64),
+      10,
+      expect.objectContaining({ memo: row.number }),
+    );
+  });
+});

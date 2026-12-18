@@ -12,7 +12,8 @@ function makeInvoice(asset: AssetRecord, overrides: Partial<PublicInvoiceRecord>
     merchantId: "merch_1",
     token: asset.token,
     amount: asset.decimals === 6 ? "1250000" : "12500000",
-    memo: "Order 42",
+    memo: "INV-202612-ABC123",
+    reference: "Order 42",
     status: "OPEN",
     dueAt: "2026-12-31T12:00:00.000Z",
     paidAt: null,
@@ -71,6 +72,8 @@ describe("mobile invoice disclosure", () => {
     expect(html).toContain("https://bluebottle.example");
     expect(html).toContain("Roastery and cafe");
     expect(html).toContain("INV-202612-ABC123");
+    expect(html).toContain("Memo INV-202612-ABC123");
+    expect(html).toContain("Ref Order 42");
     expect(html).toContain("USDC");
     expect(html).toContain("Verified");
     expect(html).toContain("Issuer ");

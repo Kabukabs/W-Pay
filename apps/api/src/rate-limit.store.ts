@@ -33,26 +33,52 @@ interface Bucket {
   resetAt: number;
 }
 
+/**
+ * In-process fixed-window rate-limit store bounded by `maxKeys`.
+ *
+ * Before inserting a fresh bucket when at capacity, expired windows are swept
+ * first. If all tracked windows are still active, the oldest inserted bucket is
+ * evicted in O(1) so `size()` never exceeds `maxKeys`.
+ */
 export class MemoryRateLimitStore implements RateLimitStore {
   private readonly buckets = new Map<string, Bucket>();
   private readonly maxKeys: number;
 
   constructor(maxKeys = 100_000) {
-    this.maxKeys = maxKeys;
+    if (!Number.isFinite(maxKeys) || maxKeys < 1) {
+      throw new RangeError("maxKeys must be a positive finite number");
+    }
+    this.maxKeys = Math.floor(maxKeys);
   }
 
   async hit(key: string, windowMs: number): Promise<RateLimitDecision> {
     const now = Date.now();
     const bucket = this.buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
+      if (bucket) {
+        // Remove the expired bucket before re-inserting so Map order reflects window age.
+        this.buckets.delete(key);
+      } else {
+        this.ensureCapacity(now);
+      }
       const fresh = { count: 1, resetAt: now + windowMs };
       this.buckets.set(key, fresh);
-      if (this.buckets.size >= this.maxKeys) this.sweep(now);
       return { ...fresh };
     }
     bucket.count += 1;
     // Return a snapshot: the stored bucket keeps mutating on later requests.
     return { count: bucket.count, resetAt: bucket.resetAt };
+  }
+
+  /** Ensures at least one free slot before inserting a new key. */
+  private ensureCapacity(now: number): void {
+    if (this.buckets.size < this.maxKeys) return;
+    this.sweep(now);
+    while (this.buckets.size >= this.maxKeys) {
+      const oldestKey = this.buckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.buckets.delete(oldestKey);
+    }
   }
 
   /** Drops expired windows once the map grows large. */
@@ -131,14 +157,16 @@ const CONNECT_TIMEOUT_MS = 1_000;
 
 export class RedisRateLimitStore implements RateLimitStore {
   private readonly logger = new Logger("rate-limit");
-  private readonly fallback = new MemoryRateLimitStore();
+  private readonly fallback: MemoryRateLimitStore;
   private ready: Promise<void> | null = null;
   private degradedUntil = 0;
 
   constructor(
     private readonly client: RedisLike,
     private readonly onDegrade?: (reason: string) => void,
+    fallbackMaxKeys?: number,
   ) {
+    this.fallback = new MemoryRateLimitStore(fallbackMaxKeys);
     this.client.on?.("error", (error) => {
       this.degrade(error instanceof Error ? error.message : String(error));
     });

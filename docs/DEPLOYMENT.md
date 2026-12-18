@@ -47,7 +47,18 @@ node scripts/e2e-testnet.cjs
 
 The deployer writes `deployments/testnet.json` with contract ids, upload/create
 transaction hashes and WASM hashes, and resumes by verifying existing contract
-data. `e2e-testnet.cjs` settles one payment and verifies the event and balances;
+data against the RPC. When resuming:
+
+- **Matching WASM hash:** the recorded contract is skipped.
+- **Mismatched WASM hash:** the script fails closed and refuses to overwrite the
+  existing record; use a new `DEPLOYMENTS_FILE` to preserve history.
+- **Transient RPC / network error:** the script retries briefly, then aborts
+  non-zero without modifying `DEPLOYMENTS_FILE` or deploying a replacement.
+- **Definitive contract-not-found (`404`):** only when the RPC confirms no
+  contract instance exists at the recorded ID does the script archive the prior
+  record under `archivedContracts` and deploy a replacement.
+
+`e2e-testnet.cjs` settles one payment and verifies the event and balances;
 re-running verifies the recorded payment instead of paying twice. The Testnet
 deployer in this repository is a throwaway key — do not reuse it for production.
 

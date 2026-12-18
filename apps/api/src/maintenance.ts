@@ -117,10 +117,13 @@ export class MaintenanceService {
       }
     }
 
+    const indexerFailed = Number(indexer.failed ?? 0);
+
     return {
       ok:
         webhookError === null &&
         !("error" in indexer) &&
+        indexerFailed === 0 &&
         settlementError === null &&
         invoiceError === null,
       webhooks: { delivered, error: webhookError },
