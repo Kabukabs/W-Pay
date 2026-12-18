@@ -9,6 +9,7 @@ import {
 import type { Response } from "express";
 import type { ApiErrorBody } from "@wpay/types";
 import { WPayError } from "@wpay/shared";
+import { requestContext } from "./request-context";
 
 /** Normalizes every failure into the documented ApiErrorBody shape. */
 @Catch()
@@ -67,8 +68,12 @@ export class AllExceptionsFilter implements ExceptionFilter {
       return;
     }
 
+    // Same id as the `http_request` log line and the `x-request-id` header.
+    const requestId = requestContext.getStore()?.requestId ?? "none";
     this.logger.error(
-      exception instanceof Error ? exception.stack ?? exception.message : String(exception),
+      `requestId=${requestId} ${
+        exception instanceof Error ? exception.stack ?? exception.message : String(exception)
+      }`,
     );
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: 500,

@@ -64,6 +64,11 @@ key may access only its `scopedMerchantId`; any other user may access only
 merchants whose `ownerUserId` matches the authenticated user. Violations return
 `403 FORBIDDEN` with `merchant access denied`.
 
+List endpoints for merchants, payments and invoices apply the same rule through
+`merchantScopeWhere` in `apps/api/src/common.ts`, so a merchant-scoped key never
+sees sibling merchants and an unscoped key sees only the merchants its user owns.
+A `merchantId` query parameter narrows the result further and cannot widen it.
+
 ### Session response (`AuthSession`)
 
 Returned by `POST /v1/auth/register`, `/login`, `/refresh` and `/wallet/verify`
@@ -117,9 +122,17 @@ stateless and remain valid until expiry after logout; clients must discard them.
   id, or client IP when anonymous, using `RATE_LIMIT_PER_MINUTE` (Redis-backed
   when `REDIS_URL` is set). Exceeding the limit returns `429 RATE_LIMITED` and a
   `retry-after` response header with the number of seconds to wait.
-- The request logger copies an incoming `x-request-id` header or generates a
-  16-character hex id and returns it in the **`x-request-id` response header**
-  on every response, including errors. Error bodies use the flat envelope shown
+- The request logger copies an incoming `x-request-id` header when it is 8-128
+  characters of `A-Z a-z 0-9 . _ : -`, otherwise it generates a 16-character hex
+  id, and returns it in the **`x-request-id` response header** on every
+  response, including errors. Each finished request writes one JSON log line
+  (`event: "http_request"`) with `requestId`, `method`, the route pattern (for
+  example `/v1/payments/:id`, never the raw path), `status`, `durationMs` and
+  `principal` (`anonymous`, `user` or `api_key`); tokens, keys, emails and ids
+  are never logged. Unexpected 500s are logged with the same `requestId`.
+  `GET /v1/health/metrics` also exposes `wpay_http_requests_total`,
+  `wpay_http_request_duration_seconds` and `wpay_http_rate_limited_total`, with
+  labels limited to method, route pattern and status class. Error bodies use the flat envelope shown
   below and do not embed a request id; correlate with the header.
 - Login has a separate per-email failure throttle that returns
   `429 ACCOUNT_LOCKED` (`too many failed sign-in attempts; try again later`).
@@ -1227,7 +1240,7 @@ typed client methods.
 
 - **Auth:** Public (the network validates the transaction signatures).
 - **Body:** local `SubmitSchema` — `xdr` (required string, 32–100,000 chars) containing a signed Stellar/Soroban transaction envelope for the configured network.
-- **Success:** `201` — `{ "hash": string, "status": "SUCCESS" | "FAILED" | "NOT_FOUND", "ledger"?: number, "returnValue"?: unknown }`. Submits and waits up to 60 seconds for a final ledger outcome; never reports an optimistic success. The SDK's `TransactionSubmitResult` also exposes `latestLedger?: number` as an alias of `ledger`, populated when `ledger` is present, matching `SorobanGateway.submit`'s `SubmitResult`.
+- **Success:** `201` — `{ "hash": string, "status": "SUCCESS" | "FAILED" | "NOT_FOUND", "pending"?: true, "ledger"?: number, "returnValue"?: unknown }`. Submits and waits for a final ledger outcome for at most `SOROBAN_TX_WAIT_MS` (default and ceiling 25 seconds, under the 30 second function limit in `apps/api/vercel.json`); never reports an optimistic success. If the wait runs out the response is `status: "NOT_FOUND"` with `pending: true` and the `hash`: the transaction may still settle, so check that hash again and do not submit the envelope a second time. The SDK's `TransactionSubmitResult` also exposes `latestLedger?: number` as an alias of `ledger`, populated when `ledger` is present, matching `SorobanGateway.submit`'s `SubmitResult`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`invalid signed transaction envelope`).
 - **SDK:** [`api.transactions.submit(xdr, options?)`](../packages/sdk/src/api.ts).
 

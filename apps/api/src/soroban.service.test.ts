@@ -394,6 +394,21 @@ describe("SorobanService", () => {
       await expect(service.submit(envelope())).resolves.toMatchObject({ status: "NOT_FOUND" });
     });
 
+    it("marks a wait that ran out as pending and keeps the hash", async () => {
+      gateway.awaitTransaction.mockResolvedValueOnce({ status: "NOT_FOUND" });
+      await expect(service.submit(envelope())).resolves.toEqual({
+        hash: "deadbeef",
+        status: "NOT_FOUND",
+        pending: true,
+      });
+    });
+
+    it("waits less than the serverless function limit", async () => {
+      await service.submit(envelope());
+      const [, waitMs] = gateway.awaitTransaction.mock.calls.at(-1) as [string, number];
+      expect(waitMs).toBeLessThan(30_000);
+    });
+
     it("rejects a submission that is not a transaction envelope", async () => {
       await expect(service.submit("signed-xdr")).rejects.toBeInstanceOf(BadRequestException);
       expect(gateway.submit).not.toHaveBeenCalled();
@@ -409,6 +424,28 @@ describe("SorobanService", () => {
       const signer = service.operatorSigner();
       expect(signer).not.toBeNull();
       expect(signer!.publicKey).toBe(keypair.publicKey());
+    });
+
+    it("only signs calls to the settlement manager", async () => {
+      const keypair = Keypair.random();
+      const service = new SorobanService(
+        config({
+          sorobanSourceSecret: keypair.secret(),
+          contracts: { paymentRouter: contractId, settlementManager: contractId },
+        }),
+      );
+      const signer = service.operatorSigner()!;
+      const unrelated = new TransactionBuilder(new Account(keypair.publicKey(), "1"), {
+        fee: "100",
+        networkPassphrase: "Test SDF Network ; September 2015",
+      })
+        .addOperation(Operation.bumpSequence({ bumpTo: "2" }))
+        .setTimeout(30)
+        .build()
+        .toXDR();
+      await expect(
+        signer.signTransaction(unrelated, { networkPassphrase: "Test SDF Network ; September 2015" }),
+      ).rejects.toThrow(/denied by policy/);
     });
   });
 });

@@ -76,6 +76,21 @@ For any automated signing (settlement execution, oracle updates):
   and balance, never the multisig admin key.
 - Rotate the operator key on a schedule and after any suspicion; record the old
   public key and rotation transaction.
+- The API wraps whatever signer it uses (`SorobanService.operatorSigner`) in a
+  signing policy (`apps/api/src/operator-signer.ts`). It signs only a single
+  contract call from the operator account to the configured `settlementManager`,
+  and only the methods `open_window`, `add_entry`, `close_window` and `execute`.
+  Anything else (another contract, `cancel`, extra operations, a fee-bump, a
+  different source account) is refused before the key is used, with a message
+  that carries no payload or key material, and each decision is logged as
+  contract and method only. With no `settlementManager` configured the signer
+  refuses everything.
+- Booting in production with `SOROBAN_SOURCE_SECRET` set logs a warning that the
+  operator key is a hot key; an external signer or HSM behind the same
+  `WalletSigner` interface is still the production target.
+- Incident revocation: stop the settlement worker, revoke whatever authority the
+  compromised public key holds on the contracts, then replace
+  `SOROBAN_SOURCE_SECRET` and redeploy.
 
 ### 5. API and session keys
 

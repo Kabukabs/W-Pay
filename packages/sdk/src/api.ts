@@ -111,6 +111,11 @@ export type NotificationPage = Page<NotificationRecord>;
 export interface TransactionSubmitResult {
   hash: string;
   status: "SUCCESS" | "FAILED" | "NOT_FOUND";
+  /**
+   * Set with `NOT_FOUND` when the API's wait ran out before the transaction was
+   * final. It may still settle: keep `hash` and check it again, do not resubmit.
+   */
+  pending?: true;
   /** Final ledger that included the transaction, when the network reported one. */
   ledger?: number;
   /** Alias of `ledger` matching `SorobanGateway.submit`'s `SubmitResult`. */

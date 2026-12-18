@@ -8,6 +8,7 @@ import {
   HttpException,
   Inject,
   Injectable,
+  Logger,
   NestMiddleware,
   PipeTransform,
   SetMetadata,
@@ -28,6 +29,7 @@ import {
   createRedisClient,
   type RateLimitStore,
 } from "./rate-limit.store";
+import { recordHttpRequest, recordRateLimitRejection } from "./http-metrics";
 import { requestContext } from "./request-context";
 
 /* ------------------------------------------------------------------ */
@@ -204,6 +206,7 @@ export class RateLimitGuard implements CanActivate {
     const key = request.user?.id ?? request.ip ?? "anonymous";
     const decision = await this.store.hit(key, this.windowMs);
     if (decision.count > this.limit) {
+      recordRateLimitRejection();
       const response = context.switchToHttp().getResponse<Response>();
       const retryAfter = Math.max(1, Math.ceil((decision.resetAt - Date.now()) / 1000));
       response.setHeader("retry-after", String(retryAfter));
@@ -253,12 +256,49 @@ export function serializeBigInts<T>(value: T): T {
   return value;
 }
 
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+
+/** Keeps a caller-supplied correlation id only if it is short and log-safe. */
+export function resolveRequestId(header: string | undefined): string {
+  return header !== undefined && REQUEST_ID_PATTERN.test(header)
+    ? header
+    : randomBytes(8).toString("hex");
+}
+
 @Injectable()
 export class RequestLogger implements NestMiddleware {
+  private readonly logger = new Logger("http");
+
   use(request: Request, response: Response, next: NextFunction): void {
-    const id = request.header("x-request-id") ?? randomBytes(8).toString("hex");
+    const id = resolveRequestId(request.header("x-request-id"));
     response.setHeader("x-request-id", id);
-    requestContext.run({ ip: request.ip ?? null, requestId: id.slice(0, 128) }, () => next());
+    const startedAt = process.hrtime.bigint();
+    response.on("finish", () => {
+      const durationSeconds = Number(process.hrtime.bigint() - startedAt) / 1e9;
+      // Pattern such as `/v1/payments/:id`, never the raw path or its ids.
+      const pattern = (request as Request & { route?: { path?: unknown } }).route?.path;
+      const route = typeof pattern === "string" ? pattern : "unmatched";
+      recordHttpRequest({
+        method: request.method,
+        route,
+        status: response.statusCode,
+        durationSeconds,
+      });
+      const user = (request as Request & { user?: AuthUser }).user;
+      // Only the kind of caller is logged: no tokens, keys, emails or ids.
+      this.logger.log(
+        JSON.stringify({
+          event: "http_request",
+          requestId: id,
+          method: request.method,
+          route,
+          status: response.statusCode,
+          durationMs: Math.round(durationSeconds * 1000),
+          principal: user ? (user.viaApiKey ? "api_key" : "user") : "anonymous",
+        }),
+      );
+    });
+    requestContext.run({ ip: request.ip ?? null, requestId: id }, () => next());
   }
 }
 
@@ -298,6 +338,20 @@ export function canAccessMerchant(
     return user.scopedMerchantId === merchant.id;
   }
   return merchant.ownerUserId === user.id;
+}
+
+/**
+ * Prisma `where` fragment for a list of merchants, using the same rule as
+ * `canAccessMerchant`: staff see everything, a merchant-scoped API key sees only
+ * its merchant, everyone else sees what they own. Never returns `undefined`
+ * values, which Prisma would treat as "no filter" and widen the scope.
+ */
+export function merchantScopeWhere(
+  user: Pick<AuthUser, "id" | "role" | "scopedMerchantId" | "viaApiKey">,
+): { id: string } | { ownerUserId: string } | Record<string, never> {
+  if (user.role === "ADMIN" || user.role === "OPERATOR") return {};
+  if (user.viaApiKey && user.scopedMerchantId !== null) return { id: user.scopedMerchantId };
+  return { ownerUserId: user.id };
 }
 
 export function requireMerchantAccess(

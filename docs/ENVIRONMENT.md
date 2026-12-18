@@ -33,6 +33,7 @@ this page explains semantics and defaults. Never commit real values.
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
 | `ADMIN_ADDRESSES` | empty | Comma-separated 56-character `G...` Stellar account addresses granted admin on login |
 | `SOROBAN_SOURCE_SECRET` | empty | 56-character `S...` Stellar secret seed for automated flows; validated at boot without echoing the value; never commit |
+| `SOROBAN_TX_WAIT_MS` | `25000` | How long a request waits for a submitted transaction to be final (`1000`-`25000`, clamped). Keep it under the function limit in `apps/api/vercel.json` (30s); on timeout the API answers `pending` with the hash |
 
 Production boot is fail-closed: `STELLAR_NETWORK` must be set explicitly,
 `API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS`, every configured

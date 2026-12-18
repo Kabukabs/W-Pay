@@ -13,6 +13,8 @@ import {
 import type { TransactionIntent } from "@wpay/types";
 import { serializeBigInts } from "./common";
 import { APP_CONFIG, type AppConfig } from "./config";
+import { SETTLEMENT_OPERATOR_METHODS, withSigningPolicy } from "./operator-signer";
+import { txWaitMs } from "./tx-wait";
 
 export interface VerifiedPayment {
   txHash: string;
@@ -162,12 +164,31 @@ export class SorobanService {
     return typeof this.gateway.getHealth === "function" ? this.gateway.getHealth() : null;
   }
 
-  /** Signer for automated flows (settlement execution, keeper charges). */
+  /**
+   * Signer for automated flows (settlement execution). It only signs calls to
+   * the settlement manager's operator methods; see `operator-signer.ts`.
+   */
   operatorSigner(): WalletSigner | null {
     if (!this.config.sorobanSourceSecret) return null;
-    return keypairSigner(
-      this.config.sorobanSourceSecret,
-      this.config.network.networkPassphrase,
+    if (this.config.env.NODE_ENV === "production") {
+      this.logger.warn(
+        "operator key is loaded from SOROBAN_SOURCE_SECRET in production; prefer an external signer or HSM (docs/KEY_MANAGEMENT.md)",
+      );
+    }
+    const settlementManager = this.config.contracts.settlementManager;
+    return withSigningPolicy(
+      keypairSigner(this.config.sorobanSourceSecret, this.config.network.networkPassphrase),
+      {
+        contracts: settlementManager ? [settlementManager] : [],
+        methods: SETTLEMENT_OPERATOR_METHODS,
+      },
+      (decision) => {
+        if (decision.allowed) {
+          this.logger.log(`operator signing allowed: ${decision.contract} ${decision.method}`);
+        } else {
+          this.logger.warn(`operator signing denied: ${decision.reason}`);
+        }
+      },
     );
   }
 
@@ -601,10 +622,16 @@ export class SorobanService {
     };
   }
 
-  /** Submits a wallet-signed XDR and waits for the final ledger status. */
+  /**
+   * Submits a wallet-signed XDR and waits for the final ledger status, for at
+   * most `txWaitMs()`. `NOT_FOUND` with `pending: true` means the wait ran out,
+   * not that the transaction failed: keep the hash and check it again instead
+   * of submitting the envelope a second time.
+   */
   async submit(signedXdr: string): Promise<{
     hash: string;
     status: "SUCCESS" | "FAILED" | "NOT_FOUND";
+    pending?: true;
     ledger?: number;
     returnValue?: unknown;
   }> {
@@ -614,10 +641,11 @@ export class SorobanService {
       throw new BadRequestException("invalid signed transaction envelope");
     }
     const submitted = await this.gateway.submit(signedXdr);
-    const outcome = await this.gateway.awaitTransaction(submitted.hash, 60_000);
+    const outcome = await this.gateway.awaitTransaction(submitted.hash, txWaitMs());
     return {
       hash: submitted.hash,
       status: outcome.status,
+      ...(outcome.status === "NOT_FOUND" ? { pending: true as const } : {}),
       ledger: "ledger" in outcome ? outcome.ledger : undefined,
       returnValue:
         outcome.status === "SUCCESS" ? serializeBigInts(outcome.returnValue) : undefined,

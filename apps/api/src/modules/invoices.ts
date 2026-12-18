@@ -36,11 +36,13 @@ import {
   CurrentUser,
   Public,
   ZodPipe,
+  merchantScopeWhere,
   pageCursor,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
 import { ApiRoute } from "../openapi";
+import { txWaitMs } from "../tx-wait";
 
 type InvoiceRow = {
   id: string;
@@ -159,13 +161,7 @@ export class InvoicesService {
       where: {
         ...(query.merchantId ? { merchantId: query.merchantId } : {}),
         ...(query.status ? { status: query.status as InvoiceRecord["status"] } : {}),
-        ...(staff
-          ? {}
-          : {
-              merchant: user.viaApiKey
-                ? { id: user.scopedMerchantId ?? undefined }
-                : { ownerUserId: user.id },
-            }),
+        ...(staff ? {} : { merchant: merchantScopeWhere(user) }),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
@@ -354,7 +350,7 @@ export class InvoicesService {
       throw new ConflictException("merchant is not registered on chain");
     }
 
-    const outcome = await this.soroban.gateway.awaitTransaction(txHash, 60_000);
+    const outcome = await this.soroban.gateway.awaitTransaction(txHash, txWaitMs());
     if (outcome.status !== "SUCCESS") {
       throw new BadRequestException(`transaction is not successful (${outcome.status})`);
     }
