@@ -272,15 +272,21 @@ test.describe("merchant dashboard accessibility", () => {
       if (path === "/v1/analytics/overview") {
         return json(200, {
           merchantId: MERCHANT.id,
-          grossVolume: "25000000",
-          feesPaid: "625000",
-          refundedVolume: "0",
-          paymentCount: 1,
-          settledCount: 1,
-          refundCount: 0,
           pendingRefunds: 0,
-          averagePayment: "25000000",
-          daily: [{ date: "2026-12-16", volume: "25000000", count: 1 }],
+          byToken: [
+            {
+              token: "native",
+              grossVolume: "25000000",
+              feesPaid: "625000",
+              refundedVolume: "0",
+              paymentCount: 1,
+              settledCount: 1,
+              refundCount: 0,
+              pendingRefunds: 0,
+              averagePayment: "25000000",
+              daily: [{ date: "2026-12-16", volume: "25000000", count: 1 }],
+            },
+          ],
         });
       }
       if (path === "/v1/payments") return json(200, { items: [PAYMENT], nextCursor: null });
@@ -474,13 +480,13 @@ test.describe("merchant dashboard accessibility", () => {
     await expectRovingTab(page, "Developers");
 
     const states: Array<[string, RegExp]> = [
-      ["Overview", /Daily volume/],
+      ["Overview", /Daily settled .* volume/],
       ["Payments", /SETTLED/],
       ["Invoices", /INV-202612-A11A11/],
       ["Links", /a11y-link/],
       ["Refunds", /duplicate payment/],
       ["Settlements", /Settlement batches/],
-      ["Subscriptions", /No plans|Subscription plans|2,592,000 days/],
+      ["Subscriptions", /No plans|Merchant subscription plans|30 days/],
       ["Notifications", /Payment settled/],
       ["Developers", /example\.test\/webhook/],
     ];
@@ -592,11 +598,16 @@ test.describe("admin dashboard accessibility", () => {
       }
       if (path === "/v1/treasury/overview") {
         return json(200, {
-          feeRevenue: "625000",
-          grossVolume: "25000000",
-          refundedVolume: "0",
-          paymentCount: 1,
           vaultConfigured: true,
+          byToken: [
+            {
+              token: "native",
+              feeRevenue: "625000",
+              grossVolume: "25000000",
+              refundedVolume: "0",
+              paymentCount: 1,
+            },
+          ],
         });
       }
       if (path === "/v1/settlements") {

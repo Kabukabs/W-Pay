@@ -12,8 +12,9 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.contextMenus.onClicked.addListener(async (info) => {
-  if (info.menuItemId !== "wpay-lookup" || !info.selectionText) return;
-  const number = info.selectionText.trim().toUpperCase();
+  const selection = info.selectionText?.trim();
+  if (info.menuItemId !== "wpay-lookup" || !selection) return;
+  const number = selection.toUpperCase();
   await chrome.storage.local.set({ pendingInvoice: number });
   await chrome.action.openPopup?.();
 });

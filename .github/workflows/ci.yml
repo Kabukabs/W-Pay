@@ -206,7 +206,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install Chromium, Firefox and WebKit
         run: pnpm exec playwright install --with-deps chromium firefox webkit
-      - name: Checkout, dashboard and mobile PWA flows (90 tests / 20 projects)
+      - name: Checkout, dashboard, mobile PWA, extension and accessibility flows
         run: pnpm test:browser
       - name: Upload Playwright report and failure artifacts
         if: failure()

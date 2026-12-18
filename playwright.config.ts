@@ -5,6 +5,7 @@ const build = "node tests/playwright/prepare.mjs";
 const env = {
   NEXT_PUBLIC_API_URL: apiUrl,
   VITE_API_URL: apiUrl,
+  VITE_CHECKOUT_URL: "http://localhost:3100",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 
@@ -30,6 +31,22 @@ export default defineConfig({
     { name: "checkout", testMatch: /checkout\.spec\.ts/, use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3100" } },
     { name: "merchant", testMatch: /merchant\.spec\.ts/, use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3101" } },
     { name: "admin", testMatch: /admin\.spec\.ts/, use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3102" } },
+    {
+      name: "mobile",
+      testMatch: /mobile\.spec\.ts/,
+      use: {
+        ...devices["Desktop Chrome"],
+        viewport: { width: 360, height: 800 },
+        isMobile: true,
+        hasTouch: true,
+        baseURL: "http://localhost:3103",
+      },
+    },
+    {
+      name: "extension",
+      testMatch: /extension\.spec\.ts/,
+      use: { ...devices["Desktop Chrome"], baseURL: "http://localhost:3104" },
+    },
     { name: "a11y", testMatch: /a11y\.spec\.ts/, use: { ...devices["Desktop Chrome"] } },
   ],
   webServer: [
@@ -57,7 +74,9 @@ export default defineConfig({
       env,
     },
     {
-      command: `${build} && pnpm --filter @wpay/mobile exec vite --port 3103 --strictPort`,
+      // Preview the production build so the manifest, icons and base-relative
+      // asset paths shipped by `vite build` are what the browser tests load.
+      command: `${build} && pnpm --filter @wpay/mobile exec vite preview --port 3103 --strictPort`,
       url: "http://localhost:3103",
       timeout: 300_000,
       reuseExistingServer: !process.env.CI,
@@ -66,13 +85,6 @@ export default defineConfig({
     {
       command: `${build} && pnpm --filter @wpay/extension build && node tests/playwright/static-server.mjs apps/extension/dist 3104`,
       url: "http://localhost:3104/popup.html",
-      timeout: 300_000,
-      reuseExistingServer: !process.env.CI,
-      env,
-    },
-    {
-      command: `${build} && pnpm --filter @wpay/mobile preview --host 127.0.0.1 --port 5173`,
-      url: "http://127.0.0.1:5173",
       timeout: 300_000,
       reuseExistingServer: !process.env.CI,
       env,

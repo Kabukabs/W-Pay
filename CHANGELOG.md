@@ -165,6 +165,7 @@ hosted deployment, contract redeployment or audit that did not happen.
 
 ### Fixed
 
+- **2026-12-18** — Mobile PWA and extension clients now have component, manifest/build and Playwright smoke coverage; the extension normalizes invoice numbers in the popup, ignores whitespace-only context-menu selections, and uses an AA-contrast save button on the options page.
 - **2026-12-17** — An explicit `TRUST_PROXY=0` now disables Express proxy trust in production instead of being replaced by the production default of `1`. When the variable is unset, production keeps the documented default of `1` and non-production keeps `0`; explicit positive hop counts are unchanged. **Required operator action:** none.
 - **2026-12-17** — Invoice numbers now use 8 random bytes (16 uppercase hex
   characters) instead of 3, and direct invoice creation and payment-link

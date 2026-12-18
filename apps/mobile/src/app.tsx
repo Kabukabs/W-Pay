@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PublicInvoiceRecord } from "@wpay/types";
 import { Alert, Badge, Brand, Button, Card, Field, Input } from "@wpay/ui";
 import { resolveApiBaseUrl } from "@wpay/hooks";
@@ -11,12 +11,6 @@ import {
   readInvoiceDeepLink,
 } from "./invoice";
 import { InvoiceCard } from "./invoice-card";
-
-const viteEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-const resolved = resolveApiBaseUrl(viteEnv?.VITE_API_URL, "VITE_API_URL");
-const checkout = resolveCheckoutBaseUrl(viteEnv?.VITE_CHECKOUT_URL, "VITE_CHECKOUT_URL");
-
-const api = new WPayApi({ baseUrl: resolved.url });
 
 async function writeClipboard(text: string): Promise<void> {
   try {
@@ -44,6 +38,10 @@ async function writeClipboard(text: string): Promise<void> {
 }
 
 export function App(): React.ReactElement {
+  const viteEnv = import.meta.env as unknown as Record<string, string | undefined>;
+  const resolved = resolveApiBaseUrl(viteEnv?.VITE_API_URL, "VITE_API_URL");
+  const checkout = resolveCheckoutBaseUrl(viteEnv?.VITE_CHECKOUT_URL, "VITE_CHECKOUT_URL");
+  const api = useMemo(() => new WPayApi({ baseUrl: resolved.url }), [resolved.url]);
   const [number, setNumber] = useState("");
   const [invoice, setInvoice] = useState<PublicInvoiceRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,7 +75,7 @@ export function App(): React.ReactElement {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [api, resolved.error]);
 
   useEffect(() => {
     const link = readInvoiceDeepLink(window.location.search);

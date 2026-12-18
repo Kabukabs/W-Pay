@@ -48,7 +48,7 @@ longer match the generated events.
 pnpm test
 ```
 
-713 tests pass and 2 are skipped, across fifteen packages (measured
+744 tests pass and 2 are skipped, across fifteen packages (measured
 2026-12-18 with Postgres and the JWT test secret):
 
 | Package | Tests | Focus |
@@ -65,8 +65,8 @@ pnpm test
 | `@wpay/admin-dashboard` | 5 | Permission helpers |
 | `@wpay/merchant-dashboard` | 14 | Checkout URL helpers and notifications inbox behavior |
 | `@wpay/web` | 15 | Checkout recovery, dashboard URL helpers, Stellar TOML resolution |
-| `@wpay/mobile` | 15 | Checkout configuration integration and invoice card behavior |
-| `@wpay/extension` | 21 | Invoice display, permissions and settings |
+| `@wpay/mobile` | 29 | App lookup flows and loading/error/empty states, deep links, clipboard copy/fallback, API/checkout configuration, PWA manifest/icons and no-service-worker behavior |
+| `@wpay/extension` | 38 | Invoice display, popup lookup/copy/error flows, options page, permissions and settings, background context menu, MV3 manifest and build output |
 | `@wpay/e2e` | 10 (+2 skipped) | Env-name mapping vs `.env.example`, fee/amount parity, call construction, wallet message, webhook tamper tests; live-API tests skip unless `WPAY_E2E_API_URL` is set |
 
 Without `DATABASE_URL`, the Postgres-backed files report as skipped rather than
@@ -208,8 +208,8 @@ enabled. Thresholds are integer floors at or just below the measured values;
 | `@wpay/types` | 100% | 100% | 100% | 100% | 100 / 100 / 100 / 100 |
 | `@wpay/ui` | 69.88% | 66.00% | 88.46% | 69.88% | 69 / 66 / 88 / 69 |
 | `@wpay/hooks` | 23.47% | 73.19% | 57.89% | 23.47% | 23 / 73 / 57 / 23 |
-| `@wpay/extension` | 58.60% | 80.14% | 88.00% | 58.60% | 58 / 80 / 88 / 58 |
-| `@wpay/mobile` | 57.71% | 81.81% | 84.61% | 57.71% | 57 / 81 / 84 / 57 |
+| `@wpay/extension` | 98.15% | 84.46% | 100% | 98.15% | 98 / 84 / 100 / 98 |
+| `@wpay/mobile` | 94.28% | 90.98% | 94.11% | 94.28% | 94 / 90 / 94 / 94 |
 | `@wpay/web` | 33.09% | 77.65% | 61.90% | 33.09% | 33 / 77 / 61 / 33 |
 | `@wpay/admin-dashboard` | 2.87% | 44.00% | 40.00% | 2.87% | 2 / 44 / 40 / 2 |
 | `@wpay/merchant-dashboard` | 4.77% | 54.76% | 31.81% | 4.77% | 4 / 54 / 31 / 4 |
@@ -238,9 +238,42 @@ job when any global or per-file threshold regresses.
 `pnpm test:suites` scans every workspace package with a `test` script and fails
 if it uses `--passWithNoTests`, has no `test:coverage` script, or contains zero
 test files. CI runs this before coverage so a package cannot pass green with no
-tests. `@wpay/types` and `@wpay/ui` now have populated suites; `@wpay/e2e`
-contains only cross-package tests and lists its zero production source files
-explicitly.
+tests. Neither `@wpay/mobile` nor `@wpay/extension` uses `--passWithNoTests`;
+their suites fail if test files disappear. `@wpay/types` and `@wpay/ui` also
+have populated suites; `@wpay/e2e` contains only cross-package tests and lists
+its zero production source files explicitly.
+
+### Mobile PWA and extension tests
+
+Run the two client suites and their production builds locally with:
+
+```bash
+pnpm --filter @wpay/mobile test
+pnpm --filter @wpay/mobile test:coverage
+pnpm --filter @wpay/mobile build
+pnpm --filter @wpay/extension test
+pnpm --filter @wpay/extension test:coverage
+pnpm --filter @wpay/extension build
+```
+
+- **`@wpay/mobile`** uses `happy-dom` and Testing Library for the `App`
+  component: empty state, validation, loading, API errors and recovery, deep
+  links, clipboard copy plus `execCommand` fallback/failure, and API/checkout
+  configuration errors or loopback fallbacks. A separate manifest test checks
+  `manifest.webmanifest` fields, every declared icon file and PNG dimensions,
+  the `index.html` manifest/icon links, and asserts that no service worker is
+  registered (the README documents that offline caching is intentionally off
+  so stale invoice data is never served).
+- **`@wpay/extension`** tests the popup and options pages in `happy-dom` with
+  mocked `chrome.storage`, `chrome.permissions`, clipboard and `fetch`, plus the
+  background context-menu and popup handoff. Manifest tests check MV3 entry
+  points, icon dimensions, exact `permissions`, optional per-origin host scopes,
+  that `docs/EXTENSION.md` documents every permission, and that `scripts/build.mjs`
+  produces a `dist/` containing the manifest, pages, scripts and icons without
+  missing references.
+
+Both suites run under `pnpm test` and `pnpm test:coverage` in the `javascript`
+CI job, and `pnpm test:suites` guards against empty suites.
 
 ### Playwright browser flow
 
@@ -249,33 +282,51 @@ pnpm exec playwright install --with-deps chromium firefox webkit
 pnpm test:browser
 ```
 
-Fourteen Chromium tests run in four projects, each against its own dev server
-built once by `tests/playwright/prepare.mjs` (mobile PWA and extension popup
-servers are used by the accessibility project):
+The Chromium suite runs in six projects against production builds created once
+by `tests/playwright/prepare.mjs`. The mobile PWA is served from `vite preview`
+(built with `VITE_API_URL` and `VITE_CHECKOUT_URL` set by the Playwright config)
+and the extension is served from its built `apps/extension/dist` directory.
 
-- **checkout** (5): the customer app with a mocked Freighter provider and mocked
-  API routes. A missing wallet is reported instead of paying, merchant details
-  and the fee split are shown before signing, a normal connect/sign/submit
-  sequence submits exactly one transaction and shows the confirmed hash with a
-  receipt and Explorer link, a `FAILED` submission surfaces an error without
-  marking the invoice paid, and `/landing` renders separately without replacing
-  checkout.
-- **merchant** (2): signs in, shows merchant status/fee/registry and API-backed
-  analytics, switches to the Payments tab and renders the payment row; a rejected
-  sign-in shows an error instead of an empty dashboard.
-- **admin** (2): signs in, shows health and indexer failure counts; a `USER`
-  account is refused operator access.
+- **checkout** (12): the customer app with a mocked Freighter provider and mocked
+  API routes, covering missing wallet handling, merchant/fee disclosure, QR
+  sharing, asset decimals/warnings, connect/sign/submit/confirm, failed and
+  ambiguous submissions, reload recovery, polling, payment-link redemption and
+  the separate landing page.
+- **merchant** (4): sign-in, merchant status/fee/registry and API-backed
+  analytics, paginated lists with retry and tab reset, and notification reads.
+- **admin** (6): sign-in, health/indexer failure counts, operator-role refusal,
+  every operator section at a narrow viewport, operator controls and staff
+  notification reads.
+- **mobile** (5): runs in a 360×800 mobile viewport against the production PWA
+  preview. Covers invoice lookup and clipboard copy, `execCommand` fallback when
+  the async clipboard rejects, lookup error recovery, the served manifest/icon
+  metadata, the absence of a service-worker registration, and malformed
+  `?invoice=` deep links without an API call. It also runs axe checks on the
+  shell, invoice result and validation error and asserts 44px touch targets.
+- **extension** (5): serves the built MV3 `dist` with mocked `chrome.storage`,
+  `chrome.permissions`, clipboard and API routes. Covers popup settings load,
+  lookup loading/result/copy feedback, exact-origin host permission request and
+  denial, origin validation and saving, 404/500 and clipboard failure states,
+  the options page, the built manifest/pages/scripts/icons, and axe checks on
+  the popup and options pages.
 - **a11y** (5): axe checks (`wcag2a`, `wcag2aa`, `wcag21a`, `wcag21aa`, failing
   on serious/critical with no allowlist) plus keyboard-only and touch-target
   tests for checkout, the merchant and admin dashboards (all tabs), the mobile
   PWA and the extension popup. See [ACCESSIBILITY.md](ACCESSIBILITY.md) for the
   covered states, contrast audit and manual screen-reader checklist.
 
-Measured 2026-12-16: 14 passed (2.2 min, Playwright 1.65 with the cached
-Chromium build). The CI `browser` job runs the same suite. These tests exercise
-the UI and wallet adapter contract; they do not load the real Freighter
-extension or submit to Testnet. Real screen-reader (VoiceOver/NVDA) smoke tests
-are still manual and have not been run in this environment.
+Run only the client smoke projects with:
+
+```bash
+pnpm exec playwright test --project=mobile --project=extension
+```
+
+Measured 2026-12-18 locally: 37 passed (1.4 min, Playwright 1.65 with
+Chromium). The CI `browser` job runs the full suite. These tests exercise the
+UI, manifest and wallet adapter contract with mocked APIs; they do not load the
+real Freighter extension or submit to Testnet. Real screen-reader
+(VoiceOver/NVDA) smoke tests are still manual and have not been run in this
+environment.
 
 ### Full-stack browser E2E
 

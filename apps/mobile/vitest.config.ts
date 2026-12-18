@@ -5,7 +5,7 @@ export default defineConfig({
   test: {
     coverage: coverageOptions({
       include: ["src/**/*.{ts,tsx}"],
-      thresholds: { lines: 57, functions: 84, branches: 81, statements: 57 },
+      thresholds: { lines: 94, functions: 94, branches: 90, statements: 94 },
     }),
   },
 });
