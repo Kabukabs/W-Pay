@@ -17,7 +17,9 @@ import { ApiTags } from "@nestjs/swagger";
 import { randomBytes } from "node:crypto";
 import {
   CreatePaymentLinkSchema,
+  PaymentLinkListQuerySchema,
   UpdatePaymentLinkSchema,
+  type PaymentLinkListQuery,
   type CreatePaymentLinkInput,
   type PaymentLinkRecord,
   type PublicInvoiceRecord,
@@ -344,17 +346,13 @@ export class PaymentLinksController {
     return this.links.create(user, input);
   }
 
-  @ApiRoute({"summary":"List payment links","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentLinkPage"})
+  @ApiRoute({"summary":"List payment links","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentLinkPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(PaymentLinkListQuerySchema)) query: PaymentLinkListQuery,
   ) {
-    return this.links.list(user, {
-      merchantId: query.merchantId,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.links.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a public payment link","description":"Public checkout view of an active or expired payment link.","public":true,"params":[{"name":"slug","description":"Payment link slug"}],"status":200,"response":"PublicPaymentLinkRecord","errors":[404]})

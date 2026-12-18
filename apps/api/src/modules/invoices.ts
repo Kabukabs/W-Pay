@@ -18,7 +18,9 @@ import { randomBytes } from "node:crypto";
 import {
   ConfirmPaymentSchema,
   CreateInvoiceSchema,
+  InvoiceListQuerySchema,
   PayInvoiceIntentSchema,
+  type InvoiceListQuery,
   type CreateInvoiceInput,
   type InvoiceRecord,
   type PayInvoiceIntentInput,
@@ -578,18 +580,13 @@ export class InvoicesController {
     return this.invoices.create(user, input);
   }
 
-  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage"})
+  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(InvoiceListQuerySchema)) query: InvoiceListQuery,
   ) {
-    return this.invoices.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.invoices.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a public checkout invoice","description":"Public checkout view by invoice number; no authentication required.","public":true,"params":[{"name":"number","description":"Human-readable invoice number"}],"status":200,"response":"PublicInvoiceRecord","errors":[404]})

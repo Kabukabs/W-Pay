@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   ForbiddenException,
@@ -11,7 +10,11 @@ import {
 } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
-import type { UserRole } from "@wpay/types";
+import {
+  AssetTokenSchema,
+  ResourceIdSchema,
+  type UserRole,
+} from "@wpay/types";
 import { CurrentUser, Roles, ZodPipe, type AuthUser } from "./common";
 import { SettlementAutomationService } from "./settlement.service";
 import { ApiRoute } from "./openapi";
@@ -19,9 +22,12 @@ import { ApiRoute } from "./openapi";
 const RunSchema = z.object({
   execute: z.boolean().optional(),
   force: z.boolean().optional(),
-});
+}).strict();
 
-const TokenSchema = z.string().regex(/^C[A-Z2-7]{55}$|^native$/);
+const ReconciliationQuerySchema = z.object({
+  merchantId: ResourceIdSchema.optional(),
+  token: AssetTokenSchema.optional(),
+}).strict();
 
 @ApiTags("settlements")
 @Controller("admin/settlements")
@@ -46,11 +52,14 @@ export class SettlementAutomationController {
     return this.settlement.run(body);
   }
 
-  @ApiRoute({"summary":"Get automatic settlement status","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items to return (1-200)","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}],"status":200,"response":"SettlementAutomationStatus"})
+  @ApiRoute({"summary":"Get automatic settlement status","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items to return (1-200)","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}],"status":200,"response":"SettlementAutomationStatus","errors":[400]})
   @Roles("OPERATOR" as UserRole)
   @Get("automation")
-  automation(@Query("limit") limit?: string) {
-    return this.settlement.automationStatus(Number(limit ?? 50));
+  automation(
+    @Query("limit", new ZodPipe(z.coerce.number().int().min(1).max(200).default(50)))
+    limit: number,
+  ) {
+    return this.settlement.automationStatus(limit);
   }
 
   @ApiRoute({"summary":"Get settlement reconciliation report","roles":["OPERATOR"],"query":[{"name":"merchantId","description":"Merchant scope"},{"name":"token","description":"Contract token id or native"}],"status":200,"response":"ReconciliationResult","errors":[400,404]})
@@ -58,13 +67,10 @@ export class SettlementAutomationController {
   @Get("reconciliation")
   reconciliation(
     @CurrentUser() user: AuthUser,
-    @Query("merchantId") merchantId?: string,
-    @Query("token") token?: string,
+    @Query(new ZodPipe(ReconciliationQuerySchema))
+    query: z.infer<typeof ReconciliationQuerySchema>,
   ) {
-    if (token && !TokenSchema.safeParse(token).success) {
-      throw new BadRequestException("token must be a contract id or native");
-    }
-    return this.settlement.reconciliation(user, { merchantId, token });
+    return this.settlement.reconciliation(user, query);
   }
 
   /** Clears the backoff after an operator has investigated a failed batch. */

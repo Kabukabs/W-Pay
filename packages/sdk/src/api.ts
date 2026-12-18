@@ -31,11 +31,15 @@ import type {
   TopUpSubscriptionInput,
   SubscriptionRecord,
   TransactionIntent,
+  SettlementBatchInput as SharedSettlementBatchInput,
+  TreasuryWithdrawInput,
   UpdateMerchantInput,
   UpdatePaymentLinkInput,
   WalletVerifyInput,
 } from "@wpay/types";
 import { HttpClient, type ApiClientOptions, type RequestOptions } from "./http";
+
+export type SettlementBatchInput = SharedSettlementBatchInput;
 
 export interface AuthSession {
   accessToken: string;
@@ -145,13 +149,6 @@ export interface SettlementBatchRecord extends SettlementBatchSummary {
   createdAt: string;
   executedAt: string | null;
   entries: SettlementEntryRecord[];
-}
-
-export interface SettlementBatchInput {
-  token: string;
-  periodStart: string;
-  periodEnd: string;
-  entries: Array<{ payee: string; amount: string; merchantId?: string }>;
 }
 
 export interface SettlementBatchCreatedResponse {
@@ -711,7 +708,7 @@ export class WPayApi {
      * Builds an unsigned treasury withdrawal intent. Requires ADMIN with a
      * linked Stellar wallet; the API never signs the transaction.
      */
-    withdrawIntent: (input: { token: string; to: string; amount: string }) =>
+    withdrawIntent: (input: TreasuryWithdrawInput) =>
       this.http.request<TransactionIntent>(
         "POST",
         "/v1/treasury/withdraw-intent",

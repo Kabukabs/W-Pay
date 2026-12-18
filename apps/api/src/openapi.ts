@@ -36,7 +36,8 @@ const STRING_I128: OpenApiSchema = {
 const POSITIVE_I128: OpenApiSchema = {
   type: "string",
   pattern: "^[1-9][0-9]*$",
-  description: "Positive i128 stroop amount encoded as a decimal string",
+  maxLength: 39,
+  description: "Positive i128 stroop amount encoded as a decimal string (at most 170141183460469231731687303715884105727)",
   example: "10000000",
 };
 
@@ -1041,7 +1042,15 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["paymentId", "amount", "reason"],
   ),
-  RejectRefundInput: object({ reason: { type: "string", maxLength: 128 } }),
+  RejectRefundInput: object({
+    reason: {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      pattern: "^[^\\u0000-\\u001F\\u007F]+$",
+      description: "Optional trimmed reason; control characters are not allowed",
+    },
+  }),
   CreatePlanInput: object(
     {
       merchantId: { type: "string", minLength: 1 },
@@ -1097,8 +1106,8 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
   ),
   WithdrawInput: object(
     {
-      token: { type: "string", minLength: 1 },
-      to: ADDRESS,
+      token: CONTRACT_ADDRESS,
+      to: ACCOUNT_ADDRESS,
       amount: POSITIVE_I128,
     },
     ["token", "to", "amount"],

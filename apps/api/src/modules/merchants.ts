@@ -15,9 +15,11 @@ import {
 import { ApiTags } from "@nestjs/swagger";
 import {
   CreateMerchantSchema,
+  MerchantListQuerySchema,
   UpdateMerchantSchema,
   UpdateMerchantSettlementSchema,
   type CreateMerchantInput,
+  type MerchantListQuery,
   type MerchantRecord,
   type TransactionIntent,
   type UpdateMerchantInput,
@@ -266,17 +268,13 @@ export class MerchantsController {
     return this.merchants.create(user, input);
   }
 
-  @ApiRoute({"summary":"List merchants","query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage"})
+  @ApiRoute({"summary":"List merchants","query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(MerchantListQuerySchema)) query: MerchantListQuery,
   ): Promise<{ items: MerchantRecord[]; nextCursor: string | null }> {
-    return this.merchants.list(user, {
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.merchants.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a merchant by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"MerchantRecord","errors":[404]})

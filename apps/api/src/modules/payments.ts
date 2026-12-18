@@ -17,6 +17,8 @@ import { ApiTags } from "@nestjs/swagger";
 import {
   ConfirmPaymentSchema,
   CreatePaymentSchema,
+  PaymentListQuerySchema,
+  type PaymentListQuery,
   type CreatePaymentInput,
   type PaymentRecord,
   type TransactionIntent,
@@ -473,18 +475,13 @@ export class PaymentsController {
     return this.payments.create(user, input, idempotencyKey);
   }
 
-  @ApiRoute({"summary":"List payments","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["PENDING","SETTLED","PARTIALLY_REFUNDED","REFUNDED","FAILED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentPage"})
+  @ApiRoute({"summary":"List payments","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["PENDING","SETTLED","PARTIALLY_REFUNDED","REFUNDED","FAILED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(PaymentListQuerySchema)) query: PaymentListQuery,
   ) {
-    return this.payments.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.payments.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a payment by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"PaymentRecord","errors":[404]})

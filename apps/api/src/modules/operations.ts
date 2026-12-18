@@ -16,19 +16,31 @@ import { ApiTags } from "@nestjs/swagger";
 import {
   CreateEscrowSchema,
   CreatePlanSchema,
+  EscrowResolveSchema,
+  EscrowListQuerySchema,
+  RejectRefundSchema,
+  RefundListQuerySchema,
   RequestRefundSchema,
   SubscribeSchema,
+  SubscriptionListQuerySchema,
+  SubscriptionPlanListQuerySchema,
   TopUpSubscriptionSchema,
   type CreateEscrowInput,
   type EscrowAction,
+  type EscrowListQuery,
   type EscrowParticipantRole,
+  type EscrowResolveInput,
   type CreatePlanInput,
   type EscrowRecord,
   type RefundRecord,
+  type RejectRefundInput,
+  type RefundListQuery,
   type RequestRefundInput,
   type SubscribeInput,
   type TopUpSubscriptionInput,
   type SubscriptionPlanRecord,
+  type SubscriptionListQuery,
+  type SubscriptionPlanListQuery,
   type SubscriptionRecord,
   type TransactionIntent,
 } from "@wpay/types";
@@ -349,18 +361,13 @@ export class EscrowsController {
     return this.escrows.create(user, input);
   }
 
-  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
+  @ApiRoute({"summary":"List escrows","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"status","description":"Escrow status filter","schema":{"type":"string","enum":["CREATED","FUNDED","RELEASED","REFUNDED","DISPUTED","RESOLVED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"EscrowPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(EscrowListQuerySchema)) query: EscrowListQuery,
   ) {
-    return this.escrows.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.escrows.list(user, query);
   }
 
   @ApiRoute({"summary":"Get an escrow by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"EscrowRecord","errors":[404]})
@@ -392,7 +399,7 @@ export class EscrowsController {
   resolve(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { releaseToPayee?: boolean },
+    @Body(new ZodPipe(EscrowResolveSchema)) body: EscrowResolveInput,
   ) {
     return this.escrows.action(user, id, "resolve", body.releaseToPayee ?? true);
   }
@@ -733,18 +740,13 @@ export class RefundsController {
     return this.refunds.request(user, input);
   }
 
-  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
+  @ApiRoute({"summary":"List refunds","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"status","description":"Refund status filter","schema":{"type":"string","enum":["PENDING","APPROVED","REJECTED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"RefundPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(RefundListQuerySchema)) query: RefundListQuery,
   ) {
-    return this.refunds.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.refunds.list(user, query);
   }
 
   @ApiRoute({"summary":"Get an escrow by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"EscrowRecord","errors":[404]})
@@ -771,12 +773,12 @@ export class RefundsController {
     return this.refunds.approveTransaction(user, id);
   }
 
-  @ApiRoute({"summary":"Reject a refund","params":[{"name":"id","description":"Resource identifier"}],"body":"RejectRefundInput","status":201,"response":"RefundRecord","errors":[403,404,409]})
+  @ApiRoute({"summary":"Reject a refund","params":[{"name":"id","description":"Resource identifier"}],"body":"RejectRefundInput","status":201,"response":"RefundRecord","errors":[400,403,404,409]})
   @Post(":id/reject")
   reject(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { reason?: string },
+    @Body(new ZodPipe(RejectRefundSchema)) body: RejectRefundInput,
   ) {
     return this.refunds.reject(user, id, body.reason ?? "no reason given");
   }
@@ -1036,12 +1038,8 @@ export class SubscriptionsController {
 
   @ApiRoute({"summary":"List subscription plans for a merchant","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPlanPage","errors":[400]})
   @Get("plans")
-  listPlans(@Query() query: { merchantId?: string; limit?: string; cursor?: string }) {
-    if (!query.merchantId) throw new BadRequestException("merchantId is required");
-    return this.subscriptions.listPlans(query.merchantId, {
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+  listPlans(@Query(new ZodPipe(SubscriptionPlanListQuerySchema)) query: SubscriptionPlanListQuery) {
+    return this.subscriptions.listPlans(query.merchantId, query);
   }
 
   @ApiRoute({"summary":"Subscribe to a plan","description":"Creates a prepaid subscription and returns the optional wallet transaction intent. The authenticated linked wallet must match subscriber.","body":"SubscribeInput","status":201,"response":"SubscribeResponse","errors":[400,403,404,409,503]})
@@ -1053,18 +1051,13 @@ export class SubscriptionsController {
     return this.subscriptions.subscribe(user, input);
   }
 
-  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
+  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; subscriber?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(SubscriptionListQuerySchema)) query: SubscriptionListQuery,
   ) {
-    return this.subscriptions.list(user, {
-      merchantId: query.merchantId,
-      subscriber: query.subscriber,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.subscriptions.list(user, query);
   }
 
   @ApiRoute({"summary":"Build a subscription cancellation intent","description":"Only the authenticated wallet of the subscriber can build this intent.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[400,403,404,409,503]})

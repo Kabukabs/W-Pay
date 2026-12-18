@@ -18,10 +18,20 @@ import { ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 import { z } from "zod";
 import {
+  AuditLogListQuerySchema,
+  MerchantListQuerySchema,
+  NotificationListQuerySchema,
+  ResourceIdSchema,
   I128_MAX,
-  PositiveAmountSchema,
+  SettlementBatchSchema,
+  SettlementListQuerySchema,
+  SettlementLinkInputSchema,
   SETTLEMENT_MAX_ENTRIES,
   SETTLEMENT_MAX_PERIOD_SECS,
+  TreasuryWithdrawSchema,
+  type SettlementBatchInput,
+  type SettlementLinkInput,
+  type TreasuryWithdrawInput,
   type TransactionIntent,
   type UserRole,
 } from "@wpay/types";
@@ -353,8 +363,10 @@ export class AnalyticsController {
 
   @ApiRoute({"summary":"Get 30-day analytics overview","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"}],"status":200,"response":"AnalyticsOverview","errors":[400,404]})
   @Get("overview")
-  overview(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId: string) {
-    if (!merchantId) throw new BadRequestException("merchantId is required");
+  overview(
+    @CurrentUser() user: AuthUser,
+    @Query("merchantId", new ZodPipe(ResourceIdSchema)) merchantId: string,
+  ) {
     return this.analytics.overview(user, merchantId);
   }
 }
@@ -402,12 +414,7 @@ export class PlatformService {
 
   async createSettlementBatch(
     user: AuthUser,
-    input: {
-      token: string;
-      periodStart: string;
-      periodEnd: string;
-      entries: { payee: string; amount: string; merchantId?: string }[];
-    },
+    input: SettlementBatchInput,
   ) {
     if (!user.stellarAddress) {
       throw new BadRequestException("an operator wallet address is required to open a settlement window");
@@ -792,26 +799,24 @@ export class PlatformService {
   }
 }
 
-const WithdrawSchema = z.object({
-  token: z.string().min(1),
-  to: z.string().min(1),
-  amount: z.string().regex(/^\d+$/),
-});
-
 const ApiKeySchema = z.object({
   name: z.string().min(1).max(60),
-  merchantId: z.string().optional(),
+  merchantId: ResourceIdSchema.optional(),
 });
+
+const MerchantScopeQuerySchema = z.object({
+  merchantId: ResourceIdSchema.optional(),
+}).strict();
 
 @ApiTags("treasury")
 @Controller("treasury")
 export class TreasuryController {
   constructor(private readonly platform: PlatformService) {}
 
-  @ApiRoute({"summary":"Get treasury overview","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":200,"response":"TreasuryOverview","errors":[404]})
+  @ApiRoute({"summary":"Get treasury overview","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":200,"response":"TreasuryOverview","errors":[400,404]})
   @Get("overview")
-  overview(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId?: string) {
-    return this.platform.treasuryOverview(user, merchantId);
+  overview(@CurrentUser() user: AuthUser, @Query(new ZodPipe(MerchantScopeQuerySchema)) query: z.infer<typeof MerchantScopeQuerySchema>) {
+    return this.platform.treasuryOverview(user, query.merchantId);
   }
 
   @ApiRoute({"summary":"Build an admin treasury withdrawal intent","roles":["ADMIN"],"body":"WithdrawInput","status":201,"response":"TransactionIntent","errors":[400,404,503]})
@@ -819,7 +824,7 @@ export class TreasuryController {
   @Post("withdraw-intent")
   withdraw(
     @CurrentUser() user: AuthUser,
-    @Body(new ZodPipe(WithdrawSchema)) body: { token: string; to: string; amount: string },
+    @Body(new ZodPipe(TreasuryWithdrawSchema)) body: TreasuryWithdrawInput,
   ) {
     return this.platform.withdrawIntent(user, body);
   }
@@ -857,46 +862,24 @@ function settlementWindowRecord(row: {
   };
 }
 
-const SettlementBatchSchema = z.object({
-  token: z.string().regex(/^C[A-Z2-7]{55}$/),
-  periodStart: z.string().datetime(),
-  periodEnd: z.string().datetime(),
-  entries: z
-    .array(
-      z.object({
-        payee: z.string().regex(/^G[A-Z2-7]{55}$/),
-        amount: PositiveAmountSchema,
-        merchantId: z.string().optional(),
-      }),
-    )
-    .min(1)
-    .max(SETTLEMENT_MAX_ENTRIES),
-});
-
-const SettlementLinkSchema = z.object({ windowId: z.string().regex(/^[1-9][0-9]*$/) });
-
 @ApiTags("settlements")
 @Controller("settlements")
 export class SettlementsController {
   constructor(private readonly platform: PlatformService) {}
 
-  @ApiRoute({"summary":"List settlement batches","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"SettlementWindowPage"})
+  @ApiRoute({"summary":"List settlement batches","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"SettlementWindowPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(SettlementListQuerySchema)) query: z.infer<typeof SettlementListQuerySchema>,
   ) {
-    return this.platform.settlements(user, {
-      merchantId: query.merchantId,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.platform.settlements(user, query);
   }
 
   @ApiRoute({"summary":"Create a settlement batch","roles":["OPERATOR"],"body":"SettlementBatchInput","status":201,"response":"SettlementBatchCreatedResponse","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post("batches")
-  createBatch(@CurrentUser() user: AuthUser, @Body(new ZodPipe(SettlementBatchSchema)) body: z.infer<typeof SettlementBatchSchema>) {
+  createBatch(@CurrentUser() user: AuthUser, @Body(new ZodPipe(SettlementBatchSchema)) body: SettlementBatchInput) {
     return this.platform.createSettlementBatch(user, body);
   }
 
@@ -914,7 +897,7 @@ export class SettlementsController {
   link(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body(new ZodPipe(SettlementLinkSchema)) body: { windowId: string },
+    @Body(new ZodPipe(SettlementLinkInputSchema)) body: SettlementLinkInput,
   ) {
     return this.platform.linkSettlementWindow(user, id, body.windowId);
   }
@@ -974,33 +957,22 @@ export class ApiKeysController {
 export class NotificationsController {
   constructor(private readonly platform: PlatformService) {}
 
-  @ApiRoute({"summary":"List notifications","query":[{"name":"merchantId","description":"Merchant scope"},{"name":"unreadOnly","description":"Return only unread notifications (true/1)","schema":{"type":"string","enum":["true","false","1","0"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"NotificationPage"})
+  @ApiRoute({"summary":"List notifications","query":[{"name":"merchantId","description":"Merchant scope"},{"name":"unreadOnly","description":"Return only unread notifications (true/false/1/0)","schema":{"type":"string","enum":["true","false","1","0"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"NotificationPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query()
-    query: {
-      merchantId?: string;
-      unreadOnly?: string;
-      limit?: string;
-      cursor?: string;
-    },
+    @Query(new ZodPipe(NotificationListQuerySchema)) query: z.infer<typeof NotificationListQuerySchema>,
   ) {
-    return this.platform.notifications(user, {
-      merchantId: query.merchantId,
-      unreadOnly: query.unreadOnly === "true" || query.unreadOnly === "1",
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.platform.notifications(user, query);
   }
 
-  @ApiRoute({"summary":"Mark notifications as read","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":201,"response":"ReadResponse"})
+  @ApiRoute({"summary":"Mark notifications as read","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":201,"response":"ReadResponse","errors":[400]})
   @Post("read-all")
   async readAll(
     @CurrentUser() user: AuthUser,
-    @Query("merchantId") merchantId?: string,
+    @Query(new ZodPipe(MerchantScopeQuerySchema)) query: z.infer<typeof MerchantScopeQuerySchema>,
   ) {
-    return this.platform.markAllRead(user, { merchantId });
+    return this.platform.markAllRead(user, query);
   }
 
   @ApiRoute({"summary":"Mark one notification read","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MarkReadResponse","errors":[404]})
@@ -1061,16 +1033,11 @@ export class AdminController {
     return this.platform.unpauseAll(user);
   }
 
-  @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage"})
+  @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage","errors":[400]})
   @Roles("OPERATOR" as UserRole)
   @Get("audit-logs")
-  auditLogs(@Query() query: { limit?: string; action?: string; entity?: string; cursor?: string }) {
-    return this.audit.list({
-      limit: query.limit ? Number(query.limit) : undefined,
-      action: query.action,
-      entity: query.entity,
-      cursor: query.cursor,
-    });
+  auditLogs(@Query(new ZodPipe(AuditLogListQuerySchema)) query: z.infer<typeof AuditLogListQuerySchema>) {
+    return this.audit.list(query);
   }
 
   @ApiRoute({"summary":"Get indexer checkpoint and failure status","roles":["OPERATOR"],"status":200,"response":"IndexerStatusResponse"})
@@ -1109,8 +1076,10 @@ export class AdminController {
   @ApiRoute({"summary":"List unresolved indexer failures","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum failures to return (1-200)","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}],"status":200,"response":"IndexerFailurePage"})
   @Roles("OPERATOR" as UserRole)
   @Get("indexer/failures")
-  async indexerFailures(@Query("limit") limit?: string) {
-    const take = Math.min(Math.max(Number(limit ?? 50), 1), 200);
+  async indexerFailures(
+    @Query("limit", new ZodPipe(z.coerce.number().int().min(1).max(200).default(50)))
+    take: number,
+  ) {
     const rows = await this.prisma.indexerFailure.findMany({
       where: { resolvedAt: null },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -1188,13 +1157,13 @@ export class AdminController {
     return this.indexer().consistency();
   }
 
-  @ApiRoute({"summary":"List merchants for staff","roles":["OPERATOR"],"query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage"})
+  @ApiRoute({"summary":"List merchants for staff","roles":["OPERATOR"],"query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage","errors":[400]})
   @Roles("OPERATOR" as UserRole)
   @Get("merchants")
   async merchants(
-    @Query() query: { status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(MerchantListQuerySchema)) query: z.infer<typeof MerchantListQuerySchema>,
   ) {
-    const limit = clampPageSize(query.limit ? Number(query.limit) : undefined);
+    const limit = clampPageSize(query.limit);
     const rows = await this.prisma.merchant.findMany({
       where: query.status ? { status: query.status as never } : {},
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
