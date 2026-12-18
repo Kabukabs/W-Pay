@@ -1,3 +1,70 @@
+{{/*
+Fail closed on reference placeholders. The chart defaults deliberately use a
+configuration-required.invalid sentinel so an unconfigured production render is
+rejected here instead of shipping an API that refuses to boot. The sample
+values-production.yaml uses *.wpay.test hosts that pass validation but must be
+replaced with real public HTTPS origins before syncing.
+*/}}
+{{- $placeholderPatterns := list "example" "localhost" "127.0.0.1" "0.0.0.0" "configuration-required.invalid" -}}
+{{- range $key := list "API_PUBLIC_URL" "WEB_PUBLIC_URL" -}}
+{{- $value := index $.Values.config $key | default "" | toString -}}
+{{- $parsed := urlParse $value -}}
+{{- if ne $parsed.scheme "https" -}}
+{{- fail (printf "config.%s must be a public https origin in production (got %q)" $key $value) -}}
+{{- end -}}
+{{- $host := $parsed.hostname | lower -}}
+{{- range $pattern := $placeholderPatterns -}}
+{{- if or (eq $host $pattern) (hasSuffix (printf ".%s" $pattern) $host) -}}
+{{- fail (printf "config.%s still uses placeholder host %q; supply real hosts" $key $host) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $cors := index .Values.config "CORS_ORIGINS" | default "" | toString -}}
+{{- if not (trim $cors) -}}
+{{- fail "config.CORS_ORIGINS must list every browser https origin" -}}
+{{- end -}}
+{{- range trim $cors | splitList "," -}}
+{{- $origin := trim . -}}
+{{- $parsed := urlParse $origin -}}
+{{- if ne $parsed.scheme "https" -}}
+{{- fail (printf "config.CORS_ORIGINS entry %q must use https" $origin) -}}
+{{- end -}}
+{{- $host := $parsed.hostname | lower -}}
+{{- range $pattern := $placeholderPatterns -}}
+{{- if or (eq $host $pattern) (hasSuffix (printf ".%s" $pattern) $host) -}}
+{{- fail (printf "config.CORS_ORIGINS still uses placeholder host %q; supply real browser origins" $host) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if hasPrefix "ghcr.io/example" (.Values.image.registry | default "" | lower) -}}
+{{- fail "image.registry still uses a placeholder registry" -}}
+{{- end -}}
+{{- if .Values.ingress.enabled -}}
+{{- range $key := list "apiHost" "webHost" -}}
+{{- $host := index $.Values.ingress $key | default "" | lower -}}
+{{- if not $host -}}
+{{- fail (printf "ingress.%s is required when ingress is enabled" $key) -}}
+{{- end -}}
+{{- range $pattern := $placeholderPatterns -}}
+{{- if or (eq $host $pattern) (hasSuffix (printf ".%s" $pattern) $host) -}}
+{{- fail (printf "ingress.%s still uses placeholder host %q; supply real hosts" $key $host) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $name, $dashboard := .Values.dashboards -}}
+{{- if $dashboard.enabled -}}
+{{- $host := index $dashboard "host" | default "" | lower -}}
+{{- if not $host -}}
+{{- fail (printf "dashboards.%s.host is required when enabled" $name) -}}
+{{- end -}}
+{{- range $pattern := $placeholderPatterns -}}
+{{- if or (eq $host $pattern) (hasSuffix (printf ".%s" $pattern) $host) -}}
+{{- fail (printf "dashboards.%s.host still uses placeholder host %q; supply a real browser origin" $name $host) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

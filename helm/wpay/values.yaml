@@ -1,5 +1,5 @@
 image:
-  registry: ghcr.io/example
+  registry: ghcr.io/win-pay
   tag: latest
   # Optional per-image digests (e.g. api: sha256:...). A digest takes precedence
   # over tag for that image, so the deploy workflow can pin immutable releases.
@@ -32,12 +32,13 @@ web:
   livenessProbe: { initialDelaySeconds: 30, periodSeconds: 20, failureThreshold: 3 }
 
 # Off by default so an upgrade does not add workloads or hosts by itself.
+# Frontend images must be built with the public API URL baked in at build time.
 dashboards:
   merchant-dashboard:
     enabled: false
     replicas: 1
     port: 3000
-    host: merchant.wpay.example
+    host: merchant.configuration-required.invalid
     resources:
       requests: { cpu: 50m, memory: 192Mi }
       limits: { cpu: 500m, memory: 512Mi }
@@ -45,23 +46,26 @@ dashboards:
     enabled: false
     replicas: 1
     port: 3000
-    host: admin.wpay.example
+    host: admin.configuration-required.invalid
     resources:
       requests: { cpu: 50m, memory: 192Mi }
       limits: { cpu: 500m, memory: 512Mi }
 
+# Deliberate sentinel defaults: the chart fails closed until operators supply
+# real public HTTPS origins. values-production.yaml is a documented sample for
+# the Argo CD Application and must also be replaced with real hosts.
 config:
   STELLAR_NETWORK: testnet
-  API_PUBLIC_URL: https://api.wpay.example
-  WEB_PUBLIC_URL: https://pay.wpay.example
-  CORS_ORIGINS: https://pay.wpay.example,https://merchant.wpay.example,https://admin.wpay.example
+  API_PUBLIC_URL: https://api.configuration-required.invalid
+  WEB_PUBLIC_URL: https://pay.configuration-required.invalid
+  CORS_ORIGINS: https://pay.configuration-required.invalid,https://merchant.configuration-required.invalid,https://admin.configuration-required.invalid
   TRUST_PROXY: "1"
 
 ingress:
   enabled: true
   className: nginx
-  apiHost: api.wpay.example
-  webHost: pay.wpay.example
+  apiHost: api.configuration-required.invalid
+  webHost: pay.configuration-required.invalid
 
 existingSecret: wpay-secrets
 

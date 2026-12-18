@@ -1,12 +1,15 @@
 # Generic Next.js image for web, merchant-dashboard and admin-dashboard.
 # Build with: --build-arg APP=web|merchant-dashboard|admin-dashboard
+# and --build-arg NEXT_PUBLIC_API_URL=<public API origin>. The URL is inlined
+# by next build; runtime environment variables cannot change the browser bundle.
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS base
 RUN corepack enable && corepack prepare pnpm@12.16.1 --activate
 WORKDIR /repo
 
 FROM base AS build
 ARG APP=web
-ARG NEXT_PUBLIC_API_URL=http://localhost:4000
+ARG NEXT_PUBLIC_API_URL
+RUN test -n "$NEXT_PUBLIC_API_URL" || { echo "NEXT_PUBLIC_API_URL build argument is required"; exit 1; }
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./

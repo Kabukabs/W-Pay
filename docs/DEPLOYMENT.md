@@ -221,8 +221,21 @@ Gates, in order, all fail closed before any later job runs:
 docker build -f infra/docker/api.Dockerfile -t ghcr.io/<org>/wpay-api:<sha> .
 docker build -f infra/docker/indexer.Dockerfile -t ghcr.io/<org>/wpay-indexer:<sha> .
 docker build -f infra/docker/next.Dockerfile --build-arg APP=web \
-  --build-arg NEXT_PUBLIC_API_URL=https://api.example.com -t ghcr.io/<org>/wpay-web:<sha> .
+  --build-arg NEXT_PUBLIC_API_URL=https://api.<your-domain> \
+  -t ghcr.io/<org>/wpay-web:<sha> .
+docker build -f infra/docker/next.Dockerfile --build-arg APP=merchant-dashboard \
+  --build-arg NEXT_PUBLIC_API_URL=https://api.<your-domain> \
+  -t ghcr.io/<org>/wpay-merchant-dashboard:<sha> .
+docker build -f infra/docker/next.Dockerfile --build-arg APP=admin-dashboard \
+  --build-arg NEXT_PUBLIC_API_URL=https://api.<your-domain> \
+  -t ghcr.io/<org>/wpay-admin-dashboard:<sha> .
 ```
+
+`NEXT_PUBLIC_API_URL` must be present at `next build` time: Next.js inlines it
+into the browser bundle, and setting it later on a container has no effect. The
+Dockerfile fails the build when the argument is missing. Use the same public
+API origin that the API will use for `API_PUBLIC_URL`; every browser origin
+that loads the apps must be listed in `CORS_ORIGINS`.
 
 The deploy workflow builds and pushes these tagged with the full commit SHA,
 attaches build provenance and SBOM attestations, signs them keylessly, verifies
@@ -276,8 +289,10 @@ kubectl -n wpay create secret generic wpay-secrets \
   --from-literal=JWT_SECRET="$(openssl rand -hex 32)"
 helm upgrade --install wpay helm/wpay -n wpay \
   --set image.registry=ghcr.io/<org> --set image.tag=<sha> \
-  --set config.API_PUBLIC_URL=https://api.example.com \
-  --set config.WEB_PUBLIC_URL=https://pay.example.com
+  --set config.API_PUBLIC_URL=https://api.<your-domain> \
+  --set config.WEB_PUBLIC_URL=https://pay.<your-domain> \
+  --set config.CORS_ORIGINS=https://pay.<your-domain>,https://merchant.<your-domain> \
+  --set ingress.apiHost=api.<your-domain> --set ingress.webHost=pay.<your-domain>
 ```
 
 For an immutable deploy, set a digest per image (it takes precedence over the
@@ -289,14 +304,28 @@ helm upgrade --install wpay helm/wpay -n wpay \
   --set image.digests.api=sha256:<digest> \
   --set image.digests.indexer=sha256:<digest> \
   --set image.digests.web=sha256:<digest> \
-  --set config.API_PUBLIC_URL=https://api.example.com \
-  --set config.WEB_PUBLIC_URL=https://pay.example.com
+  --set config.API_PUBLIC_URL=https://api.<your-domain> \
+  --set config.WEB_PUBLIC_URL=https://pay.<your-domain> \
+  --set config.CORS_ORIGINS=https://pay.<your-domain>,https://merchant.<your-domain> \
+  --set ingress.apiHost=api.<your-domain> --set ingress.webHost=pay.<your-domain>
 ```
 
 The deploy workflow writes a values file with `image.digests` for all five
 images and passes it with `--values`; it does not rely on mutable tags.
 
-`k8s/` contains plain manifests if Helm is not used; they are equivalent.
+The chart defaults are deliberate `configuration-required.invalid` sentinels:
+`helm lint` and `helm template` fail until real hosts are supplied, so a
+half-configured release cannot be rendered. `helm/wpay/values-production.yaml`
+is the documented sample values file referenced by
+`gitops/apps/wpay-api.yaml`; its `*.wpay.test` hosts exist only so the example
+renders and boots in a smoke test. Replace them with real public HTTPS origins
+before syncing the Argo CD Application.
+
+`k8s/` contains plain manifests if Helm is not used, but they are not drop-in
+equivalents: replace the sample `*.wpay.test` hosts in `configmap.yaml` and
+`ingress.yaml`, pin the images to a signed release, and build the frontend
+images with the `--build-arg NEXT_PUBLIC_API_URL=<public API origin>` shown
+above. No `NEXT_PUBLIC_API_URL` is injected at runtime.
 
 ### Merchant and admin dashboards on Kubernetes
 
@@ -309,12 +338,13 @@ deploy one, set `enabled: true` and its `host` under `dashboards` in
 dashboards:
   merchant-dashboard:
     enabled: true
-    host: merchant.example.com
+    host: merchant.<your-domain>
 ```
 
-`NEXT_PUBLIC_API_URL` is compiled in from the `API_PUBLIC_URL` variable when the
-image is built, and the dashboard origin must be listed in `CORS_ORIGINS`. The
-raw `k8s/` manifests do not include the dashboards.
+`NEXT_PUBLIC_API_URL` is compiled into each dashboard image at build time (see
+the commands above), and the dashboard origin must be listed in
+`CORS_ORIGINS`. Setting it as a runtime environment variable on the Deployment
+is unsupported. The raw `k8s/` manifests do not include the dashboards.
 
 ## 5. Post-deploy verification
 
@@ -322,13 +352,13 @@ The deploy workflow runs `node scripts/smoke-deploy.mjs`, which requires
 readiness (`200` with `ready: true`), `/v1/assets` to answer `200`, and the
 settlement automation route to refuse anonymous callers with `401` or `403`. A
 `404` means an older build is still serving. Run it by hand against any origin
-with `node scripts/smoke-deploy.mjs https://api.example.com`. It does not yet
+with `node scripts/smoke-deploy.mjs https://api.<your-domain>`. It does not yet
 check a build identifier or the frontends.
 
 ```bash
-curl https://api.example.com/v1/health
-curl https://api.example.com/v1/health/ready
-curl https://api.example.com/v1/health/metrics | head
+curl https://api.<your-domain>/v1/health
+curl https://api.<your-domain>/v1/health/ready
+curl https://api.<your-domain>/v1/health/metrics | head
 ```
 
 Expected: `/v1/health` returns `database: "up"`, `soroban: "up"` (the API calls
@@ -349,9 +379,9 @@ series after this code is deployed; the 2026-11-22 hosted build does not.
 Operator checks:
 
 ```bash
-curl -H "Authorization: Bearer <admin-jwt>" https://api.example.com/v1/admin/indexer/status
-curl -H "Authorization: Bearer <admin-jwt>" https://api.example.com/v1/admin/indexer/failures
-curl -H "Authorization: Bearer <admin-jwt>" https://api.example.com/v1/admin/indexer/consistency
+curl -H "Authorization: Bearer <admin-jwt>" https://api.<your-domain>/v1/admin/indexer/status
+curl -H "Authorization: Bearer <admin-jwt>" https://api.<your-domain>/v1/admin/indexer/failures
+curl -H "Authorization: Bearer <admin-jwt>" https://api.<your-domain>/v1/admin/indexer/consistency
 ```
 
 Indexer unresolved failures also appear in its `/health` (`degraded`) and

@@ -18,7 +18,7 @@ spec:
         runAsUser: 1000
       containers:
         - name: indexer
-          image: ghcr.io/example/wpay-indexer:latest
+          image: ghcr.io/win-pay/wpay-indexer:latest
           ports:
             - containerPort: 4100
           envFrom:

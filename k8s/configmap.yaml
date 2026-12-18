@@ -1,3 +1,7 @@
+# Sample production configuration for the reference manifests. The *.wpay.test
+# origins are documentation-only examples that pass the API's production host
+# check; replace all three values with your real public HTTPS origins before
+# applying. Browser frontends are configured at image build time, not here.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -7,9 +11,9 @@ data:
   NODE_ENV: production
   STELLAR_NETWORK: testnet
   API_PORT: "4000"
-  API_PUBLIC_URL: https://api.wpay.example
-  WEB_PUBLIC_URL: https://pay.wpay.example
-  CORS_ORIGINS: https://pay.wpay.example,https://merchant.wpay.example,https://admin.wpay.example
+  API_PUBLIC_URL: https://api.wpay.test
+  WEB_PUBLIC_URL: https://pay.wpay.test
+  CORS_ORIGINS: https://pay.wpay.test,https://merchant.wpay.test,https://admin.wpay.test
   TRUST_PROXY: "1"
   INDEXER_PORT: "4100"
   LOG_LEVEL: info
