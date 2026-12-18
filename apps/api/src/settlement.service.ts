@@ -415,6 +415,7 @@ export class SettlementAutomationService {
     const due = await this.prisma.settlementWindow.findMany({
       where: {
         auto: true,
+        autoRetryable: true,
         status: { in: ["OPEN", "CLOSED"] },
         OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
       },
@@ -432,6 +433,7 @@ export class SettlementAutomationService {
       const claimed = await this.prisma.settlementWindow.updateMany({
         where: {
           id: window.id,
+          autoRetryable: true,
           OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
         },
         data: {
@@ -465,6 +467,7 @@ export class SettlementAutomationService {
             executedAt: executedNow ? (window.executedAt ?? now) : window.executedAt,
             attempts: 0,
             lastError: null,
+            autoRetryable: true,
             nextAttemptAt: executedNow
               ? null
               : new Date(now.getTime() + this.settings.retryMinutes * 60_000),
@@ -490,6 +493,7 @@ export class SettlementAutomationService {
           where: { id: window.id },
           data: {
             lastError: message.slice(0, 2_000),
+            autoRetryable: retryable,
             nextAttemptAt: retryable ? new Date(now.getTime() + delayMinutes * 60_000) : null,
             alertedAt: window.alertedAt ?? now,
           },
@@ -508,6 +512,30 @@ export class SettlementAutomationService {
     }
 
     return { attempted, executed, pending, failed };
+  }
+
+  /**
+   * Re-enables automatic retries for a settlement window that previously hit a
+   * non-retryable terminal error, after an operator resolves the root cause (#124).
+   */
+  async retryTerminalWindow(
+    windowId: string,
+    actor: Parameters<AuditService["record"]>[0],
+  ) {
+    const updated = await this.prisma.settlementWindow.update({
+      where: { id: windowId },
+      data: {
+        autoRetryable: true,
+        nextAttemptAt: null,
+        attempts: 0,
+        lastError: null,
+        alertedAt: null,
+      },
+    });
+    await this.audit.record(actor, "settlement.auto.retry_reset", "SettlementWindow", windowId, {
+      status: updated.status,
+    });
+    return updated;
   }
 
   private async alertDelayed(now: Date): Promise<number> {

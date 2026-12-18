@@ -81,6 +81,19 @@ export interface ConsistencyReport {
     oldestUnresolvedAt: string | null;
     maxAttempts: number;
   };
+  gaps: {
+    unresolved: number;
+    oldestDetectedAt: string | null;
+    items: {
+      id: string;
+      contractId: string;
+      requestedStartLedger: number;
+      retainedOldestLedger: number;
+      retainedLatestLedger: number;
+      reason: string;
+      detectedAt: string;
+    }[];
+  };
   invariants: {
     settledWithoutContractLink: number;
     paidInvoicesWithoutPayment: number;
@@ -297,10 +310,10 @@ export class Indexer {
           `${contractId}: cursor ${checkpoint.cursor} rejected (${describeError(error)}); resuming from ledger ${startLedger}`,
         );
         usedCursor = false;
-        response = await this.fetchFromLedger(startLedger, filters);
+        response = await this.fetchFromLedger(contractId, startLedger, filters);
       }
     } else {
-      response = await this.fetchFromLedger(startLedger, filters);
+      response = await this.fetchFromLedger(contractId, startLedger, filters);
     }
 
     const events = response.events ?? [];
@@ -472,6 +485,7 @@ export class Indexer {
    * retained ledger keeps the indexer making progress instead of erroring.
    */
   private async fetchFromLedger(
+    contractId: string,
     startLedger: number,
     filters: rpc.Api.EventFilter[],
   ): Promise<rpc.Api.GetEventsResponse> {
@@ -480,15 +494,51 @@ export class Indexer {
     } catch (error) {
       const range = retainedLedgerRange(describeError(error));
       if (!range || range.oldest <= startLedger) throw error;
-      this.log(
-        `startLedger ${startLedger} is outside the retained range ${range.oldest}-${range.latest}; resuming from ${range.oldest}`,
-      );
+      const reason = `startLedger ${startLedger} is outside the retained range ${range.oldest}-${range.latest}; resumed from ${range.oldest}`;
+      this.log(`${contractId}: ${reason}`);
+      const gapModel =
+        "indexerGap" in this.prisma && this.prisma.indexerGap ? this.prisma.indexerGap : undefined;
+      if (gapModel) {
+        await gapModel.upsert({
+          where: {
+            contractId_requestedStartLedger_retainedOldestLedger: {
+              contractId,
+              requestedStartLedger: startLedger,
+              retainedOldestLedger: range.oldest,
+            },
+          },
+          create: {
+            contractId,
+            requestedStartLedger: startLedger,
+            retainedOldestLedger: range.oldest,
+            retainedLatestLedger: range.latest,
+            reason,
+          },
+          update: {
+            retainedLatestLedger: range.latest,
+          },
+        });
+      }
       return await this.server.getEvents({
         startLedger: range.oldest,
         filters,
         limit: this.options.batchSize,
       });
     }
+  }
+
+  /**
+   * Resolves or acknowledges a recorded RPC retention history gap (#123).
+   */
+  async resolveGap(gapId: string, actor: string, note?: string) {
+    return this.prisma.indexerGap.update({
+      where: { id: gapId },
+      data: {
+        resolvedAt: new Date(),
+        resolvedBy: actor,
+        resolutionNote: note ?? null,
+      },
+    });
   }
 
   /**
@@ -585,7 +635,9 @@ export class Indexer {
         (entry): entry is [string, string] => Boolean(entry[1]),
       ),
     );
-    const [checkpoints, byKind, range, failures, attempts, settledWithoutLink, paidWithoutPayment, executedWithoutTx] =
+    const gapModel =
+      "indexerGap" in this.prisma && this.prisma.indexerGap ? this.prisma.indexerGap : undefined;
+    const [checkpoints, byKind, range, failures, attempts, settledWithoutLink, paidWithoutPayment, executedWithoutTx, unresolvedGaps] =
       await Promise.all([
         this.prisma.indexerCheckpoint.findMany({ orderBy: { contractId: "asc" } }),
         this.prisma.indexedEvent.groupBy({ by: ["kind"], _count: { _all: true } }),
@@ -611,6 +663,13 @@ export class Indexer {
         }),
         this.prisma.invoice.count({ where: { status: "PAID", paymentId: null } }),
         this.prisma.settlementWindow.count({ where: { status: "EXECUTED", txHash: null } }),
+        gapModel
+          ? gapModel.findMany({
+              where: { resolvedAt: null },
+              orderBy: { detectedAt: "asc" },
+              take: 50,
+            })
+          : Promise.resolve([]),
       ]);
 
     const unknownEvents = byKind.find((row) => row.kind === "unknown")?._count._all ?? 0;
@@ -643,6 +702,7 @@ export class Indexer {
       ok:
         !stale &&
         failures.length === 0 &&
+        unresolvedGaps.length === 0 &&
         Object.values(invariants).every((value) => value === 0),
       contracts,
       events: {
@@ -655,6 +715,19 @@ export class Indexer {
         unresolved: failures.length,
         oldestUnresolvedAt: failures[0]?.createdAt.toISOString() ?? null,
         maxAttempts: attempts._max.attempts ?? 0,
+      },
+      gaps: {
+        unresolved: unresolvedGaps.length,
+        oldestDetectedAt: unresolvedGaps[0]?.detectedAt.toISOString() ?? null,
+        items: unresolvedGaps.map((gap) => ({
+          id: gap.id,
+          contractId: gap.contractId,
+          requestedStartLedger: gap.requestedStartLedger,
+          retainedOldestLedger: gap.retainedOldestLedger,
+          retainedLatestLedger: gap.retainedLatestLedger,
+          reason: gap.reason,
+          detectedAt: gap.detectedAt.toISOString(),
+        })),
       },
       invariants,
     };

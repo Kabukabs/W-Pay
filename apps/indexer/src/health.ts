@@ -22,6 +22,7 @@ export interface IndexerHealthInput {
   lastRun: Date;
   lastError: string | null;
   unresolvedFailures: number;
+  unresolvedGaps?: number;
   contractStates: Record<string, ContractRunState>;
 }
 
@@ -31,6 +32,7 @@ export interface IndexerHealthSnapshot {
   lastRun: string;
   lastError: string | null;
   unresolvedFailures: number;
+  unresolvedGaps: number;
   contracts: number;
   failedContracts: string[];
   perContract: Record<string, ContractRunState>;
@@ -77,14 +79,19 @@ export function buildHealthSnapshot(input: IndexerHealthInput): IndexerHealthSna
   const failedContracts = states
     .filter((state) => state.status === "failed")
     .map((state) => state.contract);
+  const unresolvedGaps = input.unresolvedGaps ?? 0;
   const degraded =
-    Boolean(input.lastError) || input.unresolvedFailures > 0 || failedContracts.length > 0;
+    Boolean(input.lastError) ||
+    input.unresolvedFailures > 0 ||
+    unresolvedGaps > 0 ||
+    failedContracts.length > 0;
   return {
     status: degraded ? "degraded" : "ok",
     role: input.leader ? "leader" : "follower",
     lastRun: input.lastRun.toISOString(),
     lastError: input.lastError,
     unresolvedFailures: input.unresolvedFailures,
+    unresolvedGaps,
     contracts: states.length,
     failedContracts,
     perContract: Object.fromEntries(states.map((state) => [state.contract, state])),
@@ -105,6 +112,8 @@ export function renderMetrics(input: IndexerHealthInput): string {
     `wpay_indexer_last_run_timestamp_seconds ${Math.floor(input.lastRun.getTime() / 1000)}`,
     "# TYPE wpay_indexer_unresolved_failures gauge",
     `wpay_indexer_unresolved_failures ${input.unresolvedFailures}`,
+    "# TYPE wpay_indexer_unresolved_gaps gauge",
+    `wpay_indexer_unresolved_gaps ${input.unresolvedGaps ?? 0}`,
     "# TYPE wpay_indexer_leader gauge",
     `wpay_indexer_leader ${input.leader ? 1 : 0}`,
     "# TYPE wpay_indexer_contracts_failed gauge",

@@ -324,6 +324,7 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
     });
     windowIds.add(window.id);
     expect(window.nextAttemptAt).toBeNull();
+    expect(window.autoRetryable).toBe(false);
     expect(window.lastError).toContain("different entries");
   });
 
