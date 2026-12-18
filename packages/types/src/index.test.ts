@@ -18,8 +18,14 @@ import {
   PositiveAmountSchema,
   RegisterSchema,
   RequestRefundSchema,
+  SETTLEMENT_MAX_ENTRIES,
+  SETTLEMENT_MAX_PERIOD_SECS,
   StellarAddressSchema,
+  SUBSCRIPTION_MAX_CYCLES,
+  SUBSCRIPTION_MAX_INTERVAL_SECS,
+  SUBSCRIPTION_MAX_PLAN_AMOUNT,
   SubscribeSchema,
+  TopUpSubscriptionSchema,
   TxHashSchema,
   UpdateMerchantSchema,
   UpdatePaymentLinkSchema,
@@ -201,8 +207,61 @@ describe("escrow, refund, subscription and webhook schemas", () => {
       }).success,
     ).toBe(false);
     expect(
-      SubscribeSchema.safeParse({ planId: "plan_1", subscriber: address("G"), cycles: 121 }).success,
+      CreatePlanSchema.safeParse({
+        merchantId: "merchant_1",
+        token: address("C"),
+        amount: "100",
+        intervalSecs: SUBSCRIPTION_MAX_INTERVAL_SECS,
+      }).success,
+    ).toBe(true);
+    expect(
+      CreatePlanSchema.safeParse({
+        merchantId: "merchant_1",
+        token: address("C"),
+        amount: "100",
+        intervalSecs: SUBSCRIPTION_MAX_INTERVAL_SECS + 1,
+      }).success,
     ).toBe(false);
+    expect(
+      CreatePlanSchema.safeParse({
+        merchantId: "merchant_1",
+        token: address("C"),
+        amount: SUBSCRIPTION_MAX_PLAN_AMOUNT.toString(),
+        intervalSecs: 60,
+      }).success,
+    ).toBe(true);
+    expect(
+      CreatePlanSchema.safeParse({
+        merchantId: "merchant_1",
+        token: address("C"),
+        amount: (SUBSCRIPTION_MAX_PLAN_AMOUNT + 1n).toString(),
+        intervalSecs: 60,
+      }).success,
+    ).toBe(false);
+    expect(
+      SubscribeSchema.safeParse({
+        planId: "plan_1",
+        subscriber: address("G"),
+        cycles: SUBSCRIPTION_MAX_CYCLES,
+      }).success,
+    ).toBe(true);
+    expect(
+      SubscribeSchema.safeParse({
+        planId: "plan_1",
+        subscriber: address("G"),
+        cycles: SUBSCRIPTION_MAX_CYCLES + 1,
+      }).success,
+    ).toBe(false);
+    expect(TopUpSubscriptionSchema.safeParse({ cycles: 1 }).success).toBe(true);
+    expect(
+      TopUpSubscriptionSchema.safeParse({ cycles: SUBSCRIPTION_MAX_CYCLES }).success,
+    ).toBe(true);
+    expect(TopUpSubscriptionSchema.safeParse({ cycles: 0 }).success).toBe(false);
+    expect(
+      TopUpSubscriptionSchema.safeParse({ cycles: SUBSCRIPTION_MAX_CYCLES + 1 }).success,
+    ).toBe(false);
+    expect(SETTLEMENT_MAX_ENTRIES).toBe(20);
+    expect(SETTLEMENT_MAX_PERIOD_SECS).toBe(90 * 24 * 60 * 60);
   });
 
   it("validates webhook events and API key names", () => {

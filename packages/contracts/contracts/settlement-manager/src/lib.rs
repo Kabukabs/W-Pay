@@ -28,7 +28,9 @@
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env, Vec};
 use wpay_common::{access, pause, tokens, validation, Error, Role};
 
-pub const MAX_ENTRIES: u32 = 50;
+pub const MAX_ENTRIES: u32 = 20;
+/// Maximum span of a settlement period (90 days). Mirrored by the API.
+pub const MAX_PERIOD_SECS: u64 = 90 * 24 * 60 * 60;
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,6 +94,12 @@ impl SettlementManager {
         if period_start >= period_end {
             return Err(Error::InvalidInput);
         }
+        if period_start > env.ledger().timestamp() {
+            return Err(Error::InvalidInput);
+        }
+        if period_end - period_start > MAX_PERIOD_SECS {
+            return Err(Error::LimitExceeded);
+        }
         let id: u64 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
         let window = SettlementWindow {
             id,
@@ -130,6 +138,9 @@ impl SettlementManager {
         let mut window = Self::get_window(env.clone(), window_id)?;
         if window.status != WindowStatus::Open {
             return Err(Error::WindowClosed);
+        }
+        if window.entries.iter().any(|entry| entry.payee == payee) {
+            return Err(Error::AlreadyExists);
         }
         if window.entries.len() >= MAX_ENTRIES {
             return Err(Error::LimitExceeded);

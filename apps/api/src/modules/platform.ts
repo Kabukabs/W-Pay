@@ -17,7 +17,14 @@ import {
 import { ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 import { z } from "zod";
-import type { TransactionIntent, UserRole } from "@wpay/types";
+import {
+  I128_MAX,
+  PositiveAmountSchema,
+  SETTLEMENT_MAX_ENTRIES,
+  SETTLEMENT_MAX_PERIOD_SECS,
+  type TransactionIntent,
+  type UserRole,
+} from "@wpay/types";
 import { clampPageSize, resolveRpcUrls, rpcResilienceFromEnv } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
 import { Prisma, serializeBigInts } from "@wpay/database";
@@ -406,11 +413,23 @@ export class PlatformService {
     }
     const periodStart = new Date(input.periodStart);
     const periodEnd = new Date(input.periodEnd);
-    if (!(periodStart < periodEnd)) {
+    const periodStartSecs = Math.floor(periodStart.getTime() / 1000);
+    const periodEndSecs = Math.floor(periodEnd.getTime() / 1000);
+    if (!(periodStartSecs < periodEndSecs)) {
       throw new BadRequestException("periodStart must be before periodEnd");
     }
-    if (input.entries.length === 0 || input.entries.length > 20) {
-      throw new BadRequestException("a settlement batch needs between 1 and 20 entries");
+    if (periodStartSecs > Math.floor(Date.now() / 1000)) {
+      throw new BadRequestException("periodStart must not be in the future");
+    }
+    if (periodEndSecs - periodStartSecs > SETTLEMENT_MAX_PERIOD_SECS) {
+      throw new BadRequestException(
+        `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
+      );
+    }
+    if (input.entries.length === 0 || input.entries.length > SETTLEMENT_MAX_ENTRIES) {
+      throw new BadRequestException(
+        `a settlement batch needs between 1 and ${SETTLEMENT_MAX_ENTRIES} entries`,
+      );
     }
     const payees = new Set<string>();
     let total = 0n;
@@ -430,6 +449,9 @@ export class PlatformService {
         }
       }
       total += amount;
+      if (total > I128_MAX) {
+        throw new BadRequestException("settlement total exceeds i128 range");
+      }
       entries.push({ payee: entry.payee, amount, merchantId: entry.merchantId ?? null });
     }
 
@@ -854,12 +876,12 @@ const SettlementBatchSchema = z.object({
     .array(
       z.object({
         payee: z.string().regex(/^G[A-Z2-7]{55}$/),
-        amount: z.string().regex(/^[1-9][0-9]*$/),
+        amount: PositiveAmountSchema,
         merchantId: z.string().optional(),
       }),
     )
     .min(1)
-    .max(20),
+    .max(SETTLEMENT_MAX_ENTRIES),
 });
 
 const SettlementLinkSchema = z.object({ windowId: z.string().regex(/^[1-9][0-9]*$/) });

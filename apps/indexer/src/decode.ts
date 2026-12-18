@@ -227,6 +227,22 @@ export type Projection =
       ledger: number;
     }
   | {
+      type: "subscription.lapsed";
+      contractSubId: string;
+      prepaid?: string;
+      txHash: string;
+      ledger: number;
+    }
+  | {
+      type: "subscription.topped_up";
+      contractSubId: string;
+      subscriber?: string;
+      cycles?: string;
+      prepaid?: string;
+      txHash: string;
+      ledger: number;
+    }
+  | {
       type: "settlement.opened";
       windowIdOnChain: string;
       token?: string;
@@ -497,6 +513,30 @@ export function planEvent(contractName: ContractName, event: DecodedEvent): Proj
           contractSubId,
           subscriber: asString(args[0]),
           refund: asBigIntString(args[1]),
+          txHash,
+          ledger,
+        };
+      }
+      if (event.kind === "lapse") {
+        const contractSubId = asBigIntString(topic);
+        if (!contractSubId) return null;
+        return {
+          type: "subscription.lapsed",
+          contractSubId,
+          prepaid: asBigIntString(args[0]),
+          txHash,
+          ledger,
+        };
+      }
+      if (event.kind === "topup") {
+        const contractSubId = asBigIntString(topic);
+        if (!contractSubId) return null;
+        return {
+          type: "subscription.topped_up",
+          contractSubId,
+          subscriber: asString(args[0]),
+          cycles: asBigIntString(args[1]),
+          prepaid: asBigIntString(args[2]),
           txHash,
           ledger,
         };

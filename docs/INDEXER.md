@@ -130,6 +130,7 @@ For each configured contract (`Indexer.ingestContract`):
 | `invoice_created` / `invoice_paid` / invoice status | Link contract invoice id, mark paid, link payment |
 | `plan_created` / plan status | Link `planIdOnChain`, toggle active |
 | `subscription_created` / `charged` / `cancelled` | Link contract sub id, advance cycles/prepaid/next due, cancel |
+| `subscription_lapsed` / `topped_up` | Persist `LAPSED` with the remaining prepaid balance; add prepaid cycles and reactivate `LAPSED → ACTIVE` when prepaid covers the plan amount |
 | `settlement_opened` / `closed` / `executed` / `cancelled` | Link and advance settlement window |
 | merchant registered/status/settlement | Link `registryId`, update status/settlement address |
 

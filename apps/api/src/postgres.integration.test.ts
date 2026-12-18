@@ -1264,6 +1264,72 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       });
       expect(duplicatePayee.status).toBe(400);
 
+      const futureStart = new Date(Date.now() + 3_600_000).toISOString();
+      const future = await json(harness.baseUrl, "/settlements/batches", {
+        method: "POST",
+        token,
+        body: {
+          ...base,
+          periodStart: futureStart,
+          periodEnd: new Date(Date.now() + 7_200_000).toISOString(),
+        },
+      });
+      expect(future.status).toBe(400);
+
+      const tooLong = await json(harness.baseUrl, "/settlements/batches", {
+        method: "POST",
+        token,
+        body: {
+          ...base,
+          periodStart: new Date(Date.now() - 91 * 24 * 60 * 60 * 1000).toISOString(),
+          periodEnd: new Date(Date.now() - 60_000).toISOString(),
+        },
+      });
+      expect(tooLong.status).toBe(400);
+
+      const tooManyEntries = await json(harness.baseUrl, "/settlements/batches", {
+        method: "POST",
+        token,
+        body: {
+          ...base,
+          entries: Array.from({ length: 21 }, () => ({ payee: address(), amount: "1" })),
+        },
+      });
+      expect(tooManyEntries.status).toBe(400);
+
+      const overflowing = await json(harness.baseUrl, "/settlements/batches", {
+        method: "POST",
+        token,
+        body: {
+          ...base,
+          entries: [
+            { payee: address(), amount: "100000000000000000000000000000000000000" },
+            { payee: address(), amount: "100000000000000000000000000000000000000" },
+          ],
+        },
+      });
+      expect(overflowing.status).toBe(400);
+
+      for (const count of [19, 20]) {
+        const boundary = await json<{ window: { id: string; entries: unknown[] } }>(
+          harness.baseUrl,
+          "/settlements/batches",
+          {
+            method: "POST",
+            token,
+            body: {
+              token: StrKey.encodeContract(randomBytes(32)),
+              periodStart: base.periodStart,
+              periodEnd: base.periodEnd,
+              entries: Array.from({ length: count }, () => ({ payee: address(), amount: "1" })),
+            },
+          },
+        );
+        expect(boundary.status).toBe(201);
+        expect(boundary.body.window.entries).toHaveLength(count);
+        created.windows.push(boundary.body.window.id);
+      }
+
       const wrongPayee = await json(harness.baseUrl, "/settlements/batches", {
         method: "POST",
         token,

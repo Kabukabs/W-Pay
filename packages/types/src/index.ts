@@ -26,6 +26,16 @@ export const PositiveAmountSchema = AmountSchema.refine(
   "amount must be greater than zero",
 );
 
+/** Bounds shared with SubscriptionManager so API/SDK calls match on-chain validation. */
+export const SUBSCRIPTION_MIN_INTERVAL_SECS = 60;
+export const SUBSCRIPTION_MAX_INTERVAL_SECS = 365 * 24 * 60 * 60;
+export const SUBSCRIPTION_MAX_CYCLES = 120;
+export const SUBSCRIPTION_MAX_PLAN_AMOUNT = 1_000_000_000_000_000n;
+
+/** Bounds shared with SettlementManager. */
+export const SETTLEMENT_MAX_ENTRIES = 20;
+export const SETTLEMENT_MAX_PERIOD_SECS = 90 * 24 * 60 * 60;
+
 /** Stellar account (G...) or contract (C...) address. */
 export const StellarAddressSchema = z
   .string()
@@ -328,20 +338,34 @@ export const RequestRefundSchema = z.object({
 });
 export type RequestRefundInput = z.infer<typeof RequestRefundSchema>;
 
+export const PlanAmountSchema = PositiveAmountSchema.refine(
+  (value) => BigInt(value) <= SUBSCRIPTION_MAX_PLAN_AMOUNT,
+  "amount exceeds the maximum plan amount",
+);
+
 export const CreatePlanSchema = z.object({
   merchantId: z.string().min(1),
   token: StellarAddressSchema,
-  amount: PositiveAmountSchema,
-  intervalSecs: z.number().int().min(60),
+  amount: PlanAmountSchema,
+  intervalSecs: z
+    .number()
+    .int()
+    .min(SUBSCRIPTION_MIN_INTERVAL_SECS)
+    .max(SUBSCRIPTION_MAX_INTERVAL_SECS),
 });
 export type CreatePlanInput = z.infer<typeof CreatePlanSchema>;
 
 export const SubscribeSchema = z.object({
   planId: z.string().min(1),
   subscriber: StellarAddressSchema,
-  cycles: z.number().int().min(1).max(120),
+  cycles: z.number().int().min(1).max(SUBSCRIPTION_MAX_CYCLES),
 });
 export type SubscribeInput = z.infer<typeof SubscribeSchema>;
+
+export const TopUpSubscriptionSchema = z.object({
+  cycles: z.number().int().min(1).max(SUBSCRIPTION_MAX_CYCLES),
+});
+export type TopUpSubscriptionInput = z.infer<typeof TopUpSubscriptionSchema>;
 
 export const CreateWebhookSchema = z.object({
   merchantId: z.string().min(1),

@@ -47,9 +47,39 @@ RELEASED/REFUNDED`. Only the payer may open a dispute; the operator resolves it.
 Approval must be authorized by the merchant's **settlement address**, because
 that address owns the funds. A registry-owner signature is not sufficient.
 
-**Subscription**: `ACTIVE → CANCELLED`. Cycles are prepaid; recurring charges
-cannot require a subscriber signature per cycle, so the balance is drawn from
-prepaid cycles rather than allowance pulls.
+**Subscription**: `ACTIVE ↔ LAPSED`, `ACTIVE|LAPSED → CANCELLED`. Cycles are
+prepaid; recurring charges cannot require a subscriber signature per cycle, so
+the balance is drawn from prepaid cycles rather than allowance pulls.
+
+- **Plan bounds:** `create_plan` requires a positive `amount` at most
+  `MAX_PLAN_AMOUNT = 1_000_000_000_000_000` base units (`LimitExceeded` above
+  it) and `interval_secs` in `MIN_INTERVAL_SECS = 60` to
+  `MAX_INTERVAL_SECS = 31_536_000` (one year); shorter intervals return
+  `InvalidInput`, longer ones `LimitExceeded`.
+- **Cycle bounds:** `subscribe` and `top_up` accept `1..=MAX_CYCLES` (`1..=120`)
+  cycles; zero returns `InvalidInput`, above the cap `LimitExceeded`. Prepayment,
+  held balances and cycle schedules use checked arithmetic and reject overflow
+  (`InvalidInput`).
+- **Charging and lapse:** `subscribe` transfers the full prepayment into the
+  contract and immediately charges the first cycle. `charge` (permissionless,
+  once per interval) transfers the merchant net and treasury fee when prepaid
+  covers the plan amount and returns `Ok(plan.amount)`; when prepaid is below
+  the plan amount it persists `LAPSED`, moves no funds, emits `lapse`, and
+  returns `Ok(0)`. The `Lapsed` transition is returned as success precisely so
+  Soroban commits it instead of rolling storage back with an error. A subsequent
+  `charge` on a lapsed subscription returns `InvalidState`.
+- **Top-up/renewal:** `top_up(subscriber, subscription_id, cycles)` requires the
+  subscriber's authorization and rejects cancelled subscriptions, inactive plans
+  and inactive merchants (`InvalidState`); it transfers
+  `plan.amount * cycles` into the contract, adds it to `prepaid` and `Held`,
+  emits `topup`, and returns the new prepaid balance. A `LAPSED` subscription
+  returns to `ACTIVE` when the resulting prepaid covers `plan.amount`. Cancelled
+  subscriptions must be recreated with `subscribe`.
+- **Cancellation and refunds:** `cancel` sets `CANCELLED` and refunds all
+  remaining `prepaid` to the subscriber for both `ACTIVE` and `LAPSED`
+  subscriptions (zero if prepaid is zero); a lapsed subscription therefore
+  remains refundable for any prepaid balance left below one cycle. Cancelled
+  subscriptions cannot be charged or topped up.
 
 **Treasury threshold**: `set_threshold(admin, token, amount)` validates admin
 authorization and bounds (`0 <= amount <= MAX_THRESHOLD = 1_000_000_000_000_000`
@@ -203,7 +233,7 @@ workflow.
 
 ## Testing
 
-- `cargo test` runs 165 tests across 18 binaries (163 behaviour + 2 resource benchmarks), including nested-auth refund
+- `cargo test` runs 173 tests across 19 test binaries (171 behaviour + 2 resource benchmarks), including nested-auth refund
   flows, cross-contract registry/fee lookups, paused-contract rejection, overflow
   handling, and invalid state transitions.
 - Snapshot tests record ledger/auth state for key scenarios under
