@@ -275,4 +275,34 @@ describe("PaymentLinksService.redeem", () => {
     });
     await expect(service.redeem("pay-abc123")).rejects.toThrow(/not registered/);
   });
+
+  it("propagates custom and absent link memos to the redeemed invoice and delegates to publicInvoice", async () => {
+    const withMemo = build({ link: { memo: "vip-pass" } });
+    withMemo.invoices.publicInvoice.mockImplementationOnce(async (number: string) => ({
+      number,
+      memo: number,
+      reference: "vip-pass",
+      status: "OPEN",
+    }));
+    const redeemedWithMemo = await withMemo.service.redeem("pay-abc123");
+    expect(withMemo.prisma.invoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ memo: "vip-pass" }),
+    });
+    expect(redeemedWithMemo.memo).toBe(redeemedWithMemo.number);
+    expect(redeemedWithMemo.reference).toBe("vip-pass");
+
+    const withoutMemo = build({ link: { memo: null } });
+    withoutMemo.invoices.publicInvoice.mockImplementationOnce(async (number: string) => ({
+      number,
+      memo: number,
+      reference: null,
+      status: "OPEN",
+    }));
+    const redeemedWithoutMemo = await withoutMemo.service.redeem("pay-abc123");
+    expect(withoutMemo.prisma.invoice.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ memo: null }),
+    });
+    expect(redeemedWithoutMemo.memo).toBe(redeemedWithoutMemo.number);
+    expect(redeemedWithoutMemo.reference).toBeNull();
+  });
 });

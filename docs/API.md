@@ -555,7 +555,7 @@ curl -s -X POST "$API/v1/payments" \
 
 - **Auth:** Public
 - **Body:** none.
-- **Success:** `200` — `PublicInvoiceRecord`: invoice fields plus `merchantName`, `merchantWebsite`, `merchantDescription`, `feeBps`, `fee`, `net`, resolved `asset` (code/issuer/network/verified/risk/decimals), and `paymentLinkId`. Internal `customerEmail` and `paymentId` are returned as `null`. `fee` is deducted from `amount`; the payer signs the full `amount`.
+- **Success:** `200` — `PublicInvoiceRecord`: invoice fields plus `reference` (optional merchant-supplied note from `CreateInvoiceSchema.memo` or `CreatePaymentLinkSchema.memo`), `merchantName`, `merchantWebsite`, `merchantDescription`, `feeBps`, `fee`, `net`, resolved `asset` (code/issuer/network/verified/risk/decimals), and `paymentLinkId`. On this public checkout view, `memo` is always the canonical on-chain `PaymentRouter` memo (`invoice.number`) used by `payIntent` and `confirmPayment`; existing stored `Invoice.memo` / `PaymentLink.memo` values are preserved without migration and surfaced in `reference`. Internal `customerEmail` and `paymentId` are returned as `null`. `fee` is deducted from `amount`; the payer signs the full `amount`.
 - **Errors:** `404 NOT_FOUND` (`invoice not found`).
 - **SDK:** [`api.invoices.public`](../packages/sdk/src/api.ts).
 
@@ -1218,7 +1218,7 @@ typed client methods.
 
 - **Auth:** Public route guarded by `Authorization: Bearer $CRON_SECRET`; returns `404 NOT_FOUND` when `CRON_SECRET` is unset and `401 UNAUTHORIZED` (`invalid cron credential`) when the header does not match (constant-time comparison).
 - **Body:** none.
-- **Success:** `200` — maintenance result `{ ok: true, webhooks: { delivered, error }, invoices: { expired, error }, indexer, settlement, durationMs }`. Drains up to 50 due webhook deliveries, expires overdue open invoices, runs one indexer pass over configured contracts, and runs the automatic settlement worker when configured. `ok` is false if any stage had an error.
+- **Success:** `200` — maintenance result `{ ok: true, webhooks: { delivered, error }, invoices: { expired, error }, indexer, settlement, durationMs }`. Drains up to 50 due webhook deliveries, expires overdue open invoices, runs one indexer pass over configured contracts, and runs the automatic settlement worker when configured. `ok` is `false` if any stage had an error or if the indexer recorded failed event projections (`indexer.failed > 0`, which are persisted as `IndexerFailure` rows for manual replay/investigation).
 - **Errors:** `401 UNAUTHORIZED`, `404 NOT_FOUND` (secret unset), `502 MAINTENANCE_DEGRADED` (`maintenance pass completed with errors`, with the full `result` in `details`).
 - **SDK:** no typed method; invoke from the scheduler with the bearer secret.
 

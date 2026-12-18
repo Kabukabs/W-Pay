@@ -96,6 +96,9 @@ export function InvoiceCard(props: {
         <p className="wp-muted" style={{ margin: 0 }}>
           Due {new Date(invoice.dueAt).toLocaleString()}
           {invoice.memo ? ` · Memo ${invoice.memo}` : ""}
+          {invoice.reference && invoice.reference !== invoice.memo
+            ? ` · Ref ${invoice.reference}`
+            : ""}
         </p>
 
         {feeProvided && netProvided ? (

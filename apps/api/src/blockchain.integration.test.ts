@@ -426,6 +426,14 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
       expect(createdInvoice.status).toBe(201);
       created.invoices.push(createdInvoice.body.id);
 
+      const publicInvoice = await json<{ memo: string; reference: string | null }>(
+        baseUrl,
+        `/invoices/public/${createdInvoice.body.number}`,
+      );
+      expect(publicInvoice.status).toBe(200);
+      expect(publicInvoice.body.memo).toBe(createdInvoice.body.number);
+      expect(publicInvoice.body.reference).toBe("deposit");
+
       const intent = await json<{ xdr: string; paymentId: string }>(
         baseUrl,
         `/invoices/public/${createdInvoice.body.number}/intent`,

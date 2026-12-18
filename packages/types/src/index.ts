@@ -239,6 +239,7 @@ export const CreateInvoiceSchema = z.object({
   merchantId: z.string().min(1),
   token: StellarAddressSchema,
   amount: PositiveAmountSchema,
+  /** Merchant-facing reference note (surfaced as `reference` on public checkout; on-chain memo is always `invoice.number`). */
   memo: z.string().max(64).optional(),
   dueAt: z.coerce.date(),
   customerEmail: email.optional(),
@@ -255,6 +256,7 @@ export const CreatePaymentLinkSchema = z.object({
   merchantId: z.string().min(1),
   token: StellarAddressSchema,
   amount: PositiveAmountSchema,
+  /** Merchant-facing reference note copied to redeemed invoices as `reference` (on-chain memo is always `invoice.number`). */
   memo: z.string().max(64).optional(),
   description: z.string().max(200).optional(),
   /** When the link stops accepting new payments. */
@@ -398,6 +400,16 @@ export interface InvoiceRecord {
 
 /** Public checkout view: invoice plus merchant details and the platform fee split. */
 export interface PublicInvoiceRecord extends InvoiceRecord {
+  /**
+   * Canonical on-chain `PaymentRouter` memo submitted by `payIntent` and
+   * verified by `confirmPayment`. Always equals `number`.
+   */
+  memo: string;
+  /**
+   * Optional merchant-supplied reference note (from `CreateInvoiceSchema.memo`
+   * or `CreatePaymentLinkSchema.memo`). Displayed separately from the chain `memo`.
+   */
+  reference: string | null;
   merchantName: string;
   merchantWebsite: string | null;
   merchantDescription: string | null;
