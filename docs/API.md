@@ -712,9 +712,9 @@ curl -s "$API/v1/assets?code=USDC"
 #### `POST /v1/escrows`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
-- **Body:** [`CreateEscrowSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `payerAddress` (required, `StellarAddressSchema`), `payeeAddress` (required, `StellarAddressSchema`), `arbiterAddress` (required, `StellarAddressSchema`), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `releaseAt` (required, date, must be in the future).
+- **Body:** [`CreateEscrowSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `payerAddress` (required, `StellarAddressSchema`), `payeeAddress` (required, `StellarAddressSchema`), `arbiterAddress` (required, `StellarAddressSchema`), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `releaseAt` (required, date, must be strictly in the future and no more than 365 days from now; the exact 365-day horizon is accepted).
 - **Success:** `201` — `{ "escrow": EscrowRecord, "transaction": TransactionIntent | null }`; creates `CREATED` escrow and returns an escrow funding intent.
-- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`releaseAt must be in the future`), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`).
+- **Errors:** `400 VALIDATION_FAILED` / `400 BAD_REQUEST` (`releaseAt must be in the future` for zero, past or current timestamps; `releaseAt must be no more than 365 days in the future` beyond the horizon), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`). Contract errors use `InvalidInput` (`#5`) or `LimitExceeded` (`#10`) for the same cases.
 - **SDK:** [`api.escrows.create`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/escrows`

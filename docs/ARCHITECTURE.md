@@ -81,6 +81,33 @@ together (see [CONTRACTS.md](CONTRACTS.md#events)).
 wallet adapters (Freighter + raw secret-key signer). Shared by apps and
 `tests/e2e`.
 
+### Contract upgrades
+
+All contracts except `UpgradeManager` expose a target-bound upgrade hook from
+`wpay-common`. An admin links a contract to `UpgradeManager` once with
+`set_upgrade_manager`; after that, an upgrade requires
+`UpgradeManager.propose(target, wasm_hash)` → wait the timelock →
+`UpgradeManager.execute(target)` (which stores an approval bound to that target
+and hash) → the target admin calls `target.upgrade(caller, wasm_hash)`. The
+target consumes the approval via `consume_upgrade` before calling
+`update_current_contract_wasm`, so approvals are one-time, target-specific and
+hash-specific, and cancellations or re-proposals invalidate stale approvals.
+`UpgradeManager` self-upgrades through `propose` + `upgrade_self`. Contract ids
+and storage are preserved across an upgrade, and the initialization guard still
+blocks re-initialization. `scripts/upgrade-contracts.cjs` drives the flow for
+Testnet rehearsal; production signing uses the multisig ceremony in
+[KEY_MANAGEMENT.md](KEY_MANAGEMENT.md). See
+[CONTRACTS.md](CONTRACTS.md#upgrades) for the exact events and rejection rules.
+
+### Escrow timing
+
+`EscrowManager.create` requires `release_at` strictly after the current ledger
+timestamp and no more than 365 days ahead (`MAX_ESCROW_RELEASE_HORIZON_SECS`);
+`CreateEscrowSchema` and the API enforce the same window. At exactly
+`release_at`, the payee's release becomes allowed and the payer's unilateral
+refund becomes disallowed; only the recorded arbiter can release or refund
+afterwards. Details are in [CONTRACTS.md](CONTRACTS.md).
+
 ## Money flow
 
 1. Merchant registers off-chain and on-chain (registry) with a settlement

@@ -312,19 +312,32 @@ review checklist; function names link to the source in
 | `settlement-manager` | `open_window`, `add_entry`, `close_window`, `fund`, `execute`, `cancel`, pause setters | Operator/Admin; payee and token validation |
 | `treasury-vault` | `deposit`, `withdraw`, `schedule_withdrawal`, `execute_withdrawal`, `cancel_withdrawal`, `set_threshold`, `execute_threshold_change`, `cancel_threshold_change`, pause setters | Admin; large withdrawals pass a fixed timelock; threshold increases are timelocked/cancellable and bounded by `MAX_THRESHOLD` (decreases immediate) |
 | `emergency-pause` | `register_target`, `unregister_target`, `pause_all`, `unpause_all`, `pause_target`, `unpause_target` | Pauser/Admin; each target must recognize the authority |
-| `upgrade-manager` | `propose`, `execute`, `upgrade_self`, `cancel` | Admin; delay bounded to 1 hour–30 days |
+| `upgrade-manager` | `propose`, `execute`, `consume_upgrade`, `upgrade_self`, `cancel` | Admin for propose/execute/upgrade_self/cancel; delay bounded to 1 hour–30 days; `consume_upgrade` requires the target contract address authorization and consumes a target/hash-bound approval |
 | `governance` | `add_member`, `remove_member`, `propose`, `vote`, `finalize`, `mark_executed`, `cancel` | Admin/member; quorum and voting period |
 | `configuration-manager` | `set` | Admin |
 | `price-oracle` | `set_price`, `set_max_age` | Admin/Oracle; freshness enforced on reads |
 | `impact-nft` | `mint`, `revoke` | Admin/Issuer |
-| `escrow-manager`, `refund-manager`, `subscription-manager` | lifecycle, dispute, resolve, approve/reject, charge/cancel, pause setters | role- and party-specific checks |
+| `escrow-manager`, `refund-manager`, `subscription-manager` | lifecycle, dispute, resolve, approve/reject, charge/cancel, pause setters | role- and party-specific checks; escrow `create` requires `release_at` strictly in the future and within 365 days |
+| upgradeable target contracts | `set_upgrade_manager`, `upgrade`, pause setters | Admin; `upgrade` requires the caller to be a local Admin and consumes an exact target+hash approval from `UpgradeManager` before updating wasm |
 
-Important limitation: only `UpgradeManager` has a
-`update_current_contract_wasm` call, and it only upgrades itself. The other
-contracts have no in-contract upgrade entry point, so their deployed WASM is
-effectively immutable. `UpgradeManager` records an authorized hash for other
-targets but does not apply it; an operator would need a separate, audited
-mechanism. Do not describe this as a complete upgrade system.
+Upgrade model: every contract except `UpgradeManager` has an in-contract
+`upgrade(caller, wasm_hash)` entry point backed by `wpay_common::upgrade` and a
+`set_upgrade_manager` configuration call. An upgrade requires a target-bound
+`UpgradeManager.propose(target, wasm_hash)` to mature through the timelock,
+followed by `execute(target)`, then the target Admin calling `upgrade`. The
+target calls `UpgradeManager.consume_upgrade(target, wasm_hash)` (authorized by
+the target contract address); only an approval matching that exact target and
+hash is consumed, once, before `update_current_contract_wasm` runs. Wrong
+targets, early execution, wrong hashes, cancelled approvals, re-proposed/stale
+proposals and replayed applications are rejected, and contract storage and the
+initialization guard survive the update. `UpgradeManager` self-upgrades with
+`propose` + timelock + `upgrade_self`, which also requires the pending target to
+equal the manager address. Events record the target, wasm hash and executor
+(`upmgr`, `propose`, `execute`, `consume`, `upgraded`, `cancel`). This is a
+complete authorization path, not a governance-automated one: an admin must call
+`execute` and the target admin must call `upgrade`, and the timelock delay still
+has to be configured and operated with multisig keys (see
+[KEY_MANAGEMENT.md](KEY_MANAGEMENT.md)).
 
 ### Multisig, hardware wallets and timelocks
 
@@ -408,8 +421,12 @@ mechanism. Do not describe this as a complete upgrade system.
    reentrancy assumptions, and partial-failure behavior.
 5. **Pause fan-out.** `EmergencyPause` invokes every target; verify failure
    handling, target caps and authority wiring.
-6. **Upgrade path.** Confirm the limited self-upgrade scope and design a real
-   multi-contract upgrade mechanism before mainnet.
+6. **Upgrade path.** Review the target-bound `UpgradeManager` flow (propose →
+   timelock → execute → target `upgrade` consuming a one-time approval),
+   cancellation/re-proposal behavior, storage preservation across
+   `update_current_contract_wasm`, and the requirement that both the manager
+   admin and the target admin sign. Confirm the production delay and multisig
+   custody before mainnet.
 7. **Event schema and indexer trust.** Review deprecated events, cursor replay,
    dead-letter resolution and duplicate protection.
 8. **Off-chain API authorization.** Review merchant scoping, RBAC, CSRF/refresh

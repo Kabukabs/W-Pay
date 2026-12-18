@@ -2087,6 +2087,7 @@ dependencies = [
  "soroban-sdk",
  "wpay-common",
  "wpay-emergency-pause",
+ "wpay-escrow-manager",
  "wpay-fee-manager",
  "wpay-invoice-manager",
  "wpay-merchant-registry",
@@ -2094,6 +2095,7 @@ dependencies = [
  "wpay-price-oracle",
  "wpay-refund-manager",
  "wpay-treasury-vault",
+ "wpay-upgrade-manager",
 ]
 
 [[package]]

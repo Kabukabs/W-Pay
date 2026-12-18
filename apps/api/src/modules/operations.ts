@@ -16,6 +16,7 @@ import { ApiTags } from "@nestjs/swagger";
 import {
   CreateEscrowSchema,
   CreatePlanSchema,
+  escrowReleaseAtError,
   RequestRefundSchema,
   SubscribeSchema,
   type CreateEscrowInput,
@@ -176,8 +177,9 @@ export class EscrowsService {
     const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
     if (!merchant) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, merchant);
-    if (input.releaseAt.getTime() <= Date.now()) {
-      throw new BadRequestException("releaseAt must be in the future");
+    const releaseAtError = escrowReleaseAtError(input.releaseAt);
+    if (releaseAtError) {
+      throw new BadRequestException(releaseAtError);
     }
     const row = await this.prisma.escrow.create({
       data: {

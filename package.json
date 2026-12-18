@@ -38,6 +38,7 @@
     "seed:freighter": "node scripts/seed-freighter-e2e.mjs",
     "measure:testnet": "NODE_PATH=apps/api/node_modules node scripts/measure-testnet-resources.cjs",
     "verify:testnet": "NODE_PATH=apps/api/node_modules node scripts/verify-testnet-deployments.cjs",
+    "upgrade:testnet": "NODE_PATH=apps/api/node_modules node scripts/upgrade-contracts.cjs",
     "check:bundle": "node scripts/check-bundle-budget.mjs --all"
   },
   "devDependencies": {

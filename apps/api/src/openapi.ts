@@ -1022,7 +1022,11 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
       arbiterAddress: ADDRESS,
       token: ADDRESS,
       amount: POSITIVE_I128,
-      releaseAt: TIMESTAMP,
+      releaseAt: {
+        ...TIMESTAMP,
+        description:
+          "Release timestamp; must be strictly in the future and no more than 365 days ahead",
+      },
     },
     ["merchantId", "payerAddress", "payeeAddress", "arbiterAddress", "token", "amount", "releaseAt"],
   ),

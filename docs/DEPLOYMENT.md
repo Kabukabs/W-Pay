@@ -67,6 +67,54 @@ data against the RPC. When resuming:
 re-running verifies the recorded payment instead of paying twice. The Testnet
 deployer in this repository is a throwaway key — do not reuse it for production.
 
+### Contract upgrades (target-bound)
+
+All contracts except `UpgradeManager` support in-contract upgrades through
+`UpgradeManager` (`set_upgrade_manager`, `upgrade_manager`, `upgrade` on each
+target, and `upgrade_self` on the manager). Deployed contracts must be linked
+once before their first upgrade. The upgrade flow is:
+
+1. `link` each target contract to the deployed `UpgradeManager` (from each
+   target's admin; verify with `upgrade_manager()` / `status`).
+2. `propose` a target and wasm hash or wasm path. The script uploads the wasm
+   when given a path, then submits `UpgradeManager.propose(target, hash)`; this
+   starts the timelock and returns `executable_at`.
+3. Wait out the timelock, then `execute` the same target. This consumes the
+   pending proposal and records a one-time approval bound to `(target, hash)`.
+4. `apply` the target's `upgrade(admin, hash)`. The target consumes the approval
+   through `UpgradeManager.consume_upgrade` and updates its wasm only if the
+   target, hash and authorization all match; storage and the initialization
+   guard are preserved.
+5. `cancel` clears a pending proposal or unconsumed approval at any point before
+   `apply`. Re-proposing replaces the pending proposal and restarts the delay.
+
+```bash
+# Admin signer for UpgradeManager and the target contract (Testnet).
+export UPGRADE_SOURCE_SECRET=S...
+pnpm contracts:build
+
+pnpm upgrade:testnet link paymentRouter
+pnpm upgrade:testnet propose paymentRouter packages/contracts/target/wasm32v1-none/release/wpay_payment_router.wasm
+# wait until the timelock has elapsed (or cancel/re-propose)
+pnpm upgrade:testnet execute paymentRouter
+pnpm upgrade:testnet apply paymentRouter packages/contracts/target/wasm32v1-none/release/wpay_payment_router.wasm
+pnpm upgrade:testnet status paymentRouter
+```
+
+`DEPLOYMENTS_FILE` selects another deployment record, `STELLAR_RPC_URL` and
+`STELLAR_NETWORK_PASSPHRASE` select the network, and `pnpm upgrade:testnet`
+loads the SDK from `apps/api/node_modules`. The script defaults to Testnet and
+signs locally with the provided secret. For production, do not use a hot admin
+secret: perform the equivalent `propose`, `execute`, and target `upgrade` calls
+through the multisig/offline signing ceremony in
+[KEY_MANAGEMENT.md](KEY_MANAGEMENT.md), keeping the production delay at least
+48–72 hours. `cancel` requires the `UpgradeManager` admin and is the containment
+step if an unexpected proposal or approval appears. The manager itself upgrades
+with `propose(..., upgradeManagerId, hash)` → `execute` →
+`apply upgradeManager <hash>` (which calls `upgrade_self`). Rehearse the flow
+(including wrong-target, early, cancelled, stale and wrong-hash rejections) on
+Testnet before Mainnet.
+
 ### Production
 
 Deploy each contract with the Stellar CLI using an account you control:
@@ -80,7 +128,10 @@ stellar contract deploy \
 Then initialize roles and configuration in dependency order:
 `role-manager` → `configuration-manager` → `fee-manager` →
 `merchant-registry` → `emergency-pause` → `treasury-vault` → operational
-contracts. Record every contract id and the transaction hash. Verify with
+contracts. Configure `upgrade-manager` with the production delay and call
+`set_upgrade_manager(admin, upgradeManagerId)` on every other contract so the
+controlled upgrade path is active; verify `upgrade_manager()` on each target.
+Record every contract id and the transaction hash. Verify with
 `stellar contract invoke --id <id> -- get_admin` (or the equivalent read call)
 before trusting the id.
 
