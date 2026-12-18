@@ -36,6 +36,8 @@ import {
   ZodPipe,
   merchantScopeWhere,
   pageCursor,
+  requireStellarAddress,
+  requireWalletAddress,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -170,7 +172,7 @@ export class MerchantsService {
     if (row.registryId !== null) {
       // The registry is the source of truth: leave the projection untouched
       // until the indexer observes the signed approval/suspension event.
-      const caller = user.stellarAddress ?? row.ownerAddress;
+      const caller = requireStellarAddress(user);
       const transaction =
         status === "SUSPENDED"
           ? await this.soroban.suspendMerchantIntent(caller, row.registryId)
@@ -182,6 +184,7 @@ export class MerchantsService {
       }
       await this.audit.record(user, `merchant.${status.toLowerCase()}_requested`, "Merchant", id, {
         registryId: row.registryId.toString(),
+        callerAddress: caller,
       });
       return { merchant: toMerchantRecord(row), transaction };
     }
@@ -228,8 +231,13 @@ export class MerchantsService {
     if (row.registryId === null) {
       throw new ConflictException("merchant is not registered on chain yet");
     }
-    const transaction = await this.soroban.updateMerchantSettlementIntent(
+    const owner = requireWalletAddress(
+      user,
       row.ownerAddress,
+      "only the merchant owner wallet can update the settlement address",
+    );
+    const transaction = await this.soroban.updateMerchantSettlementIntent(
+      owner,
       row.registryId,
       input.settlementAddress,
     );
@@ -238,6 +246,7 @@ export class MerchantsService {
     }
     await this.audit.record(user, "merchant.settlement_requested", "Merchant", id, {
       settlementAddress: input.settlementAddress,
+      callerAddress: owner,
     });
     return transaction;
   }
@@ -286,21 +295,21 @@ export class MerchantsController {
     return this.merchants.update(user, id, input);
   }
 
-  @ApiRoute({"summary":"Approve a merchant","description":"Activates a pending merchant registry entry.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Approve a merchant","description":"Activates a pending merchant registry entry using the authenticated operator wallet.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/approve")
   approve(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "ACTIVE");
   }
 
-  @ApiRoute({"summary":"Suspend a merchant","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Suspend a merchant","description":"Builds the registry intent with the authenticated operator wallet.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/suspend")
   suspend(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "SUSPENDED");
   }
 
-  @ApiRoute({"summary":"Build a settlement address update intent","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantSettlementInput","status":201,"response":"TransactionIntent","errors":[404,409,503]})
+  @ApiRoute({"summary":"Build a settlement address update intent","description":"Only the authenticated linked wallet of the merchant owner can build this intent.","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantSettlementInput","status":201,"response":"TransactionIntent","errors":[400,403,404,409,503]})
   @Post(":id/settlement-intent")
   settlementIntent(
     @CurrentUser() user: AuthUser,

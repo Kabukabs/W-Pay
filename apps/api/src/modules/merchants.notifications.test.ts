@@ -1,3 +1,4 @@
+import { BadRequestException } from "@nestjs/common";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaService } from "../prisma.service";
 import type { SorobanService } from "../soroban.service";
@@ -62,6 +63,7 @@ function build(merchantRow = row()) {
     approveMerchantIntent: vi.fn(async () => INTENT),
     suspendMerchantIntent: vi.fn(async () => INTENT),
     reactivateMerchantIntent: vi.fn(async () => INTENT),
+    updateMerchantSettlementIntent: vi.fn(async () => INTENT),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const service = new MerchantsService(
@@ -123,9 +125,46 @@ describe("MerchantsService status notifications", () => {
       "merchant.suspended_requested",
       "Merchant",
       "m_1",
-      { registryId: "7" },
+      { registryId: "7", callerAddress: OWNER },
     );
     expect(notification.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects registered status intents without a linked wallet before audit", async () => {
+    const { service, soroban, audit } = build(row({ status: "ACTIVE" }));
+    await expect(
+      service.setStatus({ ...USER, stellarAddress: null }, "m_1", "SUSPENDED"),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(soroban.suspendMerchantIntent).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it("uses the authenticated owner wallet for settlement intents", async () => {
+    const { service, soroban, audit } = build();
+    await service.settlementIntent(USER, "m_1", { settlementAddress: `G${"B".repeat(55)}` });
+    expect(soroban.updateMerchantSettlementIntent).toHaveBeenCalledWith(
+      OWNER,
+      7n,
+      `G${"B".repeat(55)}`,
+    );
+    expect(audit.record).toHaveBeenCalledWith(
+      USER,
+      "merchant.settlement_requested",
+      "Merchant",
+      "m_1",
+      { settlementAddress: `G${"B".repeat(55)}`, callerAddress: OWNER },
+    );
+  });
+
+  it("rejects settlement intents for API keys without a linked wallet", async () => {
+    const { service, soroban, audit } = build();
+    await expect(
+      service.settlementIntent({ ...USER, stellarAddress: null, viaApiKey: true }, "m_1", {
+        settlementAddress: `G${"B".repeat(55)}`,
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(soroban.updateMerchantSettlementIntent).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it("still updates unregistered status when notification storage fails", async () => {

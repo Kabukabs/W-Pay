@@ -44,6 +44,7 @@ import {
   ZodPipe,
   generateApiKey,
   pageCursor,
+  requireStellarAddress,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -789,18 +790,6 @@ export class PlatformService {
     await this.audit.record(user, "emergency.unpause_all", "EmergencyPause", null, {});
     return intent;
   }
-}
-
-/**
- * Emergency actions are signed by the caller's wallet, so an account without a
- * linked Stellar address cannot invoke them. Building the call with an empty
- * address used to surface as an opaque 500 from the SDK; fail with a clear 400.
- */
-function requireStellarAddress(user: AuthUser): string {
-  if (!user.stellarAddress) {
-    throw new BadRequestException("a linked Stellar address is required for this action");
-  }
-  return user.stellarAddress;
 }
 
 const WithdrawSchema = z.object({
