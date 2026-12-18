@@ -18,7 +18,12 @@ include a request id field. Send your own `x-request-id` header if you want to
 correlate logs, or read the response header.
 
 The SDK maps errors to `ApiError` with `statusCode`, `code`, `message` and
-optional `details`.
+optional `details`. `ApiError` also exposes `requestId` (from the body or the
+`x-request-id` header), `retryAfterMs` (parsed `Retry-After` seconds or HTTP
+date) and `headers`. The client retries idempotent GET/HEAD requests on 429,
+5xx and network/timeout failures with bounded exponential backoff and jitter,
+honors `Retry-After` on 429/503, and single-flights concurrent 401 refreshes;
+see [SDK retries, timeouts and auth refresh](DEVELOPER_PORTAL.md#sdk-retries-timeouts-and-auth-refresh).
 
 ## Status codes and default codes
 
