@@ -54,7 +54,7 @@ export type {
 export type { NotificationRecord } from "@wpay/types";
 export { ApiError, HttpClient } from "./http";
 export type { ApiClientOptions, FetchLike, RequestOptions } from "./http";
-export { SorobanGateway, scv, transactionHashFromXdr } from "./soroban";
+export { SorobanGateway, SorobanSimulationError, scv, transactionHashFromXdr } from "./soroban";
 export type {
   AwaitTransactionOptions,
   InvocationRequest,

@@ -684,14 +684,14 @@ const TREASURY_OVERVIEW = object(
 const SETTLEMENT_BATCH_CREATED = object(
   {
     window: ref("SettlementWindow"),
-    intent: { ...TRANSACTION_INTENT, nullable: true },
+    intent: TRANSACTION_INTENT,
   },
   ["window", "intent"],
 );
 
 const SETTLEMENT_INTENTS = object(
   {
-    windowIdOnChain: NULLABLE_STRING,
+    windowIdOnChain: { type: "string" },
     intents: array(ref("TransactionIntent")),
   },
   ["windowIdOnChain", "intents"],
@@ -699,7 +699,7 @@ const SETTLEMENT_INTENTS = object(
 
 const SETTLEMENT_INTENT_WRAPPER = object(
   {
-    intent: { ...TRANSACTION_INTENT, nullable: true },
+    intent: TRANSACTION_INTENT,
   },
   ["intent"],
 );

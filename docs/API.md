@@ -1020,8 +1020,8 @@ must be treated as untrusted input.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks). Requires a linked `stellarAddress` on the principal.
 - **Body:** local `SettlementBatchSchema` in [`apps/api/src/modules/platform.ts`](../apps/api/src/modules/platform.ts) — `token` (required, contract id matching `/^C[A-Z2-7]{55}$/`), `periodStart` and `periodEnd` (required ISO datetime strings; `periodStart < periodEnd`, `periodStart` not after current ledger time, and the period at most `SETTLEMENT_MAX_PERIOD_SECS = 7776000` seconds / 90 days), `entries` (required array 1–20 of `{ payee: /^G[A-Z2-7]{55}$/, amount: PositiveAmountSchema, merchantId?: string }`). Unique payees; positive i128 amounts with total within i128 range; when `merchantId` is present the merchant must exist and its `settlementAddress` must equal `payee`. The 20-entry cap matches `SettlementManager.MAX_ENTRIES`.
-- **Success:** `201` — `{ "window": SettlementWindowRecord, "intent": TransactionIntent }` where the window includes `id`, `token`, `periodStart`, `periodEnd`, `status`, `total`, `windowIdOnChain`, `txHash`, `createdAt`, `executedAt`, and `entries` (`payee`, `amount`, `merchantId`). The `intent` is `open_window` for the caller's wallet.
-- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (missing wallet, invalid period, entry count, duplicate payee, payee mismatch, non-positive amount), `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found), `409 CONFLICT` (batch already exists for token and period).
+- **Success:** `201` — `{ "window": SettlementWindowRecord, "intent": TransactionIntent }` where the window includes `id`, `token`, `periodStart`, `periodEnd`, `status`, `total`, `windowIdOnChain`, `txHash`, `createdAt`, `executedAt`, and `entries` (`payee`, `amount`, `merchantId`). The non-null `intent` is `open_window` for the caller's wallet.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (missing wallet, invalid period, entry count, duplicate payee, payee mismatch, non-positive amount), `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found), `409 CONFLICT` (batch already exists for token and period), `503 SERVICE_UNAVAILABLE` (unable to build the open intent).
 - **SDK:** [`api.settlements.createBatch`](../packages/sdk/src/api.ts) (typed `SettlementBatchCreatedResponse`).
 
 #### `GET /v1/settlements/:id`
@@ -1036,16 +1036,16 @@ must be treated as untrusted input.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
 - **Body:** local `SettlementLinkSchema` — `windowId` (required, decimal string matching `/^[1-9][0-9]*$/`).
-- **Success:** `201` — updated `SettlementWindowRecord` with `windowIdOnChain` recorded. Rejects if already linked or if the on-chain id is linked to another batch.
-- **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`settlement batch is already linked on chain`, `that on-chain window is already linked`).
+- **Success:** `201` — updated `SettlementWindowRecord` with `windowIdOnChain` recorded. The API reads the on-chain window and requires matching token and period, `OPEN` status, and no existing entries before linking; the indexer's open event can still link the same batch first.
+- **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND` (local batch or on-chain window), `409 CONFLICT` (already linked, mismatched token/period/status, or non-empty on-chain window), `503 SERVICE_UNAVAILABLE` (settlement contract not configured).
 - **SDK:** [`api.settlements.link`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/settlements/:id/intents`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks); requires a linked `stellarAddress`.
 - **Body:** none.
-- **Success:** `201` — `{ "windowIdOnChain": string | null, "intents": TransactionIntent[] }`. While unlinked, returns the `open_window` intent. Once linked and `OPEN`, returns one `add_entry` intent per payee sorted by payee address followed by `close_window`.
-- **Errors:** `400 BAD_REQUEST` (`operator wallet address is required`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`settlement batch is not open`).
+- **Success:** `201` — `{ "windowIdOnChain": string, "intents": TransactionIntent[] }`. Requires the batch to be linked. The API reads the chain state, returns only intents for missing entries, and returns a `close_window` intent only after all stored entries match the on-chain entries. A confirmed closed window returns an empty list.
+- **Errors:** `400 BAD_REQUEST` (`operator wallet address is required`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (unlinked batch, mismatched on-chain window/entries, or non-open batch), `503 SERVICE_UNAVAILABLE` (unable to build an intent).
 - **SDK:** [`api.settlements.intents`](../packages/sdk/src/api.ts) (typed `SettlementIntentsResponse`).
 
 #### `POST /v1/settlements/:id/execute-intent`
@@ -1053,15 +1053,15 @@ must be treated as untrusted input.
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks); requires a linked `stellarAddress`.
 - **Body:** none.
 - **Success:** `201` — `{ "intent": TransactionIntent }` for `execute` of a `CLOSED`, linked batch.
-- **Errors:** `400 BAD_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`settlement batch is not linked`, `settlement batch is not closed`).
+- **Errors:** `400 BAD_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (unlinked batch, mismatched on-chain batch/entries, or not closed on chain), `503 SERVICE_UNAVAILABLE` (unable to build the execute intent).
 - **SDK:** [`api.settlements.executeIntent`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/settlements/:id/cancel-intent`
 
 - **Auth:** Required; role: `ADMIN`.
 - **Body:** none.
-- **Success:** `201` — `{ "intent": TransactionIntent }` for cancel of a linked, non-`EXECUTED` batch.
-- **Errors:** `400 BAD_REQUEST` (`admin wallet address is required`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`settlement batch is not linked`, `executed batches cannot be cancelled`).
+- **Success:** `201` — `{ "intent": TransactionIntent }` for cancel of a linked on-chain `OPEN` or `CLOSED` batch.
+- **Errors:** `400 BAD_REQUEST` (`admin wallet address is required`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (unlinked or terminal batch, or mismatched on-chain batch), `503 SERVICE_UNAVAILABLE` (unable to build the cancel intent).
 - **SDK:** [`api.settlements.cancelIntent`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/admin/settlements/run`

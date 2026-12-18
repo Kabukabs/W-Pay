@@ -153,16 +153,16 @@ export interface SettlementBatchRecord extends SettlementBatchSummary {
 
 export interface SettlementBatchCreatedResponse {
   window: SettlementBatchRecord;
-  intent: TransactionIntent | null;
+  intent: TransactionIntent;
 }
 
 export interface SettlementIntentsResponse {
-  windowIdOnChain: string | null;
+  windowIdOnChain: string;
   intents: TransactionIntent[];
 }
 
 export interface SettlementIntentResponse {
-  intent: TransactionIntent | null;
+  intent: TransactionIntent;
 }
 
 export type SettlementMode = "off" | "prepare" | "execute";

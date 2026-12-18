@@ -476,6 +476,9 @@ describe("OpenAPI document", () => {
       | undefined;
     expect(refundRejectProperties?.reason?.maxLength).toBe(128);
     expect(refundRejectProperties?.reason?.pattern).toBe("^[^\\u0000-\\u001F\\u007F]+$");
+    const settlementCreatedProperties = components.schemas.SettlementBatchCreatedResponse
+      ?.properties as Record<string, JsonObject> | undefined;
+    expect(settlementCreatedProperties?.intent?.nullable).not.toBe(true);
     const paymentProperties = components.schemas.PaymentRecord?.properties as Record<string, JsonObject>;
     expect(paymentProperties.amount?.type).toBe("string");
     expect(paymentProperties.fee?.type).toBe("string");

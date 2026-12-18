@@ -13,6 +13,7 @@ import {
   Post,
   Query,
   Res,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
@@ -42,6 +43,12 @@ import type { ContractName } from "@wpay/config";
 import { Indexer } from "@wpay/indexer/indexer";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
+import {
+  readSettlementWindow,
+  SettlementExecutionError,
+  SettlementWindowNotFoundError,
+  type OnChainWindow,
+} from "../settlement-executor";
 import { AuditService } from "../audit.service";
 import { probeRedis } from "../rate-limit.store";
 import { formatHttpMetrics } from "../http-metrics";
@@ -463,6 +470,14 @@ export class PlatformService {
       entries.push({ payee: entry.payee, amount, merchantId: entry.merchantId ?? null });
     }
 
+    const intent = await this.soroban.openSettlementWindowIntent({
+      operator: user.stellarAddress,
+      token: input.token,
+      periodStart: periodStartSecs,
+      periodEnd: periodEndSecs,
+    });
+    if (!intent) throw new ServiceUnavailableException("unable to build settlement window intent");
+
     let window;
     try {
       window = await this.prisma.settlementWindow.create({
@@ -482,12 +497,6 @@ export class PlatformService {
       throw error;
     }
 
-    const intent = await this.soroban.openSettlementWindowIntent({
-      operator: user.stellarAddress,
-      token: input.token,
-      periodStart: Math.floor(periodStart.getTime() / 1000),
-      periodEnd: Math.floor(periodEnd.getTime() / 1000),
-    });
     await this.audit.record(user, "settlement.batch.create", "SettlementWindow", window.id, {
       token: input.token,
       total: total.toString(),
@@ -513,13 +522,28 @@ export class PlatformService {
       throw new ConflictException("settlement batch is already linked on chain");
     }
     const onChain = BigInt(windowId);
+    const onChainWindow = await this.readSettlementBatchWindow(user, row, onChain);
+    if (onChainWindow.status !== "OPEN") {
+      throw new ConflictException("only an open on-chain settlement window can be linked");
+    }
+    if (onChainWindow.entries.length !== 0) {
+      throw new ConflictException("only an empty on-chain settlement window can be linked");
+    }
     const clash = await this.prisma.settlementWindow.findUnique({ where: { windowIdOnChain: onChain } });
     if (clash) throw new ConflictException("that on-chain window is already linked");
-    const updated = await this.prisma.settlementWindow.update({
-      where: { id },
-      data: { windowIdOnChain: onChain },
-      include: { entries: true },
-    });
+    let updated: Prisma.SettlementWindowGetPayload<{ include: { entries: true } }>;
+    try {
+      updated = await this.prisma.settlementWindow.update({
+        where: { id },
+        data: { windowIdOnChain: onChain },
+        include: { entries: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("that on-chain window is already linked");
+      }
+      throw error;
+    }
     await this.audit.record(user, "settlement.batch.link", "SettlementWindow", id, { windowId });
     return settlementWindowRecord(updated);
   }
@@ -533,42 +557,70 @@ export class PlatformService {
     if (!row) throw new NotFoundException("settlement batch not found");
     if (row.status !== "OPEN") throw new ConflictException("settlement batch is not open");
     if (row.windowIdOnChain === null) {
-      const intent = await this.soroban.openSettlementWindowIntent({
-        operator: user.stellarAddress,
-        token: row.token,
-        periodStart: Math.floor(row.periodStart.getTime() / 1000),
-        periodEnd: Math.floor(row.periodEnd.getTime() / 1000),
-      });
-      return { windowIdOnChain: null, intents: intent ? [intent] : [] };
+      throw new ConflictException("settlement batch must be linked before entry intents can be built");
     }
+    const onChain = await this.readSettlementBatchWindow(user, row, row.windowIdOnChain);
+
+    const expected = new Map(row.entries.map((entry) => [entry.payee, entry.amount]));
+    const onChainEntries = new Map<string, bigint>();
+    for (const entry of onChain.entries) {
+      if (onChainEntries.has(entry.payee)) {
+        throw new ConflictException("on-chain settlement window contains duplicate payees");
+      }
+      if (expected.get(entry.payee) !== entry.amount) {
+        throw new ConflictException("on-chain settlement entries do not match the batch");
+      }
+      onChainEntries.set(entry.payee, entry.amount);
+    }
+    if (onChain.status === "CLOSED" && onChainEntries.size === expected.size) {
+      return { windowIdOnChain: row.windowIdOnChain.toString(), intents: [] };
+    }
+    if (onChain.status !== "OPEN") {
+      throw new ConflictException("on-chain settlement window is not open");
+    }
+
+    const missingEntries = row.entries.filter((entry) => !onChainEntries.has(entry.payee));
     const intents: TransactionIntent[] = [];
-    for (const entry of row.entries.sort((a, b) => a.payee.localeCompare(b.payee))) {
+    for (const entry of missingEntries.sort((a, b) => a.payee.localeCompare(b.payee))) {
       const intent = await this.soroban.addSettlementEntryIntent({
         operator: user.stellarAddress,
         windowId: row.windowIdOnChain,
         payee: entry.payee,
         amount: entry.amount,
       });
-      if (intent) intents.push(intent);
+      if (!intent) throw new ServiceUnavailableException("unable to build settlement entry intent");
+      intents.push(intent);
     }
-    const close = await this.soroban.closeSettlementWindowIntent(
-      user.stellarAddress,
-      row.windowIdOnChain,
-    );
-    if (close) intents.push(close);
+    if (missingEntries.length === 0) {
+      const close = await this.soroban.closeSettlementWindowIntent(
+        user.stellarAddress,
+        row.windowIdOnChain,
+      );
+      if (!close) throw new ServiceUnavailableException("unable to build settlement close intent");
+      intents.push(close);
+    }
     return { windowIdOnChain: row.windowIdOnChain.toString(), intents };
   }
 
   async executeSettlementIntent(user: AuthUser, id: string) {
     if (!user.stellarAddress) throw new BadRequestException("operator wallet address is required");
-    const row = await this.prisma.settlementWindow.findUnique({ where: { id } });
+    const row = await this.prisma.settlementWindow.findUnique({
+      where: { id },
+      include: { entries: true },
+    });
     if (!row) throw new NotFoundException("settlement batch not found");
     if (row.windowIdOnChain === null) throw new ConflictException("settlement batch is not linked");
     if (row.status !== "CLOSED") throw new ConflictException("settlement batch is not closed");
+    const onChain = await this.readSettlementBatchWindow(user, row, row.windowIdOnChain);
+    this.assertSettlementEntriesMatch(row.entries, onChain.entries);
+    if (onChain.status !== "CLOSED") {
+      throw new ConflictException("on-chain settlement batch is not closed");
+    }
     const intent = await this.soroban.executeSettlementWindowIntent(
       user.stellarAddress,
       row.windowIdOnChain,
     );
+    if (!intent) throw new ServiceUnavailableException("unable to build settlement execute intent");
     await this.audit.record(user, "settlement.batch.execute", "SettlementWindow", id, {
       windowId: row.windowIdOnChain.toString(),
     });
@@ -577,18 +629,76 @@ export class PlatformService {
 
   async cancelSettlementIntent(user: AuthUser, id: string) {
     if (!user.stellarAddress) throw new BadRequestException("admin wallet address is required");
-    const row = await this.prisma.settlementWindow.findUnique({ where: { id } });
+    const row = await this.prisma.settlementWindow.findUnique({
+      where: { id },
+      include: { entries: true },
+    });
     if (!row) throw new NotFoundException("settlement batch not found");
     if (row.windowIdOnChain === null) throw new ConflictException("settlement batch is not linked");
-    if (row.status === "EXECUTED") throw new ConflictException("executed batches cannot be cancelled");
+    if (row.status === "EXECUTED" || row.status === "CANCELLED") {
+      throw new ConflictException("terminal settlement batches cannot be cancelled");
+    }
+    const onChain = await this.readSettlementBatchWindow(user, row, row.windowIdOnChain);
+    if (onChain.status !== "OPEN" && onChain.status !== "CLOSED") {
+      throw new ConflictException("on-chain settlement batch cannot be cancelled");
+    }
     const intent = await this.soroban.cancelSettlementWindowIntent(
       user.stellarAddress,
       row.windowIdOnChain,
     );
+    if (!intent) throw new ServiceUnavailableException("unable to build settlement cancel intent");
     await this.audit.record(user, "settlement.batch.cancel", "SettlementWindow", id, {
       windowId: row.windowIdOnChain.toString(),
     });
     return { intent };
+  }
+
+  private async readSettlementBatchWindow(
+    user: AuthUser,
+    row: { token: string; periodStart: Date; periodEnd: Date },
+    windowId: bigint,
+  ) {
+    const source = requireStellarAddress(user);
+    if (!this.soroban.has("settlementManager")) {
+      throw new ServiceUnavailableException("settlement manager contract is not configured");
+    }
+    let onChain: OnChainWindow;
+    try {
+      onChain = await readSettlementWindow(this.soroban, windowId, source);
+    } catch (error) {
+      if (error instanceof SettlementWindowNotFoundError) {
+        throw new NotFoundException("on-chain settlement window not found");
+      }
+      if (error instanceof SettlementExecutionError) {
+        throw new ConflictException("on-chain settlement window state could not be verified");
+      }
+      throw error;
+    }
+    if (
+      onChain.token !== row.token ||
+      onChain.periodStartSecs !== BigInt(Math.floor(row.periodStart.getTime() / 1000)) ||
+      onChain.periodEndSecs !== BigInt(Math.floor(row.periodEnd.getTime() / 1000))
+    ) {
+      throw new ConflictException("on-chain settlement window does not match the batch");
+    }
+    return onChain;
+  }
+
+  private assertSettlementEntriesMatch(
+    expected: { payee: string; amount: bigint }[],
+    actual: { payee: string; amount: bigint }[],
+  ): void {
+    if (expected.length !== actual.length) {
+      throw new ConflictException("on-chain settlement entries do not match the batch");
+    }
+    const byPayee = new Map(expected.map((entry) => [entry.payee, entry.amount]));
+    if (
+      byPayee.size !== expected.length ||
+      new Set(actual.map((entry) => entry.payee)).size !== actual.length ||
+      actual.some((entry) => byPayee.get(entry.payee) !== entry.amount)
+    ) {
+      throw new ConflictException("on-chain settlement entries do not match the batch");
+    }
   }
 
   async treasuryOverview(user: AuthUser, merchantId?: string) {
@@ -891,7 +1001,7 @@ export class SettlementsController {
     return this.platform.getSettlementBatch(id);
   }
 
-  @ApiRoute({"summary":"Link an on-chain settlement window id","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"body":"SettlementLinkInput","status":201,"response":"SettlementWindow","errors":[404,409]})
+  @ApiRoute({"summary":"Link an on-chain settlement window id","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"body":"SettlementLinkInput","status":201,"response":"SettlementWindow","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/link")
   link(
@@ -902,7 +1012,7 @@ export class SettlementsController {
     return this.platform.linkSettlementWindow(user, id, body.windowId);
   }
 
-  @ApiRoute({"summary":"Build settlement window transactions","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentsResponse","errors":[404,409,503]})
+  @ApiRoute({"summary":"Build settlement window transactions","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentsResponse","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/intents")
   intents(@CurrentUser() user: AuthUser, @Param("id") id: string) {
