@@ -20,7 +20,14 @@ export interface ContractRunState {
 export interface IndexerHealthInput {
   leader: boolean;
   lastRun: Date;
+  lastAttemptAt?: Date;
+  lastSuccessAt?: Date | null;
   lastError: string | null;
+  lastRunError?: string | null;
+  lastDatabaseError?: string | null;
+  databaseUp?: boolean;
+  runFailuresTotal?: number;
+  metricsErrorsTotal?: number;
   unresolvedFailures: number;
   unresolvedGaps?: number;
   contractStates: Record<string, ContractRunState>;
@@ -30,7 +37,12 @@ export interface IndexerHealthSnapshot {
   status: "ok" | "degraded";
   role: "leader" | "follower";
   lastRun: string;
+  lastAttemptAt: string;
+  lastSuccessAt: string | null;
   lastError: string | null;
+  lastRunError: string | null;
+  lastDatabaseError: string | null;
+  databaseUp: boolean;
   unresolvedFailures: number;
   unresolvedGaps: number;
   contracts: number;
@@ -89,7 +101,12 @@ export function buildHealthSnapshot(input: IndexerHealthInput): IndexerHealthSna
     status: degraded ? "degraded" : "ok",
     role: input.leader ? "leader" : "follower",
     lastRun: input.lastRun.toISOString(),
-    lastError: input.lastError,
+    lastAttemptAt: lastAttemptAt.toISOString(),
+    lastSuccessAt: lastSuccessAt ? lastSuccessAt.toISOString() : null,
+    lastError: lastRunError ?? lastDatabaseError,
+    lastRunError,
+    lastDatabaseError,
+    databaseUp,
     unresolvedFailures: input.unresolvedFailures,
     unresolvedGaps,
     contracts: states.length,
@@ -107,9 +124,28 @@ export function renderMetrics(input: IndexerHealthInput): string {
     a.contract.localeCompare(b.contract),
   );
   const failed = states.filter((state) => state.status === "failed").length;
+  const lastAttemptAt = input.lastAttemptAt ?? input.lastRun;
+  const lastSuccessAt = input.lastSuccessAt === undefined ? input.lastRun : input.lastSuccessAt;
+  const successSeconds = lastSuccessAt ? Math.floor(lastSuccessAt.getTime() / 1000) : 0;
+  const attemptSeconds = Math.floor(lastAttemptAt.getTime() / 1000);
+  const lastRunError = input.lastRunError !== undefined ? input.lastRunError : input.lastError;
+  const databaseUp = input.databaseUp ?? !input.lastDatabaseError;
+  const lastRunOk = lastRunError === null && failed === 0;
   const lines = [
     "# TYPE wpay_indexer_last_run_timestamp_seconds gauge",
-    `wpay_indexer_last_run_timestamp_seconds ${Math.floor(input.lastRun.getTime() / 1000)}`,
+    `wpay_indexer_last_run_timestamp_seconds ${successSeconds}`,
+    "# TYPE wpay_indexer_last_success_timestamp_seconds gauge",
+    `wpay_indexer_last_success_timestamp_seconds ${successSeconds}`,
+    "# TYPE wpay_indexer_last_attempt_timestamp_seconds gauge",
+    `wpay_indexer_last_attempt_timestamp_seconds ${attemptSeconds}`,
+    "# TYPE wpay_indexer_last_run_ok gauge",
+    `wpay_indexer_last_run_ok ${lastRunOk ? 1 : 0}`,
+    "# TYPE wpay_indexer_database_up gauge",
+    `wpay_indexer_database_up ${databaseUp ? 1 : 0}`,
+    "# TYPE wpay_indexer_run_failures_total counter",
+    `wpay_indexer_run_failures_total ${input.runFailuresTotal ?? 0}`,
+    "# TYPE wpay_indexer_metrics_errors_total counter",
+    `wpay_indexer_metrics_errors_total ${input.metricsErrorsTotal ?? 0}`,
     "# TYPE wpay_indexer_unresolved_failures gauge",
     `wpay_indexer_unresolved_failures ${input.unresolvedFailures}`,
     "# TYPE wpay_indexer_unresolved_gaps gauge",

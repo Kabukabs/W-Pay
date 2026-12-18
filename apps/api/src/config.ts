@@ -1,4 +1,12 @@
-import { networkConfig, parseServerEnv, type ContractIds, type NetworkConfig, type ServerEnv } from "@wpay/config";
+import { StrKey } from "@stellar/stellar-sdk";
+import {
+  assertPublicHttps,
+  networkConfig,
+  parseServerEnv,
+  type ContractIds,
+  type NetworkConfig,
+  type ServerEnv,
+} from "@wpay/config";
 
 export const APP_CONFIG = Symbol("APP_CONFIG");
 
@@ -19,24 +27,6 @@ export interface AppConfig {
   sorobanSourceSecret?: string;
 }
 
-const PLACEHOLDER_HOSTS = ["example.com", "example", "configuration-required.invalid"];
-
-function assertPublicHttps(name: string, value: string): void {
-  const url = new URL(value);
-  if (url.protocol !== "https:") {
-    throw new Error(`${name} must use https in production`);
-  }
-  const host = url.hostname.toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    PLACEHOLDER_HOSTS.some((placeholder) => host === placeholder || host.endsWith(`.${placeholder}`))
-  ) {
-    throw new Error(`${name} must be a real public hostname in production`);
-  }
-}
-
 /**
  * Production fails closed instead of silently degrading. A missing Redis URL,
  * placeholder hostnames or a development JWT secret stop the process at boot.
@@ -45,6 +35,8 @@ export function assertProductionConfig(env: ServerEnv): void {
   if (env.NODE_ENV !== "production") return;
   assertPublicHttps("API_PUBLIC_URL", env.API_PUBLIC_URL);
   assertPublicHttps("WEB_PUBLIC_URL", env.WEB_PUBLIC_URL);
+  if (env.STELLAR_RPC_URL) assertPublicHttps("STELLAR_RPC_URL", env.STELLAR_RPC_URL);
+  if (env.STELLAR_HORIZON_URL) assertPublicHttps("STELLAR_HORIZON_URL", env.STELLAR_HORIZON_URL);
   for (const origin of (env.CORS_ORIGINS ?? "").split(",")) {
     const trimmed = origin.trim();
     if (trimmed) assertPublicHttps("CORS_ORIGINS", trimmed);
@@ -62,15 +54,24 @@ export function assertProductionConfig(env: ServerEnv): void {
 /** Parses and validates the environment once, at bootstrap. */
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   const { env, contracts, adminAddresses } = parseServerEnv(source);
+  if (env.SOROBAN_SOURCE_SECRET && !StrKey.isValidEd25519SecretSeed(env.SOROBAN_SOURCE_SECRET)) {
+    throw new Error("SOROBAN_SOURCE_SECRET is not a valid Stellar secret seed");
+  }
   assertProductionConfig(env);
   const network = networkConfig(env.STELLAR_NETWORK);
+  const rpcUrl = env.STELLAR_RPC_URL ?? network.rpcUrl;
+  const horizonUrl = env.STELLAR_HORIZON_URL ?? network.horizonUrl;
+  if (env.NODE_ENV === "production") {
+    assertPublicHttps("STELLAR_RPC_URL", rpcUrl);
+    assertPublicHttps("STELLAR_HORIZON_URL", horizonUrl);
+  }
   const sameSite: CookieSameSite =
     env.REFRESH_COOKIE_SAMESITE ?? (env.NODE_ENV === "production" ? "none" : "lax");
   return {
     env: {
       ...env,
-      STELLAR_RPC_URL: env.STELLAR_RPC_URL ?? network.rpcUrl,
-      STELLAR_HORIZON_URL: env.STELLAR_HORIZON_URL ?? network.horizonUrl,
+      STELLAR_RPC_URL: rpcUrl,
+      STELLAR_HORIZON_URL: horizonUrl,
     },
     contracts,
     adminAddresses,

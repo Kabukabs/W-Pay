@@ -306,7 +306,7 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
     expect(recovered.attempts).toBe(0);
   });
 
-  it("does not schedule automatic retries for non-retryable failures", async () => {
+  it("parks non-retryable failures until an operator manually retries", async () => {
     const terminalToken = token();
     await createPayment({
       merchantId: merchantA.id,
@@ -314,6 +314,7 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
       amount: 120n,
       net: 100n,
     });
+    const callsBefore = executor.calls.length;
     executor.handler = async () => {
       throw new SettlementExecutionError("on-chain window has different entries", false);
     };
@@ -326,6 +327,60 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
     expect(window.nextAttemptAt).toBeNull();
     expect(window.autoRetryable).toBe(false);
     expect(window.lastError).toContain("different entries");
+    expect(executor.calls.length - callsBefore).toBe(1);
+
+    // Subsequent automatic runs must not re-claim or re-execute the parked window.
+    const secondRun = await service.run({
+      force: true,
+      now: new Date(Date.now() + 60 * 60_000),
+    });
+    expect(secondRun.execution.attempted).toBe(0);
+    expect(secondRun.execution.failed).toBe(0);
+    expect(executor.calls.length - callsBefore).toBe(1);
+
+    const stillParked = await prisma.settlementWindow.findUniqueOrThrow({
+      where: { id: window.id },
+    });
+    expect(stillParked.attempts).toBe(1);
+    expect(stillParked.terminalAt).not.toBeNull();
+
+    const failedAudits = await prisma.auditLog.count({
+      where: { action: "settlement.auto.failed", entityId: window.id },
+    });
+    expect(failedAudits).toBe(1);
+
+    const failedNotifications = await prisma.notification.count({
+      where: {
+        entityId: window.id,
+        title: "Automatic settlement failed",
+      },
+    });
+    expect(failedNotifications).toBe(1);
+
+    // Manual retry clears terminalAt and makes the window eligible again.
+    await service.retryBatch(
+      { id: "admin", role: "ADMIN", viaApiKey: false, stellarAddress: address() },
+      window.id,
+    );
+    const unparked = await prisma.settlementWindow.findUniqueOrThrow({
+      where: { id: window.id },
+    });
+    expect(unparked.terminalAt).toBeNull();
+    expect(unparked.nextAttemptAt).not.toBeNull();
+
+    executor.handler = async (w) => executed(w);
+    const retried = await service.run({
+      force: true,
+      now: new Date(Date.now() + 5_000),
+    });
+    expect(retried.execution.executed).toBe(1);
+    expect(executor.calls.length - callsBefore).toBe(2);
+    const recovered = await prisma.settlementWindow.findUniqueOrThrow({
+      where: { id: window.id },
+    });
+    expect(recovered.status).toBe("EXECUTED");
+    expect(recovered.terminalAt).toBeNull();
+    expect(recovered.lastError).toBeNull();
   });
 
   it("releases payments from cancelled batches so they can settle again", async () => {

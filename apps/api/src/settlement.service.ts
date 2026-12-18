@@ -417,6 +417,7 @@ export class SettlementAutomationService {
         auto: true,
         autoRetryable: true,
         status: { in: ["OPEN", "CLOSED"] },
+        terminalAt: null,
         OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
       },
       include: { entries: { orderBy: { payee: "asc" } } },
@@ -495,6 +496,7 @@ export class SettlementAutomationService {
             lastError: message.slice(0, 2_000),
             autoRetryable: retryable,
             nextAttemptAt: retryable ? new Date(now.getTime() + delayMinutes * 60_000) : null,
+            terminalAt: retryable ? null : now,
             alertedAt: window.alertedAt ?? now,
           },
         });
@@ -634,6 +636,7 @@ export class SettlementAutomationService {
       where: { id },
       data: {
         nextAttemptAt: now,
+        terminalAt: null,
         lastError: window.lastError ? `${window.lastError} (manual retry requested)` : null,
         alertedAt: null,
       },
@@ -670,6 +673,7 @@ export class SettlementAutomationService {
           lastError: row.lastError,
           lastAttemptAt: row.lastAttemptAt?.toISOString() ?? null,
           nextAttemptAt: row.nextAttemptAt?.toISOString() ?? null,
+          terminalAt: row.terminalAt?.toISOString() ?? null,
           createdAt: row.createdAt.toISOString(),
           executedAt: row.executedAt?.toISOString() ?? null,
           entries: row.entries.map((entry) => ({
