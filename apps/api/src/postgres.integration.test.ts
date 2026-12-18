@@ -1372,15 +1372,82 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
   });
 
   describe("platform administration", () => {
-    it("reports an analytics overview for a merchant", async () => {
-      const response = await json<{ paymentCount: number; grossVolume: string }>(
-        harness.baseUrl,
-        `/analytics/overview?merchantId=${merchantId}`,
-        { token: adminToken },
-      );
+    it("reports an analytics overview broken down per token", async () => {
+      const xlmToken = "native";
+      const usdcToken = StrKey.encodeContract(randomBytes(32));
+      const now = new Date();
+      const xlmPayment = await harness.prisma.payment.create({
+        data: {
+          merchantId,
+          payerAddress: payer,
+          token: xlmToken,
+          amount: 1_000n,
+          fee: 25n,
+          net: 975n,
+          status: "SETTLED",
+          createdAt: now,
+        },
+      });
+      created.payments.push(xlmPayment.id);
+      const usdcPayment = await harness.prisma.payment.create({
+        data: {
+          merchantId,
+          payerAddress: payer,
+          token: usdcToken,
+          amount: 5_000n,
+          fee: 125n,
+          net: 4_875n,
+          refunded: 500n,
+          status: "PARTIALLY_REFUNDED",
+          createdAt: now,
+        },
+      });
+      created.payments.push(usdcPayment.id);
+
+      const response = await json<{
+        merchantId: string;
+        pendingRefunds: number;
+        byToken: Array<{
+          token: string;
+          grossVolume: string;
+          feesPaid: string;
+          refundedVolume: string;
+          paymentCount: number;
+          settledCount: number;
+          refundCount: number;
+          averagePayment: string;
+          daily: Array<{ date: string; volume: string; count: number }>;
+        }>;
+      }>(harness.baseUrl, `/analytics/overview?merchantId=${merchantId}`, { token: adminToken });
       expect(response.status).toBe(200);
-      expect(response.body).toHaveProperty("paymentCount");
-      expect(response.body).toHaveProperty("grossVolume");
+      expect(response.body.merchantId).toBe(merchantId);
+      expect(response.body.pendingRefunds).toBeGreaterThanOrEqual(0);
+      expect(response.body).not.toHaveProperty("grossVolume");
+      expect(response.body).not.toHaveProperty("paymentCount");
+      const xlm = response.body.byToken.find((entry) => entry.token === xlmToken);
+      const usdc = response.body.byToken.find((entry) => entry.token === usdcToken);
+      expect(xlm).toMatchObject({
+        grossVolume: "1000",
+        feesPaid: "25",
+        refundedVolume: "0",
+        paymentCount: 1,
+        settledCount: 1,
+        refundCount: 0,
+        averagePayment: "1000",
+      });
+      expect(usdc).toMatchObject({
+        grossVolume: "5000",
+        feesPaid: "125",
+        refundedVolume: "500",
+        paymentCount: 1,
+        settledCount: 1,
+        refundCount: 1,
+        averagePayment: "5000",
+      });
+      for (const token of [xlm, usdc]) {
+        expect(token?.daily).toHaveLength(1);
+        expect(token?.daily[0]).toMatchObject({ count: 1 });
+      }
     });
 
     it("restricts analytics to accessible merchants", async () => {
@@ -1502,9 +1569,29 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       expect(missing.status).toBe(404);
     });
 
-    it("builds a treasury overview", async () => {
-      const response = await json(harness.baseUrl, "/treasury/overview", { token: adminToken });
+    it("builds a treasury overview grouped by token", async () => {
+      const response = await json<{
+        vaultConfigured: boolean;
+        byToken: Array<{
+          token: string;
+          feeRevenue: string;
+          grossVolume: string;
+          refundedVolume: string;
+          paymentCount: number;
+        }>;
+      }>(harness.baseUrl, "/treasury/overview", { token: adminToken });
       expect(response.status).toBe(200);
+      expect(typeof response.body.vaultConfigured).toBe("boolean");
+      expect(Array.isArray(response.body.byToken)).toBe(true);
+      expect(response.body).not.toHaveProperty("feeRevenue");
+      expect(response.body).not.toHaveProperty("grossVolume");
+      for (const entry of response.body.byToken) {
+        expect(typeof entry.token).toBe("string");
+        expect(typeof entry.feeRevenue).toBe("string");
+        expect(typeof entry.grossVolume).toBe("string");
+        expect(typeof entry.refundedVolume).toBe("string");
+        expect(typeof entry.paymentCount).toBe("number");
+      }
     });
 
     it("refuses a treasury withdrawal when contracts are unconfigured", async () => {
@@ -1672,6 +1759,10 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     });
 
     it("refuses a payment intent for an unconfigured router", async () => {
+      await harness.prisma.merchant.update({
+        where: { id: merchantId },
+        data: { registryId: 42n },
+      });
       const response = await json(harness.baseUrl, `/payments/${paymentId}/intent`, {
         token: adminToken,
       });

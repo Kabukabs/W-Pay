@@ -18,6 +18,7 @@ import type {
   LoginInput,
   MerchantRecord,
   NotificationRecord,
+  Page,
   PaymentLinkRecord,
   PaymentRecord,
   PublicInvoiceRecord,
@@ -71,8 +72,8 @@ export interface RefundIntentResponse {
   transaction: TransactionIntent | null;
 }
 
-export interface AnalyticsOverview {
-  merchantId: string;
+export interface AnalyticsTokenOverview {
+  token: string;
   grossVolume: string;
   feesPaid: string;
   refundedVolume: string;
@@ -82,6 +83,311 @@ export interface AnalyticsOverview {
   pendingRefunds: number;
   averagePayment: string;
   daily: Array<{ date: string; volume: string; count: number }>;
+}
+
+export interface AnalyticsOverview {
+  merchantId: string;
+  pendingRefunds: number;
+  /** Financial totals and daily series isolated per token; assets are never summed together. */
+  byToken: AnalyticsTokenOverview[];
+}
+
+export interface TreasuryTokenOverview {
+  token: string;
+  feeRevenue: string;
+  grossVolume: string;
+  refundedVolume: string;
+  paymentCount: number;
+}
+
+export interface TreasuryOverview {
+  vaultConfigured: boolean;
+  /** Treasury totals isolated per token; amounts are base units for each token. */
+  byToken: TreasuryTokenOverview[];
+}
+
+export type NotificationPage = Page<NotificationRecord>;
+
+export interface TransactionSubmitResult {
+  hash: string;
+  status: "SUCCESS" | "FAILED" | "NOT_FOUND";
+  /** Final ledger that included the transaction, when the network reported one. */
+  ledger?: number;
+  /** Alias of `ledger` matching `SorobanGateway.submit`'s `SubmitResult`. */
+  latestLedger?: number;
+  returnValue?: unknown;
+}
+
+export interface SettlementEntryRecord {
+  payee: string;
+  amount: string;
+  merchantId: string | null;
+}
+
+export interface SettlementBatchSummary {
+  id: string;
+  token: string;
+  periodStart: string;
+  periodEnd: string;
+  status: "OPEN" | "CLOSED" | "EXECUTED" | "CANCELLED" | string;
+  total: string;
+}
+
+export interface SettlementBatchRecord extends SettlementBatchSummary {
+  windowIdOnChain: string | null;
+  txHash: string | null;
+  createdAt: string;
+  executedAt: string | null;
+  entries: SettlementEntryRecord[];
+}
+
+export interface SettlementBatchInput {
+  token: string;
+  periodStart: string;
+  periodEnd: string;
+  entries: Array<{ payee: string; amount: string; merchantId?: string }>;
+}
+
+export interface SettlementBatchCreatedResponse {
+  window: SettlementBatchRecord;
+  intent: TransactionIntent | null;
+}
+
+export interface SettlementIntentsResponse {
+  windowIdOnChain: string | null;
+  intents: TransactionIntent[];
+}
+
+export interface SettlementIntentResponse {
+  intent: TransactionIntent | null;
+}
+
+export type SettlementMode = "off" | "prepare" | "execute";
+
+export interface SettlementRunSummary {
+  mode: SettlementMode;
+  skipped?: string;
+  releasedPayments: number;
+  batchesCreated: number;
+  paymentsAssigned: number;
+  assignedTotal: string;
+  batches: Array<{ id: string; token: string; total: string; entries: number }>;
+  execution: {
+    attempted: number;
+    executed: number;
+    pending: number;
+    failed: number;
+    skipped?: string;
+  };
+  alerts: number;
+  errors: string[];
+}
+
+/** A settlement batch created by the automatic settlement worker. */
+export interface SettlementAutomationRecord {
+  id: string;
+  token: string;
+  status: SettlementBatchSummary["status"];
+  total: string;
+  periodStart: string;
+  periodEnd: string;
+  windowIdOnChain: string | null;
+  txHash: string | null;
+  attempts: number;
+  lastError: string | null;
+  lastAttemptAt: string | null;
+  nextAttemptAt: string | null;
+  terminalAt: string | null;
+  createdAt: string;
+  executedAt: string | null;
+  entries: Array<{ payee: string; amount: string; paymentCount: number }>;
+}
+
+export interface SettlementAutomationStatus {
+  mode: SettlementMode;
+  operatorAddress: string | null;
+  executorAvailable: boolean;
+  items: SettlementAutomationRecord[];
+  nextCursor: string | null;
+}
+
+export interface SettlementRetryResult {
+  retrying: boolean;
+  nextAttemptAt: string;
+}
+
+export interface SettlementReconciliationPayments {
+  count: number;
+  gross: string;
+  fees: string;
+  refunded: string;
+  payable: string;
+  allocated: string;
+  unallocated: string;
+}
+
+export interface SettlementReconciliationMerchant {
+  merchantId: string;
+  name: string;
+  settlementAddress: string;
+  paymentCount: number;
+  gross: string;
+  fees: string;
+  refunded: string;
+  payable: string;
+  allocated: string;
+}
+
+export interface SettlementReconciliationWindowStatus {
+  token: string;
+  status: string;
+  count: number;
+  total: string;
+}
+
+export interface SettlementReconciliationWindows {
+  byStatus: Record<string, SettlementReconciliationWindowStatus>;
+  stale: number;
+  failed: number;
+}
+
+export interface SettlementReconciliationTreasury {
+  feeRevenue: string;
+  grossVolume: string;
+  refundedVolume: string;
+}
+
+export interface SettlementReconciliationInvariants {
+  settledWithoutTx: number;
+  paidInvoicesWithoutPayment: number;
+  executedWithoutTx: number;
+  unallocatedPayments: number;
+  windowTotalMismatch: Array<{
+    token?: string;
+    id: string;
+    total: string;
+    entryTotal: string;
+  }>;
+}
+
+export interface SettlementReconciliationTokenReport {
+  token: string;
+  payments: SettlementReconciliationPayments;
+  merchants: SettlementReconciliationMerchant[];
+  windows: SettlementReconciliationWindows;
+  treasury: SettlementReconciliationTreasury;
+  invariants: SettlementReconciliationInvariants;
+}
+
+export interface SettlementReconciliationRecord {
+  generatedAt: string;
+  filters: { merchantId: string | null; token: string | null };
+  settings: {
+    mode: SettlementMode;
+    holdHours: number;
+    maxEntries: number;
+    retryMinutes: number;
+    alertMinutes: number;
+    executorAvailable: boolean;
+  };
+  tokens: SettlementReconciliationTokenReport[];
+  invariants: SettlementReconciliationInvariants;
+  /** Populated only when a single `token` filter scopes the report. */
+  payments: SettlementReconciliationPayments | null;
+  merchants: SettlementReconciliationMerchant[] | null;
+  windows: SettlementReconciliationWindows | null;
+  treasury: SettlementReconciliationTreasury | null;
+}
+
+export interface IndexerStatusRecord {
+  unresolvedFailures: number;
+  checkpoints: Array<{ contractId: string; lastLedger: number; updatedAt: string }>;
+  recent: Array<{
+    id: string;
+    contractId: string;
+    txHash: string;
+    ledger: number;
+    kind: string;
+    reason: string;
+    attempts: number;
+    createdAt: string;
+  }>;
+}
+
+export interface IndexerFailureRecord {
+  id: string;
+  contractId: string;
+  eventIndex: string;
+  txHash: string;
+  ledger: number;
+  kind: string;
+  reason: string;
+  attempts: number;
+  createdAt: string;
+}
+
+export type IndexerFailurePage = Page<IndexerFailureRecord>;
+
+export interface IndexerReplayInput {
+  contract: string;
+  fromLedger?: number;
+  maxPages?: number;
+}
+
+export interface ReplayResult {
+  contractId: string;
+  fromLedger: number;
+  pages: number;
+  fetched: number;
+  inserted: number;
+  skipped: number;
+  applied: number;
+  failed: number;
+  lastLedger: number;
+  done: boolean;
+}
+
+export interface ConsistencyReport {
+  generatedAt: string;
+  ok: boolean;
+  contracts: Array<{
+    contractId: string;
+    configured: boolean;
+    lastLedger: number | null;
+    cursor: string | null;
+    lagMinutes: number | null;
+    stale: boolean;
+  }>;
+  events: {
+    total: number;
+    byKind: Record<string, number>;
+    oldestLedger: number | null;
+    latestLedger: number | null;
+  };
+  failures: {
+    unresolved: number;
+    oldestUnresolvedAt: string | null;
+    maxAttempts: number;
+  };
+  gaps: {
+    unresolved: number;
+    oldestDetectedAt: string | null;
+    items: Array<{
+      id: string;
+      contractId: string;
+      requestedStartLedger: number;
+      retainedOldestLedger: number;
+      retainedLatestLedger: number;
+      reason: string;
+      detectedAt: string;
+    }>;
+  };
+  invariants: {
+    settledWithoutContractLink: number;
+    paidInvoicesWithoutPayment: number;
+    executedWindowsWithoutTx: number;
+    unknownEvents: number;
+  };
 }
 
 export interface ApiKeyRecord {
@@ -245,6 +551,13 @@ export class WPayApi {
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<PaymentRecord>("/v1/payments", query),
     get: (id: string) => this.http.request<PaymentRecord>("GET", `/v1/payments/${id}`),
+    /**
+     * Rebuilds the unsigned payment intent for checkout retries. Only a
+     * `PENDING` payment for an `ACTIVE` merchant with an on-chain `registryId`
+     * succeeds; finalized payments, inactive merchants and missing registry ids
+     * return `409 Conflict` (`ApiError.statusCode === 409`) without calling
+     * Soroban.
+     */
     intent: (id: string) =>
       this.http.request<TransactionIntent>("GET", `/v1/payments/${id}/intent`),
     confirm: (id: string, txHash: string) =>
@@ -353,16 +666,124 @@ export class WPayApi {
       this.http.request<TransactionIntent>("POST", `/v1/subscriptions/${id}/cancel`),
   };
 
+  transactions = {
+    /**
+     * Submits a wallet-signed Soroban transaction envelope. Public endpoint;
+     * the network validates signatures. Resolves only with the final ledger
+     * outcome (`FAILED` and `NOT_FOUND` are returned, not thrown).
+     */
+    submit: async (
+      xdr: string,
+      options?: RequestOptions,
+    ): Promise<TransactionSubmitResult> => {
+      const result = await this.http.request<TransactionSubmitResult>(
+        "POST",
+        "/v1/transactions/submit",
+        { xdr },
+        options,
+      );
+      if (result.latestLedger === undefined && result.ledger !== undefined) {
+        return { ...result, latestLedger: result.ledger };
+      }
+      return result;
+    },
+  };
+
+  treasury = {
+    /** Returns fee revenue and processed volume, isolated per token. */
+    overview: (query: { merchantId?: string } = {}) =>
+      this.http.request<TreasuryOverview>("GET", "/v1/treasury/overview", undefined, {
+        query,
+      }),
+    /**
+     * Builds an unsigned treasury withdrawal intent. Requires ADMIN with a
+     * linked Stellar wallet; the API never signs the transaction.
+     */
+    withdrawIntent: (input: { token: string; to: string; amount: string }) =>
+      this.http.request<TransactionIntent>(
+        "POST",
+        "/v1/treasury/withdraw-intent",
+        input,
+      ),
+  };
+
+  /**
+   * Settlement automation controls under `/v1/admin/settlements`.
+   * `run`, `automation`, and `reconciliation` require OPERATOR or ADMIN;
+   * signed execution (`execute: true` or inherited execute mode) and `retry`
+   * require ADMIN.
+   */
+  adminSettlements = {
+    run: (input: { execute?: boolean; force?: boolean } = {}) =>
+      this.http.request<SettlementRunSummary>(
+        "POST",
+        "/v1/admin/settlements/run",
+        input,
+      ),
+    automation: (limit?: number) =>
+      this.http.request<SettlementAutomationStatus>(
+        "GET",
+        "/v1/admin/settlements/automation",
+        undefined,
+        { query: { limit } },
+      ),
+    /** Scope by merchant or token; non-staff callers only see their merchants. */
+    reconciliation: (query: { merchantId?: string; token?: string } = {}) =>
+      this.http.request<SettlementReconciliationRecord>(
+        "GET",
+        "/v1/admin/settlements/reconciliation",
+        undefined,
+        { query },
+      ),
+    /** ADMIN only. Clears a parked batch's backoff so the worker retries it. */
+    retry: (id: string) =>
+      this.http.request<SettlementRetryResult>(
+        "POST",
+        `/v1/admin/settlements/${encodeURIComponent(id)}/retry`,
+      ),
+  };
+
   settlements = {
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
-      this.http.requestPage<{
-        id: string;
-        token: string;
-        periodStart: string;
-        periodEnd: string;
-        status: string;
-        total: string;
-      }>("/v1/settlements", query),
+      this.http.requestPage<SettlementBatchSummary>("/v1/settlements", query),
+    get: (id: string) =>
+      this.http.request<SettlementBatchRecord>(
+        "GET",
+        `/v1/settlements/${encodeURIComponent(id)}`,
+      ),
+    /** OPERATOR or ADMIN. Entries must aggregate per merchant settlement address. */
+    createBatch: (input: SettlementBatchInput) =>
+      this.http.request<SettlementBatchCreatedResponse>(
+        "POST",
+        "/v1/settlements/batches",
+        input,
+      ),
+    /** Links an on-chain window id; returns 409 if already linked. */
+    link: (id: string, windowId: string) =>
+      this.http.request<SettlementBatchRecord>(
+        "POST",
+        `/v1/settlements/${encodeURIComponent(id)}/link`,
+        { windowId },
+      ),
+    /** Builds open/add-entry/close intents, or an open intent when unlinked. */
+    intents: (id: string) =>
+      this.http.request<SettlementIntentsResponse>(
+        "POST",
+        `/v1/settlements/${encodeURIComponent(id)}/intents`,
+      ),
+    /** Requires a linked, CLOSED batch. */
+    executeIntent: (id: string) =>
+      this.http.request<SettlementIntentResponse>(
+        "POST",
+        `/v1/settlements/${encodeURIComponent(id)}/execute-intent`,
+      ),
+    /** ADMIN only. Executed batches cannot be cancelled (409). */
+    cancelIntent: (id: string) =>
+      this.http.request<SettlementIntentResponse>(
+        "POST",
+        `/v1/settlements/${encodeURIComponent(id)}/cancel-intent`,
+      ),
+    admin: this.adminSettlements,
   };
 
   webhooks = {
@@ -387,17 +808,68 @@ export class WPayApi {
     revoke: (id: string) => this.http.request<void>("DELETE", `/v1/api-keys/${id}`),
   };
 
-  admin = {
-    merchants: {
-      list: (query: { status?: string; limit?: number; cursor?: string } = {}) =>
-        this.http.requestPage<AdminMerchantRecord>("/v1/admin/merchants", query),
-    },
-    auditLogs: {
+  admin = (() => {
+    const auditLogs = ((
+      query: { action?: string; entity?: string; limit?: number; cursor?: string } = {},
+    ) => this.http.requestPage<AuditLogRecord>("/v1/admin/audit-logs", query)) as ((
+      query?: { action?: string; entity?: string; limit?: number; cursor?: string },
+    ) => Promise<Page<AuditLogRecord>>) & {
       list: (
-        query: { action?: string; entity?: string; limit?: number; cursor?: string } = {},
-      ) => this.http.requestPage<AuditLogRecord>("/v1/admin/audit-logs", query),
-    },
-  };
+        query?: { action?: string; entity?: string; limit?: number; cursor?: string },
+      ) => Promise<Page<AuditLogRecord>>;
+    };
+    auditLogs.list = auditLogs;
+
+    const merchants = ((
+      query: { status?: string; limit?: number; cursor?: string } = {},
+    ) => this.http.requestPage<AdminMerchantRecord>("/v1/admin/merchants", query)) as ((
+      query?: { status?: string; limit?: number; cursor?: string },
+    ) => Promise<Page<AdminMerchantRecord>>) & {
+      list: (
+        query?: { status?: string; limit?: number; cursor?: string },
+      ) => Promise<Page<AdminMerchantRecord>>;
+    };
+    merchants.list = merchants;
+
+    return {
+      /** ADMIN only. Builds an emergency pause-all intent; requires a linked wallet. */
+      pause: () =>
+        this.http.request<TransactionIntent>("POST", "/v1/admin/pause"),
+      /** ADMIN only. Builds an emergency unpause-all intent; requires a linked wallet. */
+      unpause: () =>
+        this.http.request<TransactionIntent>("POST", "/v1/admin/unpause"),
+      /** OPERATOR or ADMIN. Paginated audit trail, filtered by action/entity. */
+      auditLogs,
+      /** OPERATOR or ADMIN. Checkpoints, unresolved failure count, and recent failures. */
+      indexerStatus: () =>
+        this.http.request<IndexerStatusRecord>("GET", "/v1/admin/indexer/status"),
+      /** OPERATOR or ADMIN. Lists unresolved indexer failures (1-200). */
+      indexerFailures: (limit?: number) =>
+        this.http.request<IndexerFailurePage>(
+          "GET",
+          "/v1/admin/indexer/failures",
+          undefined,
+          { query: { limit } },
+        ),
+      /** OPERATOR or ADMIN. Marks a failure resolved; 404 when unknown. */
+      resolveIndexerFailure: (id: string) =>
+        this.http.request<{ resolved: true }>(
+          "POST",
+          `/v1/admin/indexer/failures/${encodeURIComponent(id)}/resolve`,
+        ),
+      /**
+       * ADMIN only. Replays a bounded range of contract events; deduplication
+       * makes repeated calls idempotent. The contract must be configured.
+       */
+      indexerReplay: (input: IndexerReplayInput) =>
+        this.http.request<ReplayResult>("POST", "/v1/admin/indexer/replay", input),
+      /** OPERATOR or ADMIN. Compares indexed state against contract ledger history. */
+      indexerConsistency: () =>
+        this.http.request<ConsistencyReport>("GET", "/v1/admin/indexer/consistency"),
+      /** OPERATOR or ADMIN. Lists all merchants with status/limit/cursor filters. */
+      merchants,
+    };
+  })();
 
   analytics = {
     overview: (merchantId: string) =>
@@ -414,7 +886,8 @@ export class WPayApi {
         limit?: number;
         cursor?: string;
       } = {},
-    ) => this.http.requestPage<NotificationRecord>("/v1/notifications", query),
+    ): Promise<NotificationPage> =>
+      this.http.requestPage<NotificationRecord>("/v1/notifications", query),
     markRead: (id: string) =>
       this.http.request<{ read: true }>(
         "POST",

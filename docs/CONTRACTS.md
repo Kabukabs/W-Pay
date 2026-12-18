@@ -132,6 +132,23 @@ compatibility while still validating a present token and the invocation args;
 the indexer rejects tokenless legacy events explicitly. See
 [INDEXER.md](INDEXER.md#payment-token-schema-migration-87) for rollout order.
 
+### Per-token PaymentRouter volume (#86)
+
+`PaymentRouter` stores cumulative merchant volume under
+`DataKey::VolumeByToken(merchant_id, token)` and exposes
+`volume(merchant_id, token)`. Volume is isolated per `(merchant_id, token)`, so
+amounts in XLM and other assets are never added together; the indexer mirrors
+this by keying projected volume on `(merchant_id, token)`. The counter tracks
+gross processed volume as payments are created; refunds do **not** decrement it,
+matching the `payment` event history.
+
+**Migration/redeploy:** this replaces the legacy unscoped `Volume(merchant_id)`
+key. Soroban storage is not automatically migrated, and legacy totals cannot be
+attributed to a token, so existing deployments must redeploy `PaymentRouter`
+and rebuild historical per-token volume by re-indexing `payment` events (or
+treat old totals as unavailable). Do not claim continuity for legacy volume
+totals.
+
 ### Changing an event schema
 
 1. Change the emit and contract tests together.
@@ -152,7 +169,7 @@ workflow.
 
 ## Testing
 
-- `cargo test` runs 142 tests across 18 binaries (140 behaviour + 2 resource benchmarks), including nested-auth refund
+- `cargo test` runs 165 tests across 18 binaries (163 behaviour + 2 resource benchmarks), including nested-auth refund
   flows, cross-contract registry/fee lookups, paused-contract rejection, overflow
   handling, and invalid state transitions.
 - Snapshot tests record ledger/auth state for key scenarios under

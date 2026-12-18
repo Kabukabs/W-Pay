@@ -1,23 +1,22 @@
 "use client";
 
 import { useCallback, useEffect } from "react";
-import type { WPayApi } from "@wpay/sdk/api";
-import type { IndexerFailure, IndexerStatus } from "../lib/types";
+import type { IndexerFailureRecord, IndexerStatusRecord, WPayApi } from "@wpay/sdk/api";
 import { Alert, Button, Card, EmptyState, Stat } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { TableRegion } from "../components/TableRegion";
 
 export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElement {
-  const [status, setStatus] = usePanelState<IndexerStatus | null>("a:indexer:status", null);
-  const [failures, setFailures] = usePanelState<IndexerFailure[]>("a:indexer:failures", []);
+  const [status, setStatus] = usePanelState<IndexerStatusRecord | null>("a:indexer:status", null);
+  const [failures, setFailures] = usePanelState<IndexerFailureRecord[]>("a:indexer:failures", []);
   const [error, setError] = usePanelState<string | null>("a:indexer:error", null);
 
   const reload = useCallback(async () => {
     setError(null);
     try {
       const [nextStatus, failurePage] = await Promise.all([
-        api.raw<IndexerStatus>("GET", "/v1/admin/indexer/status"),
-        api.raw<{ items: IndexerFailure[] }>("GET", "/v1/admin/indexer/failures"),
+        api.admin.indexerStatus(),
+        api.admin.indexerFailures(),
       ]);
       setStatus(nextStatus);
       setFailures(failurePage.items);
@@ -32,7 +31,7 @@ export default function IndexerPanel({ api }: { api: WPayApi }): React.ReactElem
 
   async function resolve(id: string): Promise<void> {
     try {
-      await api.raw("POST", `/v1/admin/indexer/failures/${id}/resolve`);
+      await api.admin.resolveIndexerFailure(id);
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not resolve failure");

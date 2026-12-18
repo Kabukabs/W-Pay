@@ -12,6 +12,8 @@
     "lint": "turbo run lint",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test",
+    "test:coverage": "turbo run test:coverage",
+    "test:suites": "node scripts/check-test-suites.mjs",
     "test:scripts": "node --test scripts/lib/*.test.mjs",
     "docs:check": "node scripts/docs/check.mjs",
     "docs:build": "node scripts/docs/build.mjs",

@@ -83,11 +83,7 @@ export default function Subscriptions({
     try {
       const address = await freighterAddress();
       const signedXdr = await signWithFreighter(intent.xdr, intent.networkPassphrase, address);
-      const submitted = await api.raw<{ hash: string; status: string }>(
-        "POST",
-        "/v1/transactions/submit",
-        { xdr: signedXdr },
-      );
+      const submitted = await api.transactions.submit(signedXdr);
       if (submitted.status !== "SUCCESS") {
         throw new Error(`transaction ${submitted.status.toLowerCase()} (${submitted.hash})`);
       }

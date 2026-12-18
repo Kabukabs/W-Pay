@@ -13,7 +13,13 @@ export const I128_MAX = 170141183460469231731687303715884105727n;
 export const AmountSchema = z
   .string()
   .regex(/^\d{1,39}$/, "amount must be a non-negative integer string")
-  .refine((value) => BigInt(value) <= I128_MAX, "amount exceeds i128 range");
+  .refine((value) => {
+    try {
+      return BigInt(value) <= I128_MAX;
+    } catch {
+      return false;
+    }
+  }, "amount exceeds i128 range");
 
 export const PositiveAmountSchema = AmountSchema.refine(
   (value) => BigInt(value) > 0n,

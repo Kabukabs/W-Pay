@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useState } from "react";
 import type { WPayApi } from "@wpay/sdk/api";
-import type { TransactionIntent, UserRole } from "@wpay/types";
-import type { TreasuryOverview } from "../lib/types";
+import type { TreasuryOverview } from "@wpay/sdk/api";
+import type { AssetRecord, TransactionIntent, UserRole } from "@wpay/types";
 import { Alert, Button, Card, Field, Input, Stat } from "@wpay/ui";
 import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
@@ -20,6 +20,7 @@ export default function TreasuryPanel({
 }): React.ReactElement {
   const canWithdraw = adminCapabilities(role).treasuryWithdrawal;
   const [overview, setOverview] = usePanelState<TreasuryOverview | null>("a:treasury:overview", null);
+  const [assets, setAssets] = usePanelState<AssetRecord[]>("a:treasury:assets", []);
   const [token, setToken] = usePanelState("a:treasury:token", "");
   const [to, setTo] = usePanelState("a:treasury:to", "");
   const [amount, setAmount] = usePanelState("a:treasury:amount", "");
@@ -28,11 +29,19 @@ export default function TreasuryPanel({
 
   const reload = useCallback(async () => {
     try {
-      setOverview(await api.raw<TreasuryOverview>("GET", "/v1/treasury/overview"));
+      const [nextOverview, catalogue] = await Promise.all([
+        api.treasury.overview(),
+        api.assets.list().catch(() => null),
+      ]);
+      setOverview(nextOverview);
+      setAssets(catalogue?.items ?? []);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "failed to load treasury");
     }
-  }, [api]);
+  }, [api, setAssets, setOverview, setError]);
+
+  const assetFor = (tokenId: string) =>
+    assets.find((asset) => asset.token === tokenId || asset.contractId === tokenId);
 
   useEffect(() => {
     void reload();
@@ -47,11 +56,7 @@ export default function TreasuryPanel({
     setBusy(true);
     setError(null);
     try {
-      const intent = await api.raw<TransactionIntent>("POST", "/v1/treasury/withdraw-intent", {
-        token,
-        to,
-        amount,
-      });
+      const intent = await api.treasury.withdrawIntent({ token, to, amount });
       onIntent(intent, reload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build withdrawal");
@@ -65,15 +70,45 @@ export default function TreasuryPanel({
       <Card title="Treasury" description="Fee revenue held by the treasury vault contract.">
         {error ? <Alert tone="error">{error}</Alert> : null}
         {overview ? (
-          <div className="admin-grid">
-            <Stat label="Fee revenue" value={formatAmount(overview.feeRevenue)} />
-            <Stat label="Gross volume" value={formatAmount(overview.grossVolume)} />
-            <Stat label="Refunded" value={formatAmount(overview.refundedVolume)} />
-            <Stat label="Payments" value={overview.paymentCount} />
-            <Stat
-              label="Vault"
-              value={overview.vaultConfigured ? "configured" : "not configured"}
-            />
+          <div className="wp-stack">
+            <div className="admin-grid">
+              <Stat
+                label="Vault"
+                value={overview.vaultConfigured ? "configured" : "not configured"}
+              />
+              <Stat label="Assets with activity" value={overview.byToken.length} />
+            </div>
+            {overview.byToken.length === 0 ? (
+              <p className="wp-muted">No settled payments yet.</p>
+            ) : (
+              overview.byToken.map((entry) => {
+                const asset = assetFor(entry.token);
+                const decimals = asset?.decimals ?? 7;
+                return (
+                  <Card
+                    key={entry.token}
+                    title={asset?.label ?? entry.token}
+                    description={`Per-token totals for ${entry.token}`}
+                  >
+                    <div className="admin-grid">
+                      <Stat
+                        label="Fee revenue"
+                        value={formatAmount(entry.feeRevenue, decimals)}
+                      />
+                      <Stat
+                        label="Gross volume"
+                        value={formatAmount(entry.grossVolume, decimals)}
+                      />
+                      <Stat
+                        label="Refunded"
+                        value={formatAmount(entry.refundedVolume, decimals)}
+                      />
+                      <Stat label="Payments" value={entry.paymentCount} />
+                    </div>
+                  </Card>
+                );
+              })
+            )}
           </div>
         ) : (
           <p className="wp-muted">Loading treasury state…</p>
