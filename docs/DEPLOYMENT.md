@@ -26,8 +26,13 @@ performed**, and the production steps below have not been executed.
 - [ ] Decide cookie scope: default `SameSite=None` works across sites but
       depends on browser third-party-cookie policy; set a first-party
       `COOKIE_DOMAIN` and `REFRESH_COOKIE_SAMESITE=lax` where possible.
-- [ ] Synchronized clocks and a reachable `STELLAR_RPC_URL`; `/v1/health/ready`
-      probes it and returns `503` when it is down.
+- [ ] Synchronized clocks and at least one reachable Stellar RPC endpoint;
+      configure a primary via `STELLAR_RPC_URLS` (or legacy `STELLAR_RPC_URL`)
+      plus independent provider(s) in `STELLAR_RPC_FALLBACK_URLS`. Verify
+      `/v1/health/ready` reports up and returns `503` when all endpoints fail.
+      Rehearse failover once; treat `sendTransaction` as single-shot (an
+      ambiguous submission must be reconciled by transaction hash, never
+      retried blindly).
 - [ ] Domain, TLS certificate, and DNS for API + checkout.
 
 ## 1. Deploy contracts
@@ -89,14 +94,18 @@ pnpm db:migrate     # prisma migrate deploy
 
 Run migrations before rolling pods. Take a backup first; a failed migration is
 not automatically reversible. Seed only the first time. The repository currently
-has 10 migrations: `0008_settlement_automation` adds settlement batch/entry
+has 13 migrations: `0008_settlement_automation` adds settlement batch/entry
 columns and indexes, `0009_payment_links` adds payment links plus the nullable
-`Invoice.paymentLinkId` link, and `0010_notification_events` adds notification
+`Invoice.paymentLinkId` link, `0010_notification_events` adds notification
 event metadata, the dedupe key and inbox indexes (`type`, `entityType`,
-`entityId`, `metadata`, `dedupeKey`). These migrations are additive. The hosted
-Vercel/Neon deployment was last migrated at 7, so `0008`, `0009` and `0010` are
-pending; run `pnpm db:migrate` against Neon before deploying the API code that
-uses them.
+`entityId`, `metadata`, `dedupeKey`), `0010_refresh_token_rotated_at` adds
+`RefreshToken.rotatedAt`, `0011_settlement_terminal_at` adds
+`SettlementWindow.terminalAt` and a retry index, and
+`20261218000000_settlement_terminal_and_indexer_gap` adds
+`SettlementWindow.autoRetryable` plus the `IndexerGap` table. These migrations
+are additive. The hosted Vercel/Neon deployment was last migrated at 7, so all
+six post-0007 migrations are pending; run `pnpm db:migrate` against Neon before
+deploying the API code that uses them.
 
 Migration 0008 was validated locally on 2026-11-22 against PostgreSQL 16 through
 the real Prisma runner: migrations 0001–0007 were deployed, representative
@@ -118,7 +127,7 @@ authorization that are not available in this workspace:
 DATABASE_URL='postgresql://<owner>@<neon-host>/<db>?sslmode=require' pnpm db:migrate
 ```
 
-Then confirm 10 applied migrations and redeploy the API before calling any
+Then confirm 13 applied migrations and redeploy the API before calling any
 settlement-automation or payment-link/asset endpoint. Do not mark the hosted
 migration complete until that command succeeds and the deployed API stops
 returning `404` for the new routes.

@@ -14,6 +14,26 @@ hosted deployment, contract redeployment or audit that did not happen.
 
 ### Added
 
+- **2026-12-18** — Soroban RPC failover, OpenAPI validation, token-verified
+  payment events, and timelocked treasury thresholds. Added multi-endpoint RPC
+  configuration (`STELLAR_RPC_URLS`, `STELLAR_RPC_FALLBACK_URLS`) with bounded
+  timeouts, retry/backoff, circuit breakers, cancellation and single-shot
+  `sendTransaction` across the SDK, API and indexer; exposed aggregated RPC
+  health on API/indexer health and Prometheus metrics; added generated OpenAPI
+  metadata and component schemas for every API route with a deterministic
+  no-database CI check (`pnpm openapi:check`); included the token in
+  `PaymentRouter` payment events and made the indexer/API reject tokenless
+  legacy events or token mismatches; and timelocked, bounded, cancellable
+  `TreasuryVault` threshold increases while keeping decreases immediate.
+  **Required operator action:** apply all pending database migrations listed in
+  `docs/MIGRATIONS.md` (`0008_settlement_automation` through
+  `20261218000000_settlement_terminal_and_indexer_gap`), redeploy updated
+  API/indexer/SDK code, review the new `STELLAR_RPC_*` resilience settings, and
+  redeploy `PaymentRouter` and `TreasuryVault` before using the new
+  event/threshold flows. See
+  `docs/MIGRATIONS.md`, `docs/ENVIRONMENT.md`, `docs/CONTRACTS.md` and
+  `docs/INDEXER.md`.
+
 - **Off-site backup copy.** The backup workflow can copy the encrypted dump to
   S3-compatible storage and verify it, and the disaster recovery guide covers
   point-in-time recovery and passphrase recovery. **Required operator action:**

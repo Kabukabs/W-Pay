@@ -42,13 +42,15 @@ the environment or `.env`.
 
 ```bash
 pnpm db:generate
-pnpm db:migrate          # applies all 10 migrations (0001_init … 0010_notification_events)
+pnpm db:migrate          # applies all 13 migrations (0001_init … 20261218000000_settlement_terminal_and_indexer_gap)
 pnpm db:seed             # creates roles, fee config, admin; prints generated password
 ```
 
 `db:seed` refuses to overwrite an existing admin email. Change the password
 immediately after first login. Migrations `0008_settlement_automation`,
-`0009_payment_links` and `0010_notification_events` are currently pending on the
+`0009_payment_links`, `0010_notification_events`,
+`0010_refresh_token_rotated_at`, `0011_settlement_terminal_at` and
+`20261218000000_settlement_terminal_and_indexer_gap` are currently pending on the
 hosted Neon database, which was last migrated at 7; see [MIGRATIONS.md](MIGRATIONS.md) for the canonical
 migration inventory and post-migration verification checklist.
 

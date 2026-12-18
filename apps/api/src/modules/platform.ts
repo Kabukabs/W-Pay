@@ -18,7 +18,7 @@ import { ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 import { z } from "zod";
 import type { TransactionIntent, UserRole } from "@wpay/types";
-import { clampPageSize } from "@wpay/config";
+import { clampPageSize, resolveRpcUrls, rpcResilienceFromEnv } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
 import { Prisma, serializeBigInts } from "@wpay/database";
 import type { ContractName } from "@wpay/config";
@@ -40,6 +40,7 @@ import {
   type AuthUser,
 } from "../common";
 import { Inject } from "@nestjs/common";
+import { ApiRoute } from "../openapi";
 
 /* ------------------------------------------------------------------ */
 /* Health + metrics                                                    */
@@ -56,6 +57,7 @@ export class HealthController {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
+  @ApiRoute({"summary":"Liveness and dependency health","description":"Reports database, Soroban RPC, Redis, indexer lag and configured contracts. Never requires authentication.","public":true,"status":200,"response":"HealthResponse","errors":[500]})
   @Public()
   @Get()
   async health() {
@@ -87,6 +89,7 @@ export class HealthController {
     };
   }
 
+  @ApiRoute({"summary":"Readiness probe","description":"Returns 200 when PostgreSQL, Soroban RPC and Redis are usable, otherwise 503 with the same body shape.","public":true,"status":200,"response":"ReadyResponse","extraResponses":[{"status":503,"description":"One or more required dependencies are unavailable","schema":"ReadyResponse"}],"errors":[500]})
   @Public()
   @Get("ready")
   async ready(@Res({ passthrough: true }) response: Response) {
@@ -173,6 +176,7 @@ export class HealthController {
   }
 
   /** Minimal Prometheus exposition; the full stack scrapes this endpoint. */
+  @ApiRoute({"summary":"Prometheus metrics exposition","description":"Plain-text Prometheus metrics for the API, database and indexer.","public":true,"status":200,"response":{"type":"string"},"responseDescription":"Prometheus text exposition format"})
   @Public()
   @Get("/metrics")
   async metrics(@Res() response: Response): Promise<void> {
@@ -287,6 +291,7 @@ export class AnalyticsService {
 export class AnalyticsController {
   constructor(private readonly analytics: AnalyticsService) {}
 
+  @ApiRoute({"summary":"Get 30-day analytics overview","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"}],"status":200,"response":"AnalyticsOverview","errors":[400,404]})
   @Get("overview")
   overview(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId: string) {
     if (!merchantId) throw new BadRequestException("merchantId is required");
@@ -734,11 +739,13 @@ const ApiKeySchema = z.object({
 export class TreasuryController {
   constructor(private readonly platform: PlatformService) {}
 
+  @ApiRoute({"summary":"Get treasury overview","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":200,"response":"TreasuryOverview","errors":[404]})
   @Get("overview")
   overview(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId?: string) {
     return this.platform.treasuryOverview(user, merchantId);
   }
 
+  @ApiRoute({"summary":"Build an admin treasury withdrawal intent","roles":["ADMIN"],"body":"WithdrawInput","status":201,"response":"TransactionIntent","errors":[400,404,503]})
   @Roles("ADMIN")
   @Post("withdraw-intent")
   withdraw(
@@ -804,6 +811,7 @@ const SettlementLinkSchema = z.object({ windowId: z.string().regex(/^[1-9][0-9]*
 export class SettlementsController {
   constructor(private readonly platform: PlatformService) {}
 
+  @ApiRoute({"summary":"List settlement batches","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"SettlementWindowPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -816,12 +824,14 @@ export class SettlementsController {
     });
   }
 
+  @ApiRoute({"summary":"Create a settlement batch","roles":["OPERATOR"],"body":"SettlementBatchInput","status":201,"response":"SettlementBatchCreatedResponse","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post("batches")
   createBatch(@CurrentUser() user: AuthUser, @Body(new ZodPipe(SettlementBatchSchema)) body: z.infer<typeof SettlementBatchSchema>) {
     return this.platform.createSettlementBatch(user, body);
   }
 
+  @ApiRoute({"summary":"Get a settlement batch","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"SettlementWindow","errors":[404]})
   @Roles("OPERATOR" as UserRole)
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
@@ -829,6 +839,7 @@ export class SettlementsController {
     return this.platform.getSettlementBatch(id);
   }
 
+  @ApiRoute({"summary":"Link an on-chain settlement window id","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"body":"SettlementLinkInput","status":201,"response":"SettlementWindow","errors":[404,409]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/link")
   link(
@@ -839,18 +850,21 @@ export class SettlementsController {
     return this.platform.linkSettlementWindow(user, id, body.windowId);
   }
 
+  @ApiRoute({"summary":"Build settlement window transactions","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentsResponse","errors":[404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/intents")
   intents(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.platform.settlementBatchIntents(user, id);
   }
 
+  @ApiRoute({"summary":"Build the settlement window execution intent","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentResponse","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/execute-intent")
   executeIntent(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.platform.executeSettlementIntent(user, id);
   }
 
+  @ApiRoute({"summary":"Build the settlement window cancellation intent","roles":["ADMIN"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentResponse","errors":[400,404,409,503]})
   @Roles("ADMIN")
   @Post(":id/cancel-intent")
   cancelIntent(@CurrentUser() user: AuthUser, @Param("id") id: string) {
@@ -863,6 +877,7 @@ export class SettlementsController {
 export class ApiKeysController {
   constructor(private readonly platform: PlatformService) {}
 
+  @ApiRoute({"summary":"Create an API key","description":"Returns the full key exactly once; only the prefix and hash are stored.","body":"CreateApiKeyInput","status":201,"response":"ApiKeyCreated","errors":[400,403,404]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -871,11 +886,13 @@ export class ApiKeysController {
     return this.platform.createApiKey(user, body);
   }
 
+  @ApiRoute({"summary":"List the caller's API keys","status":200,"response":"ApiKeyPage"})
   @Get()
   list(@CurrentUser() user: AuthUser) {
     return this.platform.listApiKeys(user);
   }
 
+  @ApiRoute({"summary":"Revoke an API key","description":"Soft-revokes an API key owned by the caller.","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"DeletedResponse","errors":[404]})
   @Delete(":id")
   async revoke(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     await this.platform.revokeApiKey(user, id);
@@ -888,6 +905,7 @@ export class ApiKeysController {
 export class NotificationsController {
   constructor(private readonly platform: PlatformService) {}
 
+  @ApiRoute({"summary":"List notifications","query":[{"name":"merchantId","description":"Merchant scope"},{"name":"unreadOnly","description":"Return only unread notifications (true/1)","schema":{"type":"string","enum":["true","false","1","0"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"NotificationPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -907,6 +925,7 @@ export class NotificationsController {
     });
   }
 
+  @ApiRoute({"summary":"Mark notifications as read","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":201,"response":"ReadResponse"})
   @Post("read-all")
   async readAll(
     @CurrentUser() user: AuthUser,
@@ -915,6 +934,7 @@ export class NotificationsController {
     return this.platform.markAllRead(user, { merchantId });
   }
 
+  @ApiRoute({"summary":"Mark one notification read","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MarkReadResponse","errors":[404]})
   @Post(":id/read")
   async read(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     await this.platform.markRead(user, id);
@@ -938,27 +958,41 @@ export class AdminController {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
+  private cachedIndexer?: Indexer;
+
   private indexer(): Indexer {
-    return new Indexer(this.prisma, {
-      rpcUrl: this.config.env.STELLAR_RPC_URL ?? this.config.network.rpcUrl,
-      contracts: this.config.contracts,
-      startLedger: this.config.env.INDEXER_START_LEDGER,
-      batchSize: this.config.env.INDEXER_BATCH_SIZE,
-    });
+    if (!this.cachedIndexer) {
+      const rpcUrls =
+        this.config.rpcUrls && this.config.rpcUrls.length > 0
+          ? this.config.rpcUrls
+          : resolveRpcUrls(this.config.env, this.config.network);
+      this.cachedIndexer = new Indexer(this.prisma, {
+        rpcUrl: rpcUrls[0] ?? this.config.network.rpcUrl,
+        rpcUrls: rpcUrls.length > 0 ? rpcUrls : [this.config.network.rpcUrl],
+        rpc: this.config.rpc ?? rpcResilienceFromEnv(this.config.env),
+        contracts: this.config.contracts,
+        startLedger: this.config.env.INDEXER_START_LEDGER,
+        batchSize: this.config.env.INDEXER_BATCH_SIZE,
+      });
+    }
+    return this.cachedIndexer;
   }
 
+  @ApiRoute({"summary":"Build an emergency pause-all intent","roles":["ADMIN"],"status":201,"response":"TransactionIntent","errors":[400,503]})
   @Roles("ADMIN")
   @Post("pause")
   pause(@CurrentUser() user: AuthUser) {
     return this.platform.pauseAll(user);
   }
 
+  @ApiRoute({"summary":"Build an emergency unpause-all intent","roles":["ADMIN"],"status":201,"response":"TransactionIntent","errors":[400,503]})
   @Roles("ADMIN")
   @Post("unpause")
   unpause(@CurrentUser() user: AuthUser) {
     return this.platform.unpauseAll(user);
   }
 
+  @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage"})
   @Roles("OPERATOR" as UserRole)
   @Get("audit-logs")
   auditLogs(@Query() query: { limit?: string; action?: string; entity?: string; cursor?: string }) {
@@ -970,6 +1004,7 @@ export class AdminController {
     });
   }
 
+  @ApiRoute({"summary":"Get indexer checkpoint and failure status","roles":["OPERATOR"],"status":200,"response":"IndexerStatusResponse"})
   @Roles("OPERATOR" as UserRole)
   @Get("indexer/status")
   async indexerStatus() {
@@ -1002,6 +1037,7 @@ export class AdminController {
     };
   }
 
+  @ApiRoute({"summary":"List unresolved indexer failures","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum failures to return (1-200)","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}],"status":200,"response":"IndexerFailurePage"})
   @Roles("OPERATOR" as UserRole)
   @Get("indexer/failures")
   async indexerFailures(@Query("limit") limit?: string) {
@@ -1027,6 +1063,7 @@ export class AdminController {
     };
   }
 
+  @ApiRoute({"summary":"Mark an indexer failure resolved","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"IndexerResolveResponse","errors":[404]})
   @Roles("OPERATOR" as UserRole)
   @Post("indexer/failures/:id/resolve")
   async resolveIndexerFailure(@CurrentUser() user: AuthUser, @Param("id") id: string) {
@@ -1048,6 +1085,7 @@ export class AdminController {
    * unique event index, so this cannot apply a projection twice. The page cap
    * keeps a large backfill inside the request timeout; repeat to continue.
    */
+  @ApiRoute({"summary":"Replay contract event history","description":"Re-reads a bounded page range of contract events; deduplication makes replay idempotent.","roles":["ADMIN"],"body":"IndexerReplayInput","status":201,"response":"IndexerReplayResponse","errors":[400,404,503]})
   @Roles("ADMIN")
   @Post("indexer/replay")
   async replayIndexer(
@@ -1074,12 +1112,14 @@ export class AdminController {
     return result;
   }
 
+  @ApiRoute({"summary":"Get indexer consistency report","roles":["OPERATOR"],"status":200,"response":"ConsistencyReport","errors":[503]})
   @Roles("OPERATOR" as UserRole)
   @Get("indexer/consistency")
   async indexerConsistency() {
     return this.indexer().consistency();
   }
 
+  @ApiRoute({"summary":"List merchants for staff","roles":["OPERATOR"],"query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage"})
   @Roles("OPERATOR" as UserRole)
   @Get("merchants")
   async merchants(
@@ -1121,6 +1161,7 @@ const SubmitSchema = z.object({ xdr: z.string().min(32).max(100_000) });
 export class TransactionsController {
   constructor(private readonly soroban: SorobanService) {}
 
+  @ApiRoute({"summary":"Submit a wallet-signed transaction","description":"Public by design: the network validates signatures. Returns the final ledger status, never an optimistic success.","public":true,"body":"SubmitTransactionInput","status":201,"response":"TransactionSubmitResult","errors":[400,502,503]})
   @Public()
   @Post("submit")
   submit(@Body(new ZodPipe(SubmitSchema)) body: { xdr: string }) {

@@ -1,3 +1,4 @@
+import type { RpcHealthReport } from "@wpay/sdk";
 import type { IngestResult, IngestStatus } from "./indexer";
 
 /** Last observed state for one configured contract, kept across ticks. */
@@ -30,6 +31,7 @@ export interface IndexerHealthInput {
   metricsErrorsTotal?: number;
   unresolvedFailures: number;
   unresolvedGaps?: number;
+  rpc?: RpcHealthReport | null;
   contractStates: Record<string, ContractRunState>;
 }
 
@@ -47,6 +49,7 @@ export interface IndexerHealthSnapshot {
   unresolvedGaps: number;
   contracts: number;
   failedContracts: string[];
+  rpc: RpcHealthReport | null;
   perContract: Record<string, ContractRunState>;
 }
 
@@ -92,11 +95,19 @@ export function buildHealthSnapshot(input: IndexerHealthInput): IndexerHealthSna
     .filter((state) => state.status === "failed")
     .map((state) => state.contract);
   const unresolvedGaps = input.unresolvedGaps ?? 0;
+  const lastAttemptAt = input.lastAttemptAt ?? input.lastRun;
+  const lastSuccessAt = input.lastSuccessAt === undefined ? input.lastRun : input.lastSuccessAt;
+  const lastRunError = input.lastRunError !== undefined ? input.lastRunError : input.lastError;
+  const lastDatabaseError = input.lastDatabaseError ?? null;
+  const databaseUp = input.databaseUp ?? !lastDatabaseError;
   const degraded =
     Boolean(input.lastError) ||
+    Boolean(lastRunError) ||
+    Boolean(lastDatabaseError) ||
     input.unresolvedFailures > 0 ||
     unresolvedGaps > 0 ||
-    failedContracts.length > 0;
+    failedContracts.length > 0 ||
+    input.rpc?.status === "down";
   return {
     status: degraded ? "degraded" : "ok",
     role: input.leader ? "leader" : "follower",
@@ -111,6 +122,7 @@ export function buildHealthSnapshot(input: IndexerHealthInput): IndexerHealthSna
     unresolvedGaps,
     contracts: states.length,
     failedContracts,
+    rpc: input.rpc ?? null,
     perContract: Object.fromEntries(states.map((state) => [state.contract, state])),
   };
 }
@@ -179,6 +191,14 @@ export function renderMetrics(input: IndexerHealthInput): string {
         );
       }
     }
+  }
+  if (input.rpc) {
+    lines.push(
+      "# TYPE wpay_indexer_rpc_healthy_endpoints gauge",
+      `wpay_indexer_rpc_healthy_endpoints ${input.rpc.healthyEndpoints}`,
+      "# TYPE wpay_indexer_rpc_open_endpoints gauge",
+      `wpay_indexer_rpc_open_endpoints ${input.rpc.openEndpoints}`,
+    );
   }
   return `${lines.join("\n")}\n`;
 }

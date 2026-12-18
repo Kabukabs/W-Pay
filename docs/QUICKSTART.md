@@ -47,7 +47,8 @@ Common environment variables used by the examples:
 | `API_PUBLIC_URL` | API origin, no `/v1` path (required for `testnet`/`production`; defaults to `http://localhost:4000` locally) |
 | `WEB_PUBLIC_URL` | Checkout origin used for payment-link/invoice URLs (required for `testnet`/`production`; defaults to `http://localhost:3000` locally) |
 | `STELLAR_NETWORK` | `testnet`, `futurenet` or `mainnet`; local defaults to `testnet`, testnet forces `testnet`, production forces `mainnet` |
-| `STELLAR_RPC_URL` | Optional RPC override; defaults to `@wpay/config` for the selected network |
+| `STELLAR_RPC_URL` | Optional single RPC override; defaults to `@wpay/config` for the selected network |
+| `STELLAR_RPC_URLS` / `STELLAR_RPC_FALLBACK_URLS` | Optional ordered failover endpoints; see [ENVIRONMENT.md](ENVIRONMENT.md#stellar-rpc-endpoints-and-resilience) |
 | `WPAY_ALLOW_MAINNET=1` | Explicit opt-in required for production/mainnet; no audited deployment exists |
 | `WPAY_MERCHANT_ID` | API merchant id printed by the bootstrap example |
 | `WPAY_MERCHANT_SECRET` | Merchant wallet `S...` secret |

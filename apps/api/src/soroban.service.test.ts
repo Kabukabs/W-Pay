@@ -116,9 +116,14 @@ describe("SorobanService", () => {
       prepareInvocation: typeof prepareInvocation;
       submit: ReturnType<typeof vi.fn>;
       awaitTransaction: ReturnType<typeof vi.fn>;
+      checkHealth?: ReturnType<typeof vi.fn>;
+      getLatestLedger?: ReturnType<typeof vi.fn>;
+      getEndpointHealth?: ReturnType<typeof vi.fn>;
+      getHealth?: ReturnType<typeof vi.fn>;
       server: {
         getTransaction: ReturnType<typeof vi.fn>;
         getEvents: ReturnType<typeof vi.fn>;
+        getLatestLedger?: ReturnType<typeof vi.fn>;
       };
     };
 
@@ -196,7 +201,7 @@ describe("SorobanService", () => {
               nativeToScVal("payment", { type: "symbol" }),
               nativeToScVal(99n, { type: "u64" }),
             ],
-            value: nativeToScVal([payer, merchantId, amount, fee]),
+            value: nativeToScVal([payer, merchantId, amount, fee, token]),
           },
         ],
       });
@@ -236,6 +241,29 @@ describe("SorobanService", () => {
           token,
           amount,
           memo: "INV-OTHER",
+        }),
+      ).resolves.toBeNull();
+
+      // The event token must match the invocation token on new events.
+      gateway.server.getEvents.mockResolvedValue({
+        events: [
+          {
+            txHash,
+            topic: [
+              nativeToScVal("payment", { type: "symbol" }),
+              nativeToScVal(99n, { type: "u64" }),
+            ],
+            value: nativeToScVal([payer, merchantId, amount, fee, Keypair.random().publicKey()]),
+          },
+        ],
+      });
+      await expect(
+        service.verifyPaymentTransaction(txHash, 42, {
+          payer,
+          merchantId,
+          token,
+          amount,
+          memo: "order-7",
         }),
       ).resolves.toBeNull();
     });
@@ -286,6 +314,71 @@ describe("SorobanService", () => {
       const result = await service.submit(envelope());
       expect(result.returnValue).toEqual({ paymentId: "3", nested: ["7"] });
       expect(() => JSON.stringify(result)).not.toThrow();
+    });
+
+    it("reports not_configured without probing RPC when no contracts exist", async () => {
+      const unconfigured = new SorobanService(config());
+      await expect(unconfigured.rpcHealth(10)).resolves.toBe("not_configured");
+    });
+
+    it("uses the gateway health report so an all-down probe is reported as down", async () => {
+      const report = {
+        status: "down",
+        totalEndpoints: 2,
+        healthyEndpoints: 0,
+        openEndpoints: 2,
+        endpoints: [],
+        lastEndpoint: null,
+        lastError: "all endpoints timed out",
+      };
+      gateway.checkHealth = vi.fn(async () => report);
+      await expect(service.rpcHealth(250)).resolves.toBe("down");
+      expect(gateway.checkHealth).toHaveBeenCalledWith(250);
+
+      gateway.checkHealth.mockResolvedValueOnce({ ...report, status: "degraded", healthyEndpoints: 1 });
+      await expect(service.rpcHealth(250)).resolves.toBe("up");
+    });
+
+    it("falls back to a bounded, aborting probe when the gateway lacks checkHealth", async () => {
+      delete gateway.checkHealth;
+      let observedSignal: AbortSignal | undefined;
+      gateway.server.getLatestLedger = vi.fn(
+        async (options: { signal?: AbortSignal }) => {
+          observedSignal = options.signal;
+          return new Promise(() => {
+            // Never resolves; the bounded timeout must abort this in flight.
+          });
+        },
+      );
+      await expect(service.rpcHealth(25)).resolves.toBe("down");
+      expect(observedSignal?.aborted).toBe(true);
+    });
+
+    it("clears the health probe timer after a successful fallback request", async () => {
+      delete gateway.checkHealth;
+      gateway.server.getLatestLedger = vi.fn(async () => ({ sequence: 1 }));
+      const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+      await expect(service.rpcHealth(5_000)).resolves.toBe("up");
+      expect(clearSpy).toHaveBeenCalled();
+      clearSpy.mockRestore();
+    });
+
+    it("exposes per-endpoint health for observability", () => {
+      const endpoints = [
+        { url: "https://rpc-a.example", state: "closed", healthy: true, failures: 0, successes: 1, totalFailures: 0 },
+      ];
+      const report = {
+        status: "up",
+        totalEndpoints: 1,
+        healthyEndpoints: 1,
+        openEndpoints: 0,
+        endpoints,
+        lastEndpoint: "https://rpc-a.example",
+      };
+      gateway.getEndpointHealth = vi.fn(() => endpoints);
+      gateway.getHealth = vi.fn(() => report);
+      expect(service.rpcEndpointHealth()).toEqual(endpoints);
+      expect(service.rpcHealthReport()).toEqual(report);
     });
 
     it("reports a failed submission without a return value", async () => {

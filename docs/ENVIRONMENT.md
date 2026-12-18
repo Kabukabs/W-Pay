@@ -35,7 +35,8 @@ this page explains semantics and defaults. Never commit real values.
 | `SOROBAN_SOURCE_SECRET` | empty | 56-character `S...` Stellar secret seed for automated flows; validated at boot without echoing the value; never commit |
 
 Production boot is fail-closed: `STELLAR_NETWORK` must be set explicitly,
-`API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS`, `STELLAR_RPC_URL` and
+`API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS`, every configured
+`STELLAR_RPC_URL` / `STELLAR_RPC_URLS` / `STELLAR_RPC_FALLBACK_URLS` entry and
 `STELLAR_HORIZON_URL` must be HTTPS non-placeholder public hosts, `JWT_SECRET`
 must not contain a template value, and Redis must be configured. The API and
 indexer exit with a configuration error instead of starting degraded.
@@ -75,6 +76,45 @@ Horizon endpoints from `@wpay/config`. Optional `STELLAR_RPC_URL` and
 in production (rejecting `http://`, `localhost`, loopback IPs, and placeholder
 domains). Only mainnet should ever hold real value; testnet and futurenet are
 for development and are reset by the Stellar team without notice.
+
+### Stellar RPC endpoints and resilience
+
+The API, indexer and SDK share one resilient RPC client. Endpoint precedence is
+deterministic: `STELLAR_RPC_URLS` (ordered, comma-separated or JSON array) wins
+over `STELLAR_RPC_URL`; when neither is set the network default from
+`@wpay/config` is used. `STELLAR_RPC_FALLBACK_URLS` is always appended after
+the primary list. Duplicates are removed while preserving order, so the legacy
+single-URL variable remains fully supported.
+
+| Variable | Default | Bounds | Description |
+| --- | --- | --- | --- |
+| `STELLAR_RPC_URLS` | empty | valid http(s) URL list | Ordered failover endpoints; takes precedence over `STELLAR_RPC_URL` |
+| `STELLAR_RPC_FALLBACK_URLS` | empty | valid http(s) URL list | Endpoints appended after the primary endpoint(s) |
+| `STELLAR_RPC_TIMEOUT_MS` | `5000` | 1–120000 | Per-attempt timeout; aborts the underlying HTTP request |
+| `STELLAR_RPC_MAX_ATTEMPTS` | `3` | 1–20 | Attempts for idempotent reads/simulations; `1` disables retries |
+| `STELLAR_RPC_BACKOFF_MS` | `200` | 0–30000 | Base exponential backoff delay with jitter |
+| `STELLAR_RPC_MAX_BACKOFF_MS` | `2000` | 0–120000 | Backoff cap |
+| `STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD` | `3` | 1–100 | Consecutive transient failures before an endpoint circuit opens |
+| `STELLAR_RPC_CIRCUIT_COOLDOWN_MS` | `30000` | 100–600000 | Time before an open circuit allows a half-open probe |
+
+Reads and simulations retry transient failures (timeouts, transport/network
+errors, HTTP 429/5xx and transient JSON-RPC errors) across endpoints with
+bounded exponential backoff and jitter; definitive JSON-RPC errors are returned
+without retry. An open circuit is skipped until its cooldown passes, then a
+single half-open probe closes or reopens it. `sendTransaction` is deliberately
+single-shot and never retried: an ambiguous timeout or 5xx after submission
+throws `RpcSubmissionError` with the transaction hash so callers can check the
+ledger instead of risking a duplicate transaction. Every SDK request accepts an
+`AbortSignal` and `awaitTransaction` honours external cancellation and its own
+deadline, aborting in-flight HTTP calls and clearing timers.
+
+`GET /v1/health` and `/v1/health/ready` report an aggregated Soroban status
+(`down` only when every configured endpoint fails; readiness returns 503 when
+down). `SorobanService.rpcEndpointHealth()` / `rpcHealthReport()` and the
+indexer `rpcHealth()` accessor expose redacted per-endpoint circuit state,
+failure counts and last endpoint. The indexer `/health` includes the aggregated
+`rpc` report and `/metrics` exposes `wpay_indexer_rpc_healthy_endpoints` and
+`wpay_indexer_rpc_open_endpoints`.
 
 ## Indexer
 

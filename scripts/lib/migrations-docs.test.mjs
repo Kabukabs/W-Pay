@@ -25,14 +25,17 @@ const operationalDocs = [
   "docs/MIGRATIONS.md",
 ];
 
-test("repository has the documented ten migrations", () => {
-  assert.equal(migrationNames.length, 10, `unexpected migration set: ${migrationNames.join(", ")}`);
+test("repository has the documented thirteen migrations", () => {
+  assert.equal(migrationNames.length, 13, `unexpected migration set: ${migrationNames.join(", ")}`);
   assert.equal(migrationNames[0], "0001_init");
-  assert.equal(migrationNames.at(-1), "0010_refresh_token_rotated_at");
+  assert.equal(migrationNames.at(-1), "20261218000000_settlement_terminal_and_indexer_gap");
 });
 
 test("operational docs reference 0010 and avoid stale counts", () => {
   const stalePatterns = [
+    /\b10 migrations\b/i,
+    /has 10 migrations/i,
+    /confirm 10 applied migrations/i,
     /\b9 migrations\b/i,
     /has 9 migrations/i,
     /confirm 9 applied migrations/i,
@@ -42,7 +45,7 @@ test("operational docs reference 0010 and avoid stale counts", () => {
   for (const doc of operationalDocs) {
     const contents = read(doc);
     assert.match(contents, /0010_notification_events/, `${doc} must mention migration 0010_notification_events`);
-    assert.match(contents, /\b10\b/, `${doc} must state the current 10-migration count`);
+    assert.match(contents, /\b13\b/, `${doc} must state the current 13-migration count`);
     for (const pattern of stalePatterns) {
       assert.doesNotMatch(contents, pattern, `${doc} still contains stale migration text: ${pattern}`);
     }
@@ -53,9 +56,16 @@ test("hosted status docs name all pending migrations", () => {
   for (const doc of ["docs/DEPLOYMENT.md", "docs/VERCEL.md", "docs/API.md", "DEPLOYMENTS.md"]) {
     const contents = read(doc);
     const flat = contents.replace(/\s+/g, " ");
-    assert.match(flat, /0008_settlement_automation/, `${doc} must mention 0008_settlement_automation`);
-    assert.match(flat, /0009_payment_links/, `${doc} must mention 0009_payment_links`);
-    assert.match(flat, /0010_notification_events/, `${doc} must mention 0010_notification_events`);
+    for (const name of [
+      "0008_settlement_automation",
+      "0009_payment_links",
+      "0010_notification_events",
+      "0010_refresh_token_rotated_at",
+      "0011_settlement_terminal_at",
+      "20261218000000_settlement_terminal_and_indexer_gap",
+    ]) {
+      assert.match(flat, new RegExp(name), `${doc} must mention ${name}`);
+    }
     assert.match(flat, /7 migrations|migrated at 7/, `${doc} must state the hosted 7-migration baseline`);
     assert.match(flat, /pending|not\*{0,2}\s+applied/i, `${doc} must mark pending migrations on hosted`);
   }

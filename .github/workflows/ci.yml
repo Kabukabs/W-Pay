@@ -129,6 +129,8 @@ jobs:
       - name: Forward migration and data-preservation regression tests
         run: pnpm test:migrations
         timeout-minutes: 10
+      - name: Validate OpenAPI specification without database or Soroban
+        run: pnpm openapi:check
       - name: Validate compose files
         env:
           JWT_SECRET: ci-only-secret-that-is-long-enough-for-validation

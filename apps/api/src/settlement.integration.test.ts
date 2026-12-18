@@ -352,6 +352,7 @@ describe.skipIf(!hasDatabase)("settlement automation against PostgreSQL", () => 
     const failedNotifications = await prisma.notification.count({
       where: {
         entityId: window.id,
+        merchantId: merchantA.id,
         title: "Automatic settlement failed",
       },
     });

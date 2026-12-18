@@ -6,7 +6,7 @@ post-migration verification checklist. Operational docs (`INSTALL.md`,
 
 ## Repository state
 
-The repository contains **10 migrations** in
+The repository contains **13 migrations** in
 `packages/database/prisma/migrations/`:
 
 | Migration | Purpose |
@@ -20,17 +20,25 @@ The repository contains **10 migrations** in
 | `0007_indexer_cursor` | Persist the Soroban RPC paging cursor on checkpoints |
 | `0008_settlement_automation` | Automatic settlement claim columns on `Payment`, retry/backoff and idempotency (`batchKey`) columns on `SettlementWindow`, `paymentCount`/`updatedAt` on `SettlementEntry`, supporting indexes and the `Payment.settlementWindowId` foreign key |
 | `0009_payment_links` | `PaymentLink` table with unique `slug`, merchant foreign key, and nullable `Invoice.paymentLinkId` foreign key/index |
+| `0010_notification_events` | Notification inbox metadata (`type`, `entityType`, `entityId`, `metadata`, unique `dedupeKey`) and inbox indexes |
 | `0010_refresh_token_rotated_at` | Nullable `RefreshToken.rotatedAt` timestamp for concurrency-safe refresh-token rotation (`#119`) |
+| `0011_settlement_terminal_at` | Nullable `SettlementWindow.terminalAt` to park non-retryable settlement failures and a matching retry index |
+| `20261218000000_settlement_terminal_and_indexer_gap` | `SettlementWindow.autoRetryable` with retry index and the durable `IndexerGap` table for RPC retention gaps |
 
-`0008_settlement_automation`, `0009_payment_links`, and `0010_refresh_token_rotated_at` are additive: they add
-nullable columns, columns with defaults, tables, indexes and foreign keys; they
-do not drop or rename existing data.
+Migrations after 0007 are additive (`0008_settlement_automation`,
+`0009_payment_links`, `0010_notification_events`, `0010_refresh_token_rotated_at`,
+`0011_settlement_terminal_at`, `20261218000000_settlement_terminal_and_indexer_gap`):
+they add nullable columns, columns with defaults, tables, indexes and foreign
+keys; they do not drop or rename existing data. The two settlement migrations
+replace the `SettlementWindow` retry index with equivalent broader indexes.
 
 ## Hosted rollout status
 
 The hosted Neon database was last migrated at **7 migrations**
-(`0001`–`0007`). Migrations `0008_settlement_automation`,
-`0009_payment_links` and `0010_notification_events` are **pending** on hosted
+(`0001`–`0007`). All six migrations after it — `0008_settlement_automation`,
+`0009_payment_links`, `0010_notification_events`,
+`0010_refresh_token_rotated_at`, `0011_settlement_terminal_at` and
+`20261218000000_settlement_terminal_and_indexer_gap` — are **pending** on hosted
 until the owner runs `pnpm db:migrate` against the unpooled Neon connection
 string and redeploys the Vercel API. The hosted API currently predates the
 settlement-automation, payment-link, asset-registry and notification-event
@@ -49,7 +57,7 @@ Always take a backup/snapshot first. On a fresh checkout:
 
 ```bash
 pnpm db:generate
-pnpm db:migrate          # prisma migrate deploy: applies all 10 migrations
+pnpm db:migrate          # prisma migrate deploy: applies all 13 migrations
 ```
 
 To migrate a hosted database (owner credentials required; never commit them):
@@ -64,13 +72,13 @@ Run every step after `prisma migrate deploy` and before exposing traffic or
 calling smoke tests. Replace `$DATABASE_URL` and `$API` (for example
 `https://wpay-api-six.vercel.app`) with the target environment.
 
-### 1. Confirm `prisma migrate deploy` applied all 10 migrations
+### 1. Confirm `prisma migrate deploy` applied all 13 migrations
 
 ```bash
 pnpm --filter @wpay/database exec prisma migrate status
 ```
 
-Expected: `Database schema is up to date!` and all 10 migrations listed as
+Expected: `Database schema is up to date!` and all 13 migrations listed as
 applied (no pending migrations).
 
 For a direct database check (works against Neon or local PostgreSQL):
@@ -80,13 +88,13 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 SELECT count(*) AS applied_migrations
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;
--- expected: 10
+-- expected: 13
 
 SELECT migration_name, finished_at
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
 ORDER BY migration_name;
--- expected: 0001_init through 0010_notification_events
+-- expected: 0001_init through 20261218000000_settlement_terminal_and_indexer_gap
 SQL
 ```
 
@@ -114,11 +122,11 @@ WHERE schemaname = 'public'
   AND indexname IN (
     'Payment_merchantId_settlementWindowId_idx',
     'Payment_status_settlementWindowId_idx',
-    'SettlementWindow_batchKey_key',
-    'SettlementWindow_auto_status_nextAttemptAt_idx'
+    'SettlementWindow_batchKey_key'
   )
 ORDER BY indexname;
--- expected: 4 rows (SettlementWindow_batchKey_key is unique)
+-- expected: 3 rows (SettlementWindow_batchKey_key is unique); the retry index
+-- created by 0008 was replaced by 0011 and 20261218000000, verified in step 5
 
 SELECT conname
 FROM pg_constraint
@@ -194,7 +202,37 @@ Existing notification rows must remain readable with `type = 'general'`; new
 lifecycle events populate `type`, `entityType`, `entityId`, JSON metadata and a
 unique `dedupeKey` (duplicate keys are rejected).
 
-### 5. Smoke-check the runtime before the full payment test
+### 5. Verify the latest settlement and indexer-gap migrations
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+SELECT table_name, column_name, data_type, is_nullable
+FROM information_schema.columns
+WHERE table_schema = 'public'
+  AND (
+    (table_name = 'RefreshToken' AND column_name = 'rotatedAt')
+    OR (table_name = 'SettlementWindow' AND column_name IN ('terminalAt', 'autoRetryable'))
+  )
+ORDER BY table_name, column_name;
+-- expected: 3 rows (all nullable except autoRetryable, default true)
+
+SELECT to_regclass('public."IndexerGap"') AS indexer_gap_table;
+-- expected: IndexerGap
+
+SELECT indexname
+FROM pg_indexes
+WHERE schemaname = 'public'
+  AND indexname IN (
+    'SettlementWindow_auto_status_terminalAt_nextAttemptAt_idx',
+    'SettlementWindow_auto_status_autoRetryable_nextAttemptAt_idx',
+    'IndexerGap_contractId_requestedStartLedger_retainedOldestLe_key'
+  )
+ORDER BY indexname;
+-- expected: 3 rows
+SQL
+```
+
+### 6. Smoke-check the runtime before the full payment test
 
 Set `API` to the deployed origin and `ADMIN_JWT` to an ADMIN/OPERATOR token
 (never paste secrets into tickets or logs):
@@ -234,7 +272,7 @@ Also confirm the hosted `GET /v1/admin/settlements/automation` route and
 `/v1/health/metrics` return `200` (not `404`) as recorded in
 [DEPLOYMENT_VERIFICATION.md](DEPLOYMENT_VERIFICATION.md). Once all checks pass,
 record the deployment date and evidence in `DEPLOYMENTS.md` and update the
-hosted row from 7 applied migrations to 10.
+hosted row from 7 applied migrations to 13.
 
 ## Adding a new migration
 

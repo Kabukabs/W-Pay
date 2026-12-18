@@ -41,6 +41,7 @@ import {
   ZodPipe,
   type AuthUser,
 } from "../common";
+import { ApiRoute } from "../openapi";
 
 const NONCE_TTL_MS = 10 * 60 * 1000;
 export const REFRESH_COOKIE = "wpay_refresh";
@@ -555,6 +556,7 @@ export class AuthController {
     }
   }
 
+  @ApiRoute({"summary":"Register a user account","description":"Creates an account, starts a refresh session via the httpOnly wpay_refresh cookie, sets wpay_csrf, and returns the access token plus CSRF token.","public":true,"body":"RegisterInput","status":201,"response":"AuthSession","errors":[409]})
   @Public()
   @Post("register")
   async register(
@@ -564,6 +566,7 @@ export class AuthController {
     return this.writeSession(response, await this.auth.register(input), this.newCsrfToken());
   }
 
+  @ApiRoute({"summary":"Sign in with email and password","description":"Sets the refresh and CSRF cookies and returns an access token.","public":true,"body":"LoginInput","status":201,"response":"AuthSession","errors":[409]})
   @Public()
   @Post("login")
   async login(
@@ -573,6 +576,7 @@ export class AuthController {
     return this.writeSession(response, await this.auth.login(input), this.newCsrfToken());
   }
 
+  @ApiRoute({"summary":"Issue or reuse a CSRF token","description":"Returns the current CSRF token and ensures the wpay_csrf cookie is present.","public":true,"status":200,"response":"CsrfTokenResponse"})
   @Public()
   @Get("csrf")
   csrf(
@@ -585,6 +589,7 @@ export class AuthController {
     return { csrfToken };
   }
 
+  @ApiRoute({"summary":"Rotate the refresh session","description":"Requires the httpOnly wpay_refresh cookie and the current x-csrf-token header matching the wpay_csrf cookie. Rotates cookies and returns a new access session.","public":true,"status":200,"response":"AuthSession","headers":[{"name":"x-csrf-token","required":true,"description":"CSRF token matching the wpay_csrf cookie"},{"name":"cookie","description":"Must include the wpay_refresh cookie"}],"errors":[401,403]})
   @Public()
   @HttpCode(200)
   @Post("refresh")
@@ -603,6 +608,7 @@ export class AuthController {
     );
   }
 
+  @ApiRoute({"summary":"Revoke the current refresh session","description":"Requires the httpOnly wpay_refresh cookie when present and x-csrf-token matching the wpay_csrf cookie. Clears session cookies.","public":true,"status":200,"response":"RevokedResponse","headers":[{"name":"x-csrf-token","required":true,"description":"CSRF token matching the wpay_csrf cookie"},{"name":"cookie","description":"Must include the wpay_refresh cookie when revoking a session"}],"errors":[403]})
   @Public()
   @HttpCode(200)
   @Post("logout")
@@ -618,6 +624,7 @@ export class AuthController {
     return result;
   }
 
+  @ApiRoute({"summary":"Revoke every refresh session for the user","description":"Clears the current session cookies and revokes all refresh sessions for the authenticated account.","status":200,"response":"RevokedResponse"})
   @HttpCode(200)
   @Post("logout-all")
   async logoutAll(
@@ -629,6 +636,7 @@ export class AuthController {
     return result;
   }
 
+  @ApiRoute({"summary":"Request a wallet sign-in nonce","description":"Returns a domain-bound message and nonce to sign with a Stellar wallet.","public":true,"body":"WalletChallengeInput","status":201,"response":"WalletChallengeResponse"})
   @Public()
   @Post("wallet/challenge")
   challenge(
@@ -637,6 +645,7 @@ export class AuthController {
     return this.auth.challenge(input.address);
   }
 
+  @ApiRoute({"summary":"Verify a signed wallet challenge","description":"Verifies the signature, links the Stellar address, sets refresh/CSRF cookies, and returns an access session.","public":true,"body":"WalletVerifyInput","status":201,"response":"AuthSession","errors":[401,409]})
   @Public()
   @Post("wallet/verify")
   async verify(
@@ -646,6 +655,7 @@ export class AuthController {
     return this.writeSession(response, await this.auth.verifyWallet(input), this.newCsrfToken());
   }
 
+  @ApiRoute({"summary":"Return the authenticated caller","status":200,"response":"AuthUser"})
   @Get("me")
   me(@CurrentUser() user: AuthUser): AuthUser {
     return user;

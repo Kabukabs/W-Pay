@@ -171,6 +171,10 @@ mod tests {
         let revenue = token.balance(&p.payer);
         let _ = revenue;
         p.treasury.set_threshold(&p.admin, &p.token, &1_000);
+        p.env
+            .ledger()
+            .set_timestamp(p.env.ledger().timestamp() + treasury_vault::TIMELOCK_SECS);
+        p.treasury.execute_threshold_change(&p.admin, &p.token);
         assert_eq!(p.treasury.deposit(&p.admin, &p.token, &500), 500);
         let recipient = Address::generate(&p.env);
         p.treasury.withdraw(&p.admin, &p.token, &recipient, &400);
@@ -204,6 +208,10 @@ mod tests {
         let p = platform();
         p.treasury.deposit(&p.admin, &p.token, &1_000);
         p.treasury.set_threshold(&p.admin, &p.token, &5_000);
+        p.env
+            .ledger()
+            .set_timestamp(p.env.ledger().timestamp() + treasury_vault::TIMELOCK_SECS);
+        p.treasury.execute_threshold_change(&p.admin, &p.token);
         p.pause.pause_all(&p.admin);
         assert!(p.treasury.is_paused());
 

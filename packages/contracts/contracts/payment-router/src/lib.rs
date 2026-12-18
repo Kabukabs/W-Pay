@@ -148,9 +148,11 @@ impl PaymentRouter {
             .persistent()
             .set(&DataKey::Volume(merchant_id), &(volume + amount));
 
+        // The token is part of the event payload so the indexer and any other
+        // consumer can verify which asset actually settled the payment.
         env.events().publish(
             (symbol_short!("payment"), id),
-            (payer, merchant_id, amount, fee),
+            (payer, merchant_id, amount, fee, token),
         );
         Ok(id)
     }

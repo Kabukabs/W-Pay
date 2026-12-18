@@ -387,8 +387,24 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       });
       expect(restored.body.csrfToken).toBe(registered.body.csrfToken);
 
-      // Presenting the old cookie again revokes the whole family, including the
-      // token that was just issued.
+      // Replaying the old cookie immediately is rejected as a concurrent
+      // duplicate without revoking the winning successor (#119).
+      const duplicate = await json(harness.baseUrl, "/auth/refresh", {
+        method: "POST",
+        cookie: originalCookies,
+        headers: { "x-csrf-token": registered.body.csrfToken },
+      });
+      expect(duplicate.status).toBe(401);
+
+      // Once the grace window has passed, replay is treated as theft and
+      // revokes the whole family, including the token that was just issued.
+      await harness.prisma.refreshToken.updateMany({
+        where: { userId: registered.body.user.id, replacedByHash: { not: null } },
+        data: {
+          rotatedAt: new Date(Date.now() - 60_000),
+          revokedAt: new Date(Date.now() - 60_000),
+        },
+      });
       const reuse = await json(harness.baseUrl, "/auth/refresh", {
         method: "POST",
         cookie: originalCookies,

@@ -4,6 +4,7 @@ import { describeAsset, listAssets } from "@wpay/config";
 import type { AssetListResponse } from "@wpay/types";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { Public } from "../common";
+import { ApiRoute } from "../openapi";
 
 /**
  * Public asset catalogue. Assets are identified by contract id or `native`;
@@ -16,6 +17,7 @@ import { Public } from "../common";
 export class AssetsController {
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
 
+  @ApiRoute({"summary":"List supported assets or resolve an asset","description":"Public asset catalogue; unknown tokens are returned as unverified rather than hidden.","public":true,"query":[{"name":"code","description":"Filter by asset code"},{"name":"token","description":"Resolve a specific native/SAC token identifier"}],"status":200,"response":"AssetListResponse"})
   @Public()
   @Get()
   list(@Query("code") code?: string, @Query("token") token?: string): AssetListResponse {

@@ -16,11 +16,31 @@ import {
 } from "@stellar/stellar-sdk";
 import type { ContractIds, ContractName } from "@wpay/config";
 import { requireContract } from "@wpay/config";
+import {
+  ResilientRpcClient,
+  RpcAbortError,
+  RpcTimeoutError,
+  type RpcCallOptions,
+  type RpcClientOptions,
+  type RpcEndpointHealth,
+  type RpcHealthReport,
+} from "./rpc";
 
-export interface SorobanGatewayConfig {
-  rpcUrl: string;
+export type {
+  RpcCallOptions,
+  RpcClientOptions,
+  RpcEndpointHealth,
+  RpcHealthReport,
+} from "./rpc";
+
+export interface SorobanGatewayConfig extends RpcClientOptions {
+  rpcUrl?: string;
+  rpcUrls?: string[];
+  fallbackRpcUrls?: string[];
   networkPassphrase: string;
   contracts: ContractIds;
+  /** Nested client options; takes precedence over flat options above. */
+  rpc?: RpcClientOptions;
 }
 
 export interface InvocationRequest {
@@ -30,6 +50,8 @@ export interface InvocationRequest {
   source: string;
   fee?: string;
   timeoutSecs?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
 export interface SubmitResult {
@@ -43,21 +65,134 @@ export type TransactionOutcome =
   | { status: "FAILED"; hash: string; ledger?: number; error?: string }
   | { status: "NOT_FOUND"; hash: string };
 
+export interface AwaitTransactionOptions {
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  /** Delay between getTransaction polls. Defaults to 1000ms. */
+  pollIntervalMs?: number;
+}
+
+const CANCELLED = Symbol("cancelled");
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | typeof CANCELLED> {
+  if (signal.aborted) return Promise.resolve(CANCELLED);
+  return new Promise<T | typeof CANCELLED>((resolve, reject) => {
+    const onAbort = () => resolve(CANCELLED);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) resolve(CANCELLED);
+        else reject(error);
+      },
+    );
+  });
+}
+
+function sleepUntil(ms: number, signal: AbortSignal): Promise<boolean> {
+  if (ms <= 0) return Promise.resolve(!signal.aborted);
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "aborted" in value &&
+    typeof (value as AbortSignal).addEventListener === "function"
+  );
+}
+
+function normalizeAwaitOptions(
+  timeoutMsOrOptions: number | AwaitTransactionOptions = 30_000,
+  maybeOptions?: AwaitTransactionOptions | AbortSignal,
+): Required<Pick<AwaitTransactionOptions, "timeoutMs" | "pollIntervalMs">> & {
+  signal?: AbortSignal;
+} {
+  if (typeof timeoutMsOrOptions === "number") {
+    if (isAbortSignal(maybeOptions)) {
+      return { timeoutMs: timeoutMsOrOptions, pollIntervalMs: 1_000, signal: maybeOptions };
+    }
+    const extra = maybeOptions;
+    return {
+      timeoutMs: extra?.timeoutMs ?? timeoutMsOrOptions,
+      pollIntervalMs: extra?.pollIntervalMs ?? 1_000,
+      signal: extra?.signal,
+    };
+  }
+  const maybeSignal = isAbortSignal(maybeOptions) ? maybeOptions : maybeOptions?.signal;
+  return {
+    timeoutMs: timeoutMsOrOptions.timeoutMs ?? 30_000,
+    pollIntervalMs: timeoutMsOrOptions.pollIntervalMs ?? 1_000,
+    signal: timeoutMsOrOptions.signal ?? maybeSignal,
+  };
+}
+
 export class SorobanGateway {
-  readonly server: rpc.Server;
+  readonly server: ResilientRpcClient;
   readonly networkPassphrase: string;
   private readonly contracts: ContractIds;
-  private readonly rpcUrl: string;
 
   constructor(config: SorobanGatewayConfig) {
-    this.rpcUrl = config.rpcUrl;
-    this.networkPassphrase = config.networkPassphrase;
-    this.contracts = config.contracts;
-    this.server = new rpc.Server(config.rpcUrl, { allowHttp: config.rpcUrl.startsWith("http://") });
+    const {
+      rpcUrl,
+      rpcUrls,
+      fallbackRpcUrls,
+      rpc: nestedRpc,
+      networkPassphrase,
+      contracts,
+      ...flatRpc
+    } = config;
+    this.networkPassphrase = networkPassphrase;
+    this.contracts = contracts;
+    const urls = [
+      ...(rpcUrls?.length ? rpcUrls : rpcUrl ? [rpcUrl] : []),
+      ...(fallbackRpcUrls ?? []),
+    ];
+    this.server = new ResilientRpcClient({
+      rpcUrls: urls,
+      ...flatRpc,
+      ...nestedRpc,
+    });
   }
 
   get url(): string {
-    return this.rpcUrl;
+    return this.server.url;
+  }
+
+  get rpcUrls(): readonly string[] {
+    return this.server.rpcUrls;
+  }
+
+  get lastEndpointUsed(): string | null {
+    return this.server.lastEndpoint;
+  }
+
+  getEndpointHealth(): RpcEndpointHealth[] {
+    return this.server.getEndpointHealth();
+  }
+
+  getHealth(): RpcHealthReport {
+    return this.server.getHealth();
+  }
+
+  checkHealth(timeoutMs = 3_000, signal?: AbortSignal): Promise<RpcHealthReport> {
+    return this.server.checkHealth(timeoutMs, signal);
   }
 
   contractId(name: ContractName): string {
@@ -74,7 +209,11 @@ export class SorobanGateway {
 
   /** Builds (but does not simulate) an invocation with the source account's seq. */
   async buildInvocation(request: InvocationRequest): Promise<Transaction> {
-    const account = await this.server.getAccount(request.source);
+    const options: RpcCallOptions = {
+      signal: request.signal,
+      timeoutMs: request.timeoutMs,
+    };
+    const account = await this.server.getAccount(request.source, options);
     return new TransactionBuilder(account, {
       fee: request.fee ?? BASE_FEE,
       networkPassphrase: this.networkPassphrase,
@@ -87,13 +226,16 @@ export class SorobanGateway {
   /** Builds and simulates, returning a transaction ready for signature. */
   async prepareInvocation(request: InvocationRequest): Promise<Transaction> {
     const transaction = await this.buildInvocation(request);
-    const prepared = await this.server.prepareTransaction(transaction);
+    const prepared = await this.server.prepareTransaction(transaction, {
+      signal: request.signal,
+      timeoutMs: request.timeoutMs,
+    });
     return prepared as Transaction;
   }
 
-  async submit(signedXdr: string): Promise<SubmitResult> {
+  async submit(signedXdr: string, options?: RpcCallOptions): Promise<SubmitResult> {
     const transaction = TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase) as Transaction;
-    const response = await this.server.sendTransaction(transaction);
+    const response = await this.server.sendTransaction(transaction, options);
     if (response.status === "ERROR") {
       throw new Error(`transaction rejected: ${JSON.stringify(response.errorResult ?? response.status)}`);
     }
@@ -104,31 +246,75 @@ export class SorobanGateway {
     };
   }
 
-  /** Polls until the transaction is final, or the timeout elapses. */
-  async awaitTransaction(hash: string, timeoutMs = 30_000): Promise<TransactionOutcome> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const response = await this.server.getTransaction(hash);
-      if (response.status === rpc.Api.GetTransactionStatus.SUCCESS) {
-        return {
-          status: "SUCCESS",
-          hash,
-          ledger: response.ledger,
-          returnValue: response.returnValue ? scValToNative(response.returnValue) : undefined,
-        };
+  /** Polls until the transaction is final, or the timeout/abort elapses. */
+  async awaitTransaction(
+    hash: string,
+    timeoutMsOrOptions: number | AwaitTransactionOptions = 30_000,
+    maybeOptions?: AwaitTransactionOptions | AbortSignal,
+  ): Promise<TransactionOutcome> {
+    const options = normalizeAwaitOptions(timeoutMsOrOptions, maybeOptions);
+    const external = options.signal;
+    if (external?.aborted) return { status: "NOT_FOUND", hash };
+
+    const controller = new AbortController();
+    const onExternalAbort = () => {
+      if (!controller.signal.aborted) {
+        controller.abort(new RpcAbortError("awaitTransaction aborted", { cause: external?.reason }));
       }
-      if (response.status === rpc.Api.GetTransactionStatus.FAILED) {
-        return { status: "FAILED", hash, ledger: response.ledger };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    };
+    if (external) {
+      if (external.aborted) onExternalAbort();
+      else external.addEventListener("abort", onExternalAbort, { once: true });
     }
-    return { status: "NOT_FOUND", hash };
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = Date.now() + Math.max(0, options.timeoutMs);
+    if (options.timeoutMs <= Number.MAX_SAFE_INTEGER) {
+      deadlineTimer = setTimeout(() => {
+        if (!controller.signal.aborted) {
+          controller.abort(
+            new RpcTimeoutError(`awaitTransaction timed out after ${options.timeoutMs}ms`),
+          );
+        }
+      }, Math.max(0, options.timeoutMs));
+    }
+
+    try {
+      while (Date.now() < deadline && !controller.signal.aborted) {
+        const response = await raceWithAbort(
+          this.server.getTransaction(hash, { signal: controller.signal }),
+          controller.signal,
+        );
+        if (response === CANCELLED || controller.signal.aborted) break;
+        if (response.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+          return {
+            status: "SUCCESS",
+            hash,
+            ledger: response.ledger,
+            returnValue: response.returnValue ? scValToNative(response.returnValue) : undefined,
+          };
+        }
+        if (response.status === rpc.Api.GetTransactionStatus.FAILED) {
+          return { status: "FAILED", hash, ledger: response.ledger };
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const slept = await sleepUntil(Math.min(options.pollIntervalMs, remaining), controller.signal);
+        if (!slept) break;
+      }
+      return { status: "NOT_FOUND", hash };
+    } finally {
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
+      external?.removeEventListener("abort", onExternalAbort);
+    }
   }
 
   /** Simulates a read-only call and decodes its return value. */
   async read<T>(request: Omit<InvocationRequest, "fee">): Promise<T> {
     const transaction = await this.buildInvocation(request);
-    const simulation = await this.server.simulateTransaction(transaction);
+    const simulation = await this.server.simulateTransaction(transaction, undefined, undefined, undefined, {
+      signal: request.signal,
+      timeoutMs: request.timeoutMs,
+    });
     if (rpc.Api.isSimulationError(simulation)) {
       throw new Error(`simulation failed: ${simulation.error}`);
     }

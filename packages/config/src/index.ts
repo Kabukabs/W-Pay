@@ -140,6 +140,115 @@ export function assertPublicHttps(name: string, value: string): void {
   }
 }
 
+/** Parses a comma-separated (or JSON array) list of RPC endpoint URLs. */
+export function parseRpcUrlList(value: string | undefined): string[] {
+  if (!value) return [];
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  let entries: unknown[];
+  if (trimmed.startsWith("[")) {
+    try {
+      entries = JSON.parse(trimmed) as unknown[];
+    } catch {
+      return [trimmed];
+    }
+    if (!Array.isArray(entries)) return [trimmed];
+  } else {
+    entries = trimmed.split(/[\s,]+/);
+  }
+  return entries
+    .filter((entry): entry is string => typeof entry === "string")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function isRpcUrlList(value: string | undefined): boolean {
+  const entries = parseRpcUrlList(value);
+  if (!value?.trim()) return true;
+  if (entries.length === 0) return false;
+  return entries.every((entry) => {
+    try {
+      const url = new URL(entry);
+      return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+      return false;
+    }
+  });
+}
+
+export interface RpcResilienceSettings {
+  timeoutMs: number;
+  maxAttempts: number;
+  backoffBaseMs: number;
+  backoffMaxMs: number;
+  circuitFailureThreshold: number;
+  circuitCooldownMs: number;
+}
+
+export const DEFAULT_RPC_RESILIENCE: RpcResilienceSettings = {
+  timeoutMs: 5_000,
+  maxAttempts: 3,
+  backoffBaseMs: 200,
+  backoffMaxMs: 2_000,
+  circuitFailureThreshold: 3,
+  circuitCooldownMs: 30_000,
+};
+
+export type RpcEnv = Partial<
+  Pick<
+    ServerEnv,
+    | "STELLAR_RPC_URL"
+    | "STELLAR_RPC_URLS"
+    | "STELLAR_RPC_FALLBACK_URLS"
+    | "STELLAR_RPC_TIMEOUT_MS"
+    | "STELLAR_RPC_MAX_ATTEMPTS"
+    | "STELLAR_RPC_BACKOFF_MS"
+    | "STELLAR_RPC_MAX_BACKOFF_MS"
+    | "STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD"
+    | "STELLAR_RPC_CIRCUIT_COOLDOWN_MS"
+  >
+>;
+
+/**
+ * Resolves the ordered RPC endpoint failover list.
+ *
+ * `STELLAR_RPC_URLS` takes precedence over `STELLAR_RPC_URL`; when neither is
+ * set the network default is used. `STELLAR_RPC_FALLBACK_URLS` is always
+ * appended. Duplicate URLs are removed while preserving order.
+ */
+export function resolveRpcUrls(
+  env: RpcEnv,
+  network?: Pick<NetworkConfig, "rpcUrl"> | string,
+): string[] {
+  const explicit = parseRpcUrlList(env.STELLAR_RPC_URLS);
+  const primary =
+    explicit.length > 0
+      ? explicit
+      : env.STELLAR_RPC_URL?.trim()
+        ? [env.STELLAR_RPC_URL.trim()]
+        : [];
+  const networkUrl = typeof network === "string" ? network : network?.rpcUrl;
+  const ordered =
+    primary.length > 0 ? primary : networkUrl ? [networkUrl] : [];
+  const fallbacks = parseRpcUrlList(env.STELLAR_RPC_FALLBACK_URLS);
+  return [...new Set([...ordered, ...fallbacks])];
+}
+
+/** Maps validated environment settings onto SDK client options. */
+export function rpcResilienceFromEnv(env: RpcEnv): RpcResilienceSettings {
+  return {
+    timeoutMs: env.STELLAR_RPC_TIMEOUT_MS ?? DEFAULT_RPC_RESILIENCE.timeoutMs,
+    maxAttempts: env.STELLAR_RPC_MAX_ATTEMPTS ?? DEFAULT_RPC_RESILIENCE.maxAttempts,
+    backoffBaseMs: env.STELLAR_RPC_BACKOFF_MS ?? DEFAULT_RPC_RESILIENCE.backoffBaseMs,
+    backoffMaxMs: env.STELLAR_RPC_MAX_BACKOFF_MS ?? DEFAULT_RPC_RESILIENCE.backoffMaxMs,
+    circuitFailureThreshold:
+      env.STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD ??
+      DEFAULT_RPC_RESILIENCE.circuitFailureThreshold,
+    circuitCooldownMs:
+      env.STELLAR_RPC_CIRCUIT_COOLDOWN_MS ?? DEFAULT_RPC_RESILIENCE.circuitCooldownMs,
+  };
+}
+
 export const ServerEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   DATABASE_URL: z.string().min(1),
@@ -148,6 +257,22 @@ export const ServerEnvSchema = z.object({
   JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   STELLAR_NETWORK: z.enum(["futurenet", "testnet", "mainnet"]).default("testnet"),
   STELLAR_RPC_URL: z.string().url().optional(),
+  /** Comma-separated ordered failover list; takes precedence over STELLAR_RPC_URL. */
+  STELLAR_RPC_URLS: z
+    .string()
+    .optional()
+    .refine(isRpcUrlList, { message: "must be a comma-separated list of http(s) URLs" }),
+  /** Comma-separated endpoints appended after the primary endpoint(s). */
+  STELLAR_RPC_FALLBACK_URLS: z
+    .string()
+    .optional()
+    .refine(isRpcUrlList, { message: "must be a comma-separated list of http(s) URLs" }),
+  STELLAR_RPC_TIMEOUT_MS: z.coerce.number().int().min(1).max(120_000).default(5_000),
+  STELLAR_RPC_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(3),
+  STELLAR_RPC_BACKOFF_MS: z.coerce.number().int().min(0).max(30_000).default(200),
+  STELLAR_RPC_MAX_BACKOFF_MS: z.coerce.number().int().min(0).max(120_000).default(2_000),
+  STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD: z.coerce.number().int().min(1).max(100).default(3),
+  STELLAR_RPC_CIRCUIT_COOLDOWN_MS: z.coerce.number().int().min(100).max(600_000).default(30_000),
   STELLAR_HORIZON_URL: z.string().url().optional(),
   SOROBAN_SOURCE_SECRET: secretSeed.optional(),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -235,6 +360,12 @@ export function parseServerEnv(env: NodeJS.ProcessEnv): {
     }
     if (parsed.data.STELLAR_RPC_URL) {
       assertPublicHttps("STELLAR_RPC_URL", parsed.data.STELLAR_RPC_URL);
+    }
+    for (const url of parseRpcUrlList(parsed.data.STELLAR_RPC_URLS)) {
+      assertPublicHttps("STELLAR_RPC_URLS", url);
+    }
+    for (const url of parseRpcUrlList(parsed.data.STELLAR_RPC_FALLBACK_URLS)) {
+      assertPublicHttps("STELLAR_RPC_FALLBACK_URLS", url);
     }
     if (parsed.data.STELLAR_HORIZON_URL) {
       assertPublicHttps("STELLAR_HORIZON_URL", parsed.data.STELLAR_HORIZON_URL);

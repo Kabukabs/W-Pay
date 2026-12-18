@@ -38,6 +38,7 @@ import {
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
+import { ApiRoute } from "../openapi";
 
 type MerchantRow = {
   id: string;
@@ -249,6 +250,7 @@ export class MerchantsService {
 export class MerchantsController {
   constructor(private readonly merchants: MerchantsService) {}
 
+  @ApiRoute({"summary":"Create a merchant","body":"CreateMerchantInput","status":201,"response":"MerchantRecord","errors":[409]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -257,6 +259,7 @@ export class MerchantsController {
     return this.merchants.create(user, input);
   }
 
+  @ApiRoute({"summary":"List merchants","query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -269,11 +272,13 @@ export class MerchantsController {
     });
   }
 
+  @ApiRoute({"summary":"Get a merchant by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"MerchantRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string): Promise<MerchantRecord> {
     return this.merchants.get(user, id);
   }
 
+  @ApiRoute({"summary":"Update merchant profile fields","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantInput","status":200,"response":"MerchantRecord","errors":[404]})
   @Patch(":id")
   update(
     @CurrentUser() user: AuthUser,
@@ -283,18 +288,21 @@ export class MerchantsController {
     return this.merchants.update(user, id, input);
   }
 
+  @ApiRoute({"summary":"Approve a merchant","description":"Activates a pending merchant registry entry.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/approve")
   approve(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "ACTIVE");
   }
 
+  @ApiRoute({"summary":"Suspend a merchant","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/suspend")
   suspend(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "SUSPENDED");
   }
 
+  @ApiRoute({"summary":"Build a settlement address update intent","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantSettlementInput","status":201,"response":"TransactionIntent","errors":[404,409,503]})
   @Post(":id/settlement-intent")
   settlementIntent(
     @CurrentUser() user: AuthUser,

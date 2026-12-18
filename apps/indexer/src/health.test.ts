@@ -141,4 +141,49 @@ describe("indexer health and metrics", () => {
       contractStates: skipped,
     })).toContain('wpay_indexer_contract_status{contract="paymentRouter"} 0');
   });
+
+  it("exposes aggregated RPC endpoint health and degrades when all endpoints are down", () => {
+    const at = new Date("2026-12-17T10:06:00.000Z");
+    const states = updateContractStates(
+      {},
+      [result({ contract: "paymentRouter", contractId: "C_PAY", lastLedger: 131 })],
+      at,
+    );
+    const rpc = {
+      status: "degraded" as const,
+      totalEndpoints: 2,
+      healthyEndpoints: 1,
+      openEndpoints: 1,
+      endpoints: [],
+      lastEndpoint: "https://rpc-2.example",
+    };
+    const degradedSnapshot = buildHealthSnapshot({
+      leader: true,
+      lastRun: at,
+      lastError: null,
+      unresolvedFailures: 0,
+      rpc,
+      contractStates: states,
+    });
+    expect(degradedSnapshot.status).toBe("ok");
+    expect(degradedSnapshot.rpc).toEqual(rpc);
+    expect(renderMetrics({
+      leader: true,
+      lastRun: at,
+      lastError: null,
+      unresolvedFailures: 0,
+      rpc,
+      contractStates: states,
+    })).toContain("wpay_indexer_rpc_healthy_endpoints 1");
+
+    const downSnapshot = buildHealthSnapshot({
+      leader: true,
+      lastRun: at,
+      lastError: null,
+      unresolvedFailures: 0,
+      rpc: { ...rpc, status: "down", healthyEndpoints: 0, openEndpoints: 2 },
+      contractStates: states,
+    });
+    expect(downSnapshot.status).toBe("degraded");
+  });
 });

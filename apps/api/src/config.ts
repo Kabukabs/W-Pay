@@ -2,9 +2,13 @@ import { StrKey } from "@stellar/stellar-sdk";
 import {
   assertPublicHttps,
   networkConfig,
+  parseRpcUrlList,
   parseServerEnv,
+  resolveRpcUrls,
+  rpcResilienceFromEnv,
   type ContractIds,
   type NetworkConfig,
+  type RpcResilienceSettings,
   type ServerEnv,
 } from "@wpay/config";
 
@@ -25,6 +29,8 @@ export interface AppConfig {
   network: NetworkConfig;
   cookies: CookieConfig;
   sorobanSourceSecret?: string;
+  rpcUrls: string[];
+  rpc: RpcResilienceSettings;
 }
 
 /**
@@ -36,6 +42,12 @@ export function assertProductionConfig(env: ServerEnv): void {
   assertPublicHttps("API_PUBLIC_URL", env.API_PUBLIC_URL);
   assertPublicHttps("WEB_PUBLIC_URL", env.WEB_PUBLIC_URL);
   if (env.STELLAR_RPC_URL) assertPublicHttps("STELLAR_RPC_URL", env.STELLAR_RPC_URL);
+  for (const url of parseRpcUrlList(env.STELLAR_RPC_URLS)) {
+    assertPublicHttps("STELLAR_RPC_URLS", url);
+  }
+  for (const url of parseRpcUrlList(env.STELLAR_RPC_FALLBACK_URLS)) {
+    assertPublicHttps("STELLAR_RPC_FALLBACK_URLS", url);
+  }
   if (env.STELLAR_HORIZON_URL) assertPublicHttps("STELLAR_HORIZON_URL", env.STELLAR_HORIZON_URL);
   for (const origin of (env.CORS_ORIGINS ?? "").split(",")) {
     const trimmed = origin.trim();
@@ -59,10 +71,11 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   assertProductionConfig(env);
   const network = networkConfig(env.STELLAR_NETWORK);
-  const rpcUrl = env.STELLAR_RPC_URL ?? network.rpcUrl;
+  const rpcUrls = resolveRpcUrls(env, network);
+  const primaryRpcUrl = rpcUrls[0] ?? network.rpcUrl;
   const horizonUrl = env.STELLAR_HORIZON_URL ?? network.horizonUrl;
   if (env.NODE_ENV === "production") {
-    assertPublicHttps("STELLAR_RPC_URL", rpcUrl);
+    for (const url of rpcUrls) assertPublicHttps("STELLAR_RPC_URL", url);
     assertPublicHttps("STELLAR_HORIZON_URL", horizonUrl);
   }
   const sameSite: CookieSameSite =
@@ -70,7 +83,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
   return {
     env: {
       ...env,
-      STELLAR_RPC_URL: rpcUrl,
+      STELLAR_RPC_URL: primaryRpcUrl,
+      STELLAR_RPC_URLS: rpcUrls.join(","),
       STELLAR_HORIZON_URL: horizonUrl,
     },
     contracts,
@@ -82,5 +96,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       domain: env.COOKIE_DOMAIN,
     },
     sorobanSourceSecret: env.SOROBAN_SOURCE_SECRET,
+    rpcUrls: rpcUrls.length > 0 ? rpcUrls : [network.rpcUrl],
+    rpc: rpcResilienceFromEnv(env),
   };
 }

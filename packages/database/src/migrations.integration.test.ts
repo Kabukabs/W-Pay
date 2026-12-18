@@ -35,6 +35,9 @@ const MIGRATIONS = [
   "0008_settlement_automation",
   "0009_payment_links",
   "0010_notification_events",
+  "0010_refresh_token_rotated_at",
+  "0011_settlement_terminal_at",
+  "20261218000000_settlement_terminal_and_indexer_gap",
 ] as const;
 
 const ID = {
@@ -658,7 +661,7 @@ describe.skipIf(!connectionString)("PostgreSQL migration regression", () => {
   beforeAll(async () => {
     if (!connectionString) throw new Error("MIGRATION_TEST_DATABASE_URL is required");
     const discovered = readdirSync(migrationsDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && /^\d{4}_/.test(entry.name))
+      .filter((entry) => entry.isDirectory() && /^\d{4,}_/.test(entry.name))
       .map((entry) => entry.name)
       .sort();
     assert.deepEqual(
@@ -1567,6 +1570,189 @@ describe.skipIf(!connectionString)("PostgreSQL migration regression", () => {
         `SELECT "type" FROM "Notification" WHERE "id" = 'temp_notification_null_dedupe'`,
       );
       assert.equal(defaults[0]?.type, "general");
+    });
+  });
+
+  it("0010_refresh_token_rotated_at records rotation without changing existing tokens", async () => {
+    const stage = "0010_refresh_token_rotated_at";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("rotatedAt is nullable and existing tokens stay unrotated", async () => {
+      await assertColumn("RefreshToken", "rotatedAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      const existing = await rows<{ rotatedAt: unknown }>(
+        `SELECT "rotatedAt" FROM "RefreshToken" WHERE "id" = 'seed_refresh_1'`,
+      );
+      assert.equal(existing.length, 1);
+      assert.equal(existing[0]?.rotatedAt, null);
+      await prisma.$executeRawUnsafe(
+        `UPDATE "RefreshToken" SET "rotatedAt" = $1::timestamp(3) WHERE "id" = 'seed_refresh_1'`,
+        T,
+      );
+      const updated = await rows<{ rotatedAt: Date }>(
+        `SELECT "rotatedAt" FROM "RefreshToken" WHERE "id" = 'seed_refresh_1'`,
+      );
+      assert.ok(updated[0]?.rotatedAt instanceof Date);
+      assert.equal(updated[0]?.rotatedAt.toISOString(), T);
+    });
+  });
+
+  it("0011_settlement_terminal_at parks non-retryable windows with a retry index", async () => {
+    const stage = "0011_settlement_terminal_at";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("terminalAt column and retry index replace the old retry index", async () => {
+      await assertColumn("SettlementWindow", "terminalAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      await assertIndexes(
+        "SettlementWindow",
+        "SettlementWindow_auto_status_terminalAt_nextAttemptAt_idx",
+      );
+      const oldIndex = await rows<{ indexname: string }>(
+        `SELECT indexname
+           FROM pg_indexes
+          WHERE schemaname = 'public'
+            AND tablename = 'SettlementWindow'
+            AND indexname = 'SettlementWindow_auto_status_nextAttemptAt_idx'`,
+      );
+      assert.equal(oldIndex.length, 0);
+    });
+    await check("existing windows remain terminal-free and can be parked", async () => {
+      const existing = await rows<{ terminalAt: unknown }>(
+        `SELECT "terminalAt" FROM "SettlementWindow" WHERE "id" = $1`,
+        ID.window,
+      );
+      assert.equal(existing[0]?.terminalAt, null);
+      await prisma.$executeRawUnsafe(
+        `UPDATE "SettlementWindow" SET "terminalAt" = $1::timestamp(3) WHERE "id" = $2`,
+        T,
+        ID.window,
+      );
+      const updated = await rows<{ terminalAt: Date }>(
+        `SELECT "terminalAt" FROM "SettlementWindow" WHERE "id" = $1`,
+        ID.window,
+      );
+      assert.ok(updated[0]?.terminalAt instanceof Date);
+      assert.equal(updated[0]?.terminalAt.toISOString(), T);
+    });
+  });
+
+  it("20261218000000_settlement_terminal_and_indexer_gap adds retryability and durable gaps", async () => {
+    const stage = "20261218000000_settlement_terminal_and_indexer_gap";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("settlement retryability and IndexerGap schema exist", async () => {
+      await assertColumn("SettlementWindow", "autoRetryable", {
+        dataType: "boolean",
+        nullable: false,
+        defaultIncludes: "true",
+      });
+      await assertIndexes(
+        "SettlementWindow",
+        "SettlementWindow_auto_status_autoRetryable_nextAttemptAt_idx",
+      );
+      await assertColumn("IndexerGap", "contractId", { dataType: "text", nullable: false });
+      await assertColumn("IndexerGap", "requestedStartLedger", {
+        dataType: "integer",
+        nullable: false,
+      });
+      await assertColumn("IndexerGap", "retainedOldestLedger", {
+        dataType: "integer",
+        nullable: false,
+      });
+      await assertColumn("IndexerGap", "retainedLatestLedger", {
+        dataType: "integer",
+        nullable: false,
+      });
+      await assertColumn("IndexerGap", "reason", { dataType: "text", nullable: false });
+      await assertColumn("IndexerGap", "detectedAt", {
+        dataType: "timestamp without time zone",
+        nullable: false,
+        defaultIncludes: "CURRENT_TIMESTAMP",
+      });
+      await assertColumn("IndexerGap", "resolvedAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      await assertColumn("IndexerGap", "resolvedBy", { dataType: "text", nullable: true });
+      await assertColumn("IndexerGap", "resolutionNote", { dataType: "text", nullable: true });
+      await assertIndexes(
+        "IndexerGap",
+        "IndexerGap_contractId_requestedStartLedger_retainedOldestLe_key",
+        "IndexerGap_resolvedAt_detectedAt_idx",
+        "IndexerGap_contractId_resolvedAt_idx",
+      );
+    });
+    await check("existing windows default retryable and gaps enforce uniqueness", async () => {
+      const existing = await rows<{ autoRetryable: boolean; terminalAt: Date | null }>(
+        `SELECT "autoRetryable", "terminalAt" FROM "SettlementWindow" WHERE "id" = $1`,
+        ID.window,
+      );
+      assert.equal(existing[0]?.autoRetryable, true);
+      assert.equal(existing[0]?.terminalAt?.toISOString(), T);
+
+      await insertRow("IndexerGap", {
+        id: "temp_gap_1",
+        contractId: "CSEEDCONTRACT",
+        requestedStartLedger: 1,
+        retainedOldestLedger: 500,
+        retainedLatestLedger: 1000,
+        reason: "retention window shrank",
+        detectedAt: T,
+        resolvedAt: null,
+      });
+      const stored = await rows<{
+        detectedAt: Date;
+        resolvedAt: unknown;
+        resolvedBy: unknown;
+      }>(
+        `SELECT "detectedAt", "resolvedAt", "resolvedBy"
+           FROM "IndexerGap"
+          WHERE "id" = 'temp_gap_1'`,
+      );
+      assert.ok(stored[0]?.detectedAt instanceof Date);
+      assert.equal(stored[0]?.resolvedAt, null);
+      assert.equal(stored[0]?.resolvedBy, null);
+      await expectRejected(
+        "duplicate unresolved IndexerGap",
+        () =>
+          insertRow("IndexerGap", {
+            id: "temp_gap_duplicate",
+            contractId: "CSEEDCONTRACT",
+            requestedStartLedger: 1,
+            retainedOldestLedger: 500,
+            retainedLatestLedger: 1001,
+            reason: "duplicate gap",
+            detectedAt: T,
+            resolvedAt: null,
+          }),
+        /unique|duplicate key|already exists/i,
+      );
+      await prisma.$executeRawUnsafe(
+        `UPDATE "IndexerGap"
+            SET "resolvedAt" = $1::timestamp(3), "resolvedBy" = 'operator', "resolutionNote" = 'replayed'
+          WHERE "id" = 'temp_gap_1'`,
+        T,
+      );
+      const resolved = await rows<{
+        resolvedAt: Date;
+        resolvedBy: string;
+        resolutionNote: string;
+      }>(
+        `SELECT "resolvedAt", "resolvedBy", "resolutionNote"
+           FROM "IndexerGap"
+          WHERE "id" = 'temp_gap_1'`,
+      );
+      assert.equal(resolved[0]?.resolvedAt.toISOString(), T);
+      assert.equal(resolved[0]?.resolvedBy, "operator");
+      assert.equal(resolved[0]?.resolutionNote, "replayed");
     });
   });
 

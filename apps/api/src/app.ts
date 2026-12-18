@@ -9,6 +9,7 @@ import { loadConfig } from "./config";
 import { AllExceptionsFilter } from "./filters";
 import { serializeBigInts } from "./common";
 import { applyTrustProxy } from "./trust-proxy";
+import { applyOpenApiComponents } from "./openapi";
 
 function normalizeOrigin(value: string): string {
   const trimmed = value.trim().replace(/\/$/, "");
@@ -87,27 +88,35 @@ export async function createApp(options: { swagger?: boolean } = {}): Promise<IN
   app.enableShutdownHooks();
 
   if (options.swagger !== false) {
-    const swaggerConfig = new DocumentBuilder()
-      .setTitle("W-Pay API")
-      .setDescription(
-        "Stellar/Soroban payment gateway API: merchants, payments, invoices, escrow, refunds, " +
-          "subscriptions, settlements, treasury and webhooks. Amounts are i128 stroop strings. " +
-          "Developer docs: https://github.com/Win-Pay/W-Pay/blob/main/docs/DEVELOPER_PORTAL.md " +
-          "(quickstart, error catalogue, runnable examples; build the static site with " +
-          "`pnpm docs:build`).",
-      )
-      .setVersion("0.1.0")
-      .setExternalDoc(
-        "W-Pay developer portal and sandbox walkthrough",
-        "https://github.com/Win-Pay/W-Pay/blob/main/docs/DEVELOPER_PORTAL.md",
-      )
-      .addBearerAuth()
-      .addApiKey({ type: "apiKey", name: "x-api-key", in: "header" }, "api-key")
-      .build();
-    const document = SwaggerModule.createDocument(app, swaggerConfig);
-    // BigInt cannot be JSON-serialized into the OpenAPI document.
-    SwaggerModule.setup("docs", app, serializeBigInts(document));
+    SwaggerModule.setup("docs", app, createOpenApiDocument(app));
   }
 
   return app;
+}
+
+export function buildSwaggerConfig() {
+  return new DocumentBuilder()
+    .setTitle("W-Pay API")
+    .setDescription(
+      "Stellar/Soroban payment gateway API: merchants, payments, invoices, escrow, refunds, " +
+        "subscriptions, settlements, treasury and webhooks. Amounts are i128 stroop strings. " +
+        "Developer docs: https://github.com/Win-Pay/W-Pay/blob/main/docs/DEVELOPER_PORTAL.md " +
+        "(quickstart, error catalogue, runnable examples; build the static site with " +
+        "`pnpm docs:build`).",
+    )
+    .setVersion("0.1.0")
+    .setExternalDoc(
+      "W-Pay developer portal and sandbox walkthrough",
+      "https://github.com/Win-Pay/W-Pay/blob/main/docs/DEVELOPER_PORTAL.md",
+    )
+    .addBearerAuth()
+    .addApiKey({ type: "apiKey", name: "x-api-key", in: "header" }, "api-key")
+    .build();
+}
+
+/** Builds the JSON-safe OpenAPI document served at `/v1/docs-json`. */
+export function createOpenApiDocument(app: INestApplication) {
+  const document = applyOpenApiComponents(SwaggerModule.createDocument(app, buildSwaggerConfig()));
+  // BigInt cannot be JSON-serialized into the OpenAPI document.
+  return serializeBigInts(document);
 }

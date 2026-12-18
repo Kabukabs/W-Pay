@@ -49,6 +49,7 @@ const ROTATED_SETTLEMENT = "CCTPDMEC2SZBKRIUYSNNWX5LNWK2Y7AN5CKMCVU2DOHTXNDN4QU7
 const ADMIN = "CCGYOKUS3JLE6FXCFB6IHE4EUNJD4VBHDNB4QKTIQQ6O4ADC7NI7IWE2";
 const SUBSCRIBER = "CDLF47XORGRPRBIQOQMZSR5AXUDOW6KQ3TXSW66FQEMTA7GFH64VZJWO";
 const FIXTURE_TOKEN = "CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL";
+const PAYMENT_FIXTURE_TOKEN = "CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN";
 
 function byId(id: string): FixtureEvent {
   const event = fixtures.events.find((candidate) => candidate.id === id);
@@ -107,6 +108,7 @@ describe("contract-generated event fixtures", () => {
         contractPaymentId: "1",
         contractMerchantId: "1",
         payer: PAYER,
+        token: PAYMENT_FIXTURE_TOKEN,
         amount: "10000",
         fee: "250",
       },

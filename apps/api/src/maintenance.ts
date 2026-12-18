@@ -13,9 +13,11 @@ import {
 import { Indexer } from "@wpay/indexer/indexer";
 import { createNotification } from "@wpay/database";
 import { timingSafeEqual } from "node:crypto";
+import { resolveRpcUrls, rpcResilienceFromEnv } from "@wpay/config";
 import { APP_CONFIG, type AppConfig } from "./config";
 import { PrismaService } from "./prisma.service";
 import { Public } from "./common";
+import { ApiRoute } from "./openapi";
 import { WebhooksModule } from "./webhooks/webhooks.controller";
 import { WebhooksService } from "./webhooks/webhooks.service";
 import { SettlementAutomationService } from "./settlement.service";
@@ -84,8 +86,14 @@ export class MaintenanceService {
 
     let indexer: Record<string, unknown> = { skipped: true };
     try {
+      const rpcUrls =
+        this.config.rpcUrls && this.config.rpcUrls.length > 0
+          ? this.config.rpcUrls
+          : resolveRpcUrls(this.config.env, this.config.network);
       const runner = new Indexer(this.prisma, {
-        rpcUrl: this.config.env.STELLAR_RPC_URL ?? this.config.network.rpcUrl,
+        rpcUrl: rpcUrls[0] ?? this.config.network.rpcUrl,
+        rpcUrls: rpcUrls.length > 0 ? rpcUrls : [this.config.network.rpcUrl],
+        rpc: this.config.rpc ?? rpcResilienceFromEnv(this.config.env),
         contracts: this.config.contracts,
         startLedger: this.config.env.INDEXER_START_LEDGER,
         batchSize: this.config.env.INDEXER_BATCH_SIZE,
@@ -203,6 +211,23 @@ export class MaintenanceService {
 export class MaintenanceController {
   constructor(private readonly maintenance: MaintenanceService) {}
 
+  @ApiRoute({
+    summary: "Run scheduled maintenance",
+    description:
+      "Authenticated by the CRON_SECRET bearer header rather than user auth. Drains webhooks, expires invoices, runs one indexer pass, and processes settlements; returns 502 with details when any step fails.",
+    public: true,
+    status: 200,
+    response: { type: "object", additionalProperties: true },
+    responseDescription: "Maintenance step summary",
+    headers: [
+      {
+        name: "authorization",
+        required: true,
+        description: "Shared CRON_SECRET value",
+      },
+    ],
+    errors: [401, 404, 502],
+  })
   @Public()
   @Get("maintenance")
   async run(@Headers("authorization") authorization: string | undefined) {

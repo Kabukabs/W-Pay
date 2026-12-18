@@ -12,8 +12,16 @@ INDEXER_BATCH_SIZE     events requested per contract per tick (default 100)
 INDEXER_INTERVAL_MS    poll interval (default 5000)
 INDEXER_PORT           health/metrics HTTP port (default 4100)
 CONTRACT_*_ID          one id per contract; unset contracts are skipped
-STELLAR_RPC_URL        overrides the network default
+STELLAR_RPC_URL        single-endpoint override (legacy-compatible)
+STELLAR_RPC_URLS       ordered failover list; takes precedence over STELLAR_RPC_URL
+STELLAR_RPC_FALLBACK_URLS  endpoints appended after the primary endpoint(s)
+STELLAR_RPC_*_MS / STELLAR_RPC_MAX_ATTEMPTS / STELLAR_RPC_CIRCUIT_*  shared resilience bounds
 ```
+
+The indexer shares `ResilientRpcClient` and `resolveRpcUrls`/`rpcResilienceFromEnv`
+from `@wpay/config` and `@wpay/sdk` with the API. See
+[ENVIRONMENT.md](ENVIRONMENT.md#stellar-rpc-endpoints-and-resilience) for the
+full variable table, precedence and defaults.
 
 `main.ts` runs one pass immediately, then ticks on the interval. A tick that
 overlaps a previous one is skipped. Each configured contract runs independently:
@@ -26,7 +34,8 @@ The JSON payload includes `lastRun`, `lastAttemptAt`, `lastSuccessAt`,
 `lastError`, separate `lastRunError` and `lastDatabaseError` fields (so a DB
 query failure never erases an ingestion error), `databaseUp`, `unresolvedFailures`,
 per-contract status (`status`, `lastLedger`, `error`, `lastSuccessLedger`,
-`lastSuccessAt`), and `failedContracts`.
+`lastSuccessAt`), `failedContracts`, and an aggregated `rpc` health report with
+redacted per-endpoint circuit state, failure counts and the last endpoint used.
 
 `GET /metrics` always returns parseable Prometheus text format (HTTP `200`) even
 when PostgreSQL is unreachable, exposing `wpay_indexer_last_success_timestamp_seconds`,
@@ -34,7 +43,8 @@ when PostgreSQL is unreachable, exposing `wpay_indexer_last_success_timestamp_se
 (which tracks the last clean success and does not advance on failed ticks),
 `wpay_indexer_last_run_ok`, `wpay_indexer_database_up`,
 `wpay_indexer_run_failures_total`, `wpay_indexer_metrics_errors_total`,
-`wpay_indexer_unresolved_failures`, `wpay_indexer_contracts_failed`, and
+`wpay_indexer_unresolved_failures`, `wpay_indexer_contracts_failed`,
+`wpay_indexer_rpc_healthy_endpoints`, `wpay_indexer_rpc_open_endpoints`, and
 per-contract `wpay_indexer_contract_status`, `wpay_indexer_contract_last_ledger`,
 and `wpay_indexer_contract_last_success_timestamp_seconds` series. Operators use:
 
@@ -45,6 +55,31 @@ and `wpay_indexer_contract_last_success_timestamp_seconds` series. Operators use
 | `POST /v1/admin/indexer/failures/:id/resolve` | `OPERATOR` | Mark a reviewed failure resolved (audit-logged) |
 | `POST /v1/admin/indexer/replay` | `ADMIN` | Reset a contract checkpoint and replay bounded pages (audit-logged) |
 | `GET /v1/admin/indexer/consistency` | `OPERATOR` | Cross-check checkpoints, failures and projection invariants |
+
+## RPC failover and cancellation
+
+Every `getEvents` call goes through `ResilientRpcClient`:
+
+- Reads are bounded by `STELLAR_RPC_TIMEOUT_MS` per attempt and retried up to
+  `STELLAR_RPC_MAX_ATTEMPTS` across the ordered endpoint list with bounded
+  exponential backoff and jitter. Definitive JSON-RPC errors (for example a
+  retention/cursor rejection) are not retried; the existing cursor fallback
+  still resumes from the last ledger or the provider's oldest retained ledger.
+- Transient failures (timeouts, transport errors, HTTP 429/5xx, transient
+  JSON-RPC errors) mark the endpoint circuit; after
+  `STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD` consecutive failures it opens for
+  `STELLAR_RPC_CIRCUIT_COOLDOWN_MS`, is skipped, and then probes half-open.
+  The indexer never calls `sendTransaction`, so the single-shot submission rule
+  is not weakened here.
+- `Indexer.lastRpcEndpoint` and `Indexer.rpcHealth()` expose the redacted last
+  endpoint and per-endpoint state; the same report is folded into `/health` and
+  the two `wpay_indexer_rpc_*` metrics. Endpoint URLs with credentials are
+  redacted in errors and reports.
+- Contract isolation is unchanged: `runOnce()` catches each contract's failure
+  independently, records a `failed` result with a sanitized error, keeps its
+  checkpoint, and continues with the remaining contracts. A failover outage
+  therefore delays only the affected pass and does not stall healthy contracts
+  or advance checkpoints past missing events.
 
 ## Ingestion algorithm
 
@@ -88,7 +123,7 @@ For each configured contract (`Indexer.ingestContract`):
 
 | Event | Effect |
 | --- | --- |
-| `payment` | Settle the matching `Payment`, set contract id/ledger/fee/net, mark linked invoice PAID |
+| `payment` | Verify the payload token matches the configured/local payment token, settle the matching `Payment`, set contract id/ledger/fee/net, mark linked invoice PAID. A token mismatch or missing token is dead-lettered explicitly |
 | `refund_requested` / `refund_approved` / `refund_rejected` | Link the contract refund id and update status |
 | `refund` | Update refunded amount/status (`PARTIALLY_REFUNDED`/`REFUNDED`) |
 | `escrow_created` / escrow status | Link contract escrow id, move `CREATED` → `FUNDED` → final status |
@@ -123,6 +158,32 @@ stale decoder fails the TypeScript tests. See
 [docs/CONTRACTS.md](CONTRACTS.md#events) for event schema ownership and the
 update workflow.
 
+### Payment token schema migration (#87)
+
+`PaymentRouter.create_payment` now emits the `payment` event payload as
+`(payer, merchant_id, amount, fee, token)` (topic `payment`, id as the second
+topic). The indexer decoder and API transaction verifier both understand this
+shape:
+
+- The indexer verifies the event token against the payment's token before
+  settling or linking. A missing token on a legacy event, or a token that does
+  not match the expected payment, produces an explicit rejection/dead-letter
+  (`payment token mismatch` / `payment event missing token`), never a silent
+  match. Pending-payment candidate selection also filters by token.
+- `POST /v1/payments/:id/confirm` (`SorobanService.verifyPaymentTransaction`)
+  requires the event token to match the invocation/expected token when present;
+  for backwards compatibility with contracts deployed before this change it
+  tolerates a legacy four-element payload because the `create_payment`
+  invocation itself still binds the token. A present token mismatch is always
+  rejected.
+- **Rollout order:** deploy the updated `PaymentRouter` (and regenerate
+  `apps/indexer/fixtures/contract-events.json` with `pnpm contracts:fixtures`)
+  before running the updated indexer against new traffic. An updated indexer
+  pointed at an older deployed router will reject tokenless old-format
+  `payment` events explicitly; pause the indexer and redeploy the router or
+  drain/replay those events after the upgrade. Replayed events are deduplicated
+  by `(contractId, txHash, eventIndex)`, so replaying after redeploy is safe.
+
 ### Terminal-state protection
 
 Retries and out-of-order replays must not move a record backwards. Projections
@@ -148,8 +209,9 @@ terminal projection and asserts the terminal state is unchanged.
 API-created records do not know the contract id until an event arrives. The
 indexer therefore matches a single unambiguous candidate:
 
-- payments: unique PENDING payment with the same amount and payer (and merchant
-  when the event carries the registry id);
+- payments: unique PENDING payment with the same amount, payer and token (and
+  merchant when the event carries the registry id); a tokenless legacy
+  `payment` event is rejected explicitly rather than matched without a token;
 - refunds/invoices/plans/escrows/settlements: unique record with matching
   amount (or period/token for settlements) and no contract id yet.
 
