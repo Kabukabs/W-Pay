@@ -27,6 +27,7 @@ import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
 import { probeRedis } from "../rate-limit.store";
+import { formatHttpMetrics } from "../http-metrics";
 import { settlementMetrics } from "../metrics";
 import { APP_CONFIG, type AppConfig } from "../config";
 import {
@@ -227,7 +228,8 @@ export class HealthController {
       `wpay_contracts_configured ${Object.keys(this.config.contracts).length}`,
     ];
     response.setHeader("content-type", "text/plain; version=0.0.4");
-    response.send(settlement ? `${lines.join("\n")}\n${settlement}` : `${lines.join("\n")}\n`);
+    const base = `${lines.join("\n")}\n`;
+    response.send(`${base}${settlement}${settlement && !settlement.endsWith("\n") ? "\n" : ""}${formatHttpMetrics()}`);
   }
 }
 

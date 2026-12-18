@@ -122,9 +122,17 @@ stateless and remain valid until expiry after logout; clients must discard them.
   id, or client IP when anonymous, using `RATE_LIMIT_PER_MINUTE` (Redis-backed
   when `REDIS_URL` is set). Exceeding the limit returns `429 RATE_LIMITED` and a
   `retry-after` response header with the number of seconds to wait.
-- The request logger copies an incoming `x-request-id` header or generates a
-  16-character hex id and returns it in the **`x-request-id` response header**
-  on every response, including errors. Error bodies use the flat envelope shown
+- The request logger copies an incoming `x-request-id` header when it is 8-128
+  characters of `A-Z a-z 0-9 . _ : -`, otherwise it generates a 16-character hex
+  id, and returns it in the **`x-request-id` response header** on every
+  response, including errors. Each finished request writes one JSON log line
+  (`event: "http_request"`) with `requestId`, `method`, the route pattern (for
+  example `/v1/payments/:id`, never the raw path), `status`, `durationMs` and
+  `principal` (`anonymous`, `user` or `api_key`); tokens, keys, emails and ids
+  are never logged. Unexpected 500s are logged with the same `requestId`.
+  `GET /v1/health/metrics` also exposes `wpay_http_requests_total`,
+  `wpay_http_request_duration_seconds` and `wpay_http_rate_limited_total`, with
+  labels limited to method, route pattern and status class. Error bodies use the flat envelope shown
   below and do not embed a request id; correlate with the header.
 - Login has a separate per-email failure throttle that returns
   `429 ACCOUNT_LOCKED` (`too many failed sign-in attempts; try again later`).
