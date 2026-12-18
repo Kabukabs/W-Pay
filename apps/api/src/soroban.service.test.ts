@@ -425,5 +425,27 @@ describe("SorobanService", () => {
       expect(signer).not.toBeNull();
       expect(signer!.publicKey).toBe(keypair.publicKey());
     });
+
+    it("only signs calls to the settlement manager", async () => {
+      const keypair = Keypair.random();
+      const service = new SorobanService(
+        config({
+          sorobanSourceSecret: keypair.secret(),
+          contracts: { paymentRouter: contractId, settlementManager: contractId },
+        }),
+      );
+      const signer = service.operatorSigner()!;
+      const unrelated = new TransactionBuilder(new Account(keypair.publicKey(), "1"), {
+        fee: "100",
+        networkPassphrase: "Test SDF Network ; September 2015",
+      })
+        .addOperation(Operation.bumpSequence({ bumpTo: "2" }))
+        .setTimeout(30)
+        .build()
+        .toXDR();
+      await expect(
+        signer.signTransaction(unrelated, { networkPassphrase: "Test SDF Network ; September 2015" }),
+      ).rejects.toThrow(/denied by policy/);
+    });
   });
 });

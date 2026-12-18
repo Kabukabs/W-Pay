@@ -13,6 +13,7 @@ import {
 import type { TransactionIntent } from "@wpay/types";
 import { serializeBigInts } from "./common";
 import { APP_CONFIG, type AppConfig } from "./config";
+import { SETTLEMENT_OPERATOR_METHODS, withSigningPolicy } from "./operator-signer";
 import { txWaitMs } from "./tx-wait";
 
 export interface VerifiedPayment {
@@ -163,12 +164,31 @@ export class SorobanService {
     return typeof this.gateway.getHealth === "function" ? this.gateway.getHealth() : null;
   }
 
-  /** Signer for automated flows (settlement execution, keeper charges). */
+  /**
+   * Signer for automated flows (settlement execution). It only signs calls to
+   * the settlement manager's operator methods; see `operator-signer.ts`.
+   */
   operatorSigner(): WalletSigner | null {
     if (!this.config.sorobanSourceSecret) return null;
-    return keypairSigner(
-      this.config.sorobanSourceSecret,
-      this.config.network.networkPassphrase,
+    if (this.config.env.NODE_ENV === "production") {
+      this.logger.warn(
+        "operator key is loaded from SOROBAN_SOURCE_SECRET in production; prefer an external signer or HSM (docs/KEY_MANAGEMENT.md)",
+      );
+    }
+    const settlementManager = this.config.contracts.settlementManager;
+    return withSigningPolicy(
+      keypairSigner(this.config.sorobanSourceSecret, this.config.network.networkPassphrase),
+      {
+        contracts: settlementManager ? [settlementManager] : [],
+        methods: SETTLEMENT_OPERATOR_METHODS,
+      },
+      (decision) => {
+        if (decision.allowed) {
+          this.logger.log(`operator signing allowed: ${decision.contract} ${decision.method}`);
+        } else {
+          this.logger.warn(`operator signing denied: ${decision.reason}`);
+        }
+      },
     );
   }
 
