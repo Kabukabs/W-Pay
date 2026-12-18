@@ -15,7 +15,7 @@ record are in [README.md](README.md#live-deployments) and
 | End-to-end payment | **verified on Testnet** | tx `db354f7f…e47d`, ledger 5698164, event + balances checked |
 | API payment confirmation | **verified locally against Testnet** | payment `SETTLED`, `contractPaymentId=1`, fee/net `250000`/`9750000`; see the invoice-memo qualification below |
 | API | **hosted** | <https://wpay-api-six.vercel.app> — `/v1/health` and `/v1/health/ready` 200; Neon and Soroban up; 16/16 contract flags |
-| Postgres | **hosted** | Neon `neon-citrine-compass`, 7 migrations applied; repository has 10 migrations (`0008_settlement_automation`, `0009_payment_links` and `0010_notification_events` pending owner deployment; see [docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md)) |
+| Postgres | **hosted** | Neon `neon-citrine-compass`, 7 migrations applied; repository has 13 migrations (`0008_settlement_automation`, `0009_payment_links`, `0010_notification_events`, `0010_refresh_token_rotated_at`, `0011_settlement_terminal_at` and `20261218000000_settlement_terminal_and_indexer_gap` pending owner deployment; see [docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md)) |
 | Redis | **hosted** | Upstash `upstash-kv-indigo-marble`, used for rate limits and login lockout |
 | Indexer | **scheduled catch-up** | daily Vercel cron plus 15-minute GitHub Actions run; not a resident worker (see README). Replay/consistency code is local and not redeployed |
 | Checkout UI | **hosted against the API** | <https://wpay-web.vercel.app> |
@@ -33,8 +33,11 @@ Read-only re-check on 2026-12-04: `/v1/health` and `/v1/health/ready` remain
 `200`, while `/v1/assets`, `/v1/admin/settlements/automation` and
 `/v1/payment-links/...` return `404` on the hosted API. The hosted code predates
 payment links/assets, notification inbox events and settlement automation, and
-migrations `0008_settlement_automation`, `0009_payment_links` and
-`0010_notification_events` are still pending. See [docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md).
+migrations `0008_settlement_automation`, `0009_payment_links`,
+`0010_notification_events`, `0010_refresh_token_rotated_at`,
+`0011_settlement_terminal_at` and
+`20261218000000_settlement_terminal_and_indexer_gap` are still pending. See
+[docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md).
 
 ## Stellar Testnet contract deployment (verified)
 

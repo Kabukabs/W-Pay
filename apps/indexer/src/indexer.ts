@@ -1,5 +1,10 @@
-import { rpc } from "@stellar/stellar-sdk";
+import type { rpc } from "@stellar/stellar-sdk";
 import type { ContractName } from "@wpay/config";
+import {
+  ResilientRpcClient,
+  type RpcClientOptions,
+  type RpcHealthReport,
+} from "@wpay/sdk";
 import { Prisma, createNotification, type NotificationInput, type PrismaClient } from "@wpay/database";
 import {
   decodeEvent,
@@ -11,6 +16,9 @@ import {
 
 export interface IndexerOptions {
   rpcUrl: string;
+  /** Ordered failover endpoint list; defaults to `[rpcUrl]`. */
+  rpcUrls?: string[];
+  rpc?: RpcClientOptions;
   contracts: Partial<Record<ContractName, string>>;
   startLedger: number;
   batchSize: number;
@@ -131,17 +139,30 @@ export function isDuplicateEventError(error: unknown): boolean {
  * replay aborts that transaction and is counted as skipped.
  */
 export class Indexer {
-  private readonly server: rpc.Server;
+  private readonly server: Pick<ResilientRpcClient, "getEvents">;
   private readonly log: (message: string) => void;
 
   constructor(
     private readonly prisma: PrismaClient,
     private readonly options: IndexerOptions,
   ) {
-    this.server = new rpc.Server(options.rpcUrl, {
-      allowHttp: options.rpcUrl.startsWith("http://"),
+    this.server = new ResilientRpcClient({
+      rpcUrls: options.rpcUrls?.length ? options.rpcUrls : [options.rpcUrl],
+      ...options.rpc,
     });
     this.log = options.logger ?? ((message) => console.log(`[indexer] ${message}`));
+  }
+
+  get rpcUrls(): readonly string[] {
+    return this.options.rpcUrls?.length ? this.options.rpcUrls : [this.options.rpcUrl];
+  }
+
+  get lastRpcEndpoint(): string | null {
+    return this.server instanceof ResilientRpcClient ? this.server.lastEndpoint : null;
+  }
+
+  rpcHealth(): RpcHealthReport | null {
+    return this.server instanceof ResilientRpcClient ? this.server.getHealth() : null;
   }
 
   async runOnce(): Promise<IngestResult[]> {
@@ -374,7 +395,15 @@ export class Indexer {
             return false;
           }
           if (!projection) return false;
-          const didApply = await applyProjection(tx, projection, (draft) => drafts.push(draft));
+          let rejection: string | null = null;
+          const didApply = await applyProjection(
+            tx,
+            projection,
+            (draft) => drafts.push(draft),
+            (reason) => {
+              rejection = reason;
+            },
+          );
           if (!didApply) {
             await tx.indexerFailure.create({
               data: {
@@ -383,7 +412,7 @@ export class Indexer {
                 txHash: event.txHash,
                 ledger: event.ledger,
                 kind: decoded.kind,
-                reason: "projection could not match a unique local record",
+                reason: rejection ?? "projection could not match a unique local record",
                 projection: projection as unknown as Prisma.InputJsonValue,
               },
             });
@@ -796,36 +825,78 @@ async function applyPaymentSettled(
   tx: Prisma.TransactionClient,
   p: Extract<Projection, { type: "payment.settled" }>,
   notify?: NotificationCollector,
+  reject?: (reason: string) => void,
 ): Promise<boolean> {
-  if (!p.amount) return false;
+  const fail = (reason: string): false => {
+    reject?.(reason);
+    return false;
+  };
+  if (!p.amount) return fail("payment event is missing amount");
+  if (!p.token) {
+    return fail(
+      "legacy payment event is missing token; confirm through the API before projecting settlement",
+    );
+  }
   const amount = BigInt(p.amount);
   const contractPaymentId = BigInt(p.contractPaymentId);
   const merchant = p.contractMerchantId
     ? await tx.merchant.findFirst({ where: { registryId: BigInt(p.contractMerchantId) } })
     : null;
-  if (p.contractMerchantId && !merchant) return false;
+  if (p.contractMerchantId && !merchant) {
+    return fail(`merchant registry id ${p.contractMerchantId} is not projected locally`);
+  }
 
   let payment = await tx.payment.findFirst({
     where: { OR: [{ contractPaymentId }, { txHash: p.txHash }] },
   });
 
   if (!payment) {
+    const candidateWhere: Prisma.PaymentWhereInput = {
+      status: "PENDING",
+      txHash: null,
+      amount,
+      ...(p.payer ? { payerAddress: p.payer } : {}),
+      ...(merchant ? { merchantId: merchant.id } : {}),
+    };
     const candidates = await tx.payment.findMany({
-      where: {
-        status: "PENDING",
-        txHash: null,
-        amount,
-        ...(p.payer ? { payerAddress: p.payer } : {}),
-        ...(merchant ? { merchantId: merchant.id } : {}),
-      },
+      where: { ...candidateWhere, token: p.token },
       take: 2,
       orderBy: { createdAt: "asc" },
     });
+    if (candidates.length === 0) {
+      const mismatched = await tx.payment.findFirst({
+        where: candidateWhere,
+        orderBy: { createdAt: "asc" },
+      });
+      if (mismatched) {
+        return fail(
+          `payment token mismatch: event token ${p.token} does not match local payment token ${mismatched.token}`,
+        );
+      }
+    }
     payment = single(candidates);
   }
-  if (!payment) return false;
-  if (payment.amount !== amount) return false;
-  if (p.payer && payment.payerAddress !== p.payer) return false;
+  if (!payment) {
+    return fail(
+      `no unique local payment matches event paymentId=${p.contractPaymentId} merchant=${p.contractMerchantId ?? "unknown"} amount=${p.amount} token=${p.token}`,
+    );
+  }
+  if (payment.token !== p.token) {
+    return fail(
+      `payment token mismatch: event token ${p.token} does not match local payment token ${payment.token}`,
+    );
+  }
+  if (payment.amount !== amount) {
+    return fail(
+      `payment amount mismatch: event amount ${p.amount} does not match local payment amount ${payment.amount.toString()}`,
+    );
+  }
+  if (p.payer && payment.payerAddress !== p.payer) {
+    return fail("payment payer does not match the local payment");
+  }
+  if (merchant && payment.merchantId !== merchant.id) {
+    return fail("payment merchant does not match the event registry merchant");
+  }
 
   // A settled payment must never be re-pointed at a different transaction, but
   // replaying the same settle event is an idempotent no-op rather than a
@@ -833,7 +904,9 @@ async function applyPaymentSettled(
   if (payment.status === "SETTLED") return payment.txHash === p.txHash;
 
   const alreadyLinked = await tx.payment.findUnique({ where: { contractPaymentId } });
-  if (alreadyLinked && alreadyLinked.id !== payment.id) return false;
+  if (alreadyLinked && alreadyLinked.id !== payment.id) {
+    return fail("contract payment id is already linked to another local payment");
+  }
 
   const fee = p.fee ? BigInt(p.fee) : payment.fee;
   payment = await tx.payment.update({
@@ -872,9 +945,9 @@ async function applyPaymentSettled(
     dedupeKey: `payment.settled:${payment.id}:${p.txHash}`,
   });
 
-  // The event carries no token, so invoice ownership is checked against the
-  // local payment row. This prevents a merchant-chosen memo from settling
-  // another merchant's public invoice.
+  // The event token matched above, so invoice ownership is checked against the
+  // verified local payment row. This prevents a merchant-chosen memo from
+  // settling another merchant's public invoice, including in a different token.
   const eventTime =
     p.eventTime && !Number.isNaN(Date.parse(p.eventTime)) ? new Date(p.eventTime) : null;
   const invoiceEligibility = eventTime
@@ -960,10 +1033,11 @@ export async function applyProjection(
   tx: Prisma.TransactionClient,
   projection: Projection,
   notify?: NotificationCollector,
+  reject?: (reason: string) => void,
 ): Promise<boolean> {
   switch (projection.type) {
     case "payment.settled":
-      return applyPaymentSettled(tx, projection, notify);
+      return applyPaymentSettled(tx, projection, notify, reject);
 
     case "payment.refunded": {
       const payment = await tx.payment.findUnique({

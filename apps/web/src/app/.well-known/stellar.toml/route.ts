@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { buildStellarToml } from "../../../lib/stellar-toml";
+import { buildStellarToml } from "../../../../lib/stellar-toml";
 
 export const dynamic = "force-dynamic";
 

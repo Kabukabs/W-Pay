@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { NETWORKS } from "@wpay/config";
 import { buildStellarToml } from "./stellar-toml";
-import { GET } from "../app/.well-known/stellar.toml/route";
+import { GET } from "../src/app/.well-known/stellar.toml/route";
 
 describe("SEP-1 stellar.toml generation (#122)", () => {
   it("emits the canonical NETWORK_PASSPHRASE for testnet, futurenet, and mainnet", () => {

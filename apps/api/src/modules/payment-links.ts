@@ -45,6 +45,7 @@ import {
   invoiceNumber,
   isInvoiceNumberConflict,
 } from "./invoices";
+import { ApiRoute } from "../openapi";
 
 /** A redeemed link issues an invoice valid for this long when the link has no expiry. */
 const LINK_INVOICE_TTL_HOURS = 24;
@@ -334,6 +335,7 @@ export class PaymentLinksService {
 export class PaymentLinksController {
   constructor(private readonly links: PaymentLinksService) {}
 
+  @ApiRoute({"summary":"Create a payment link","body":"CreatePaymentLinkInput","status":201,"response":"PaymentLinkRecord","errors":[400,404,409]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -342,6 +344,7 @@ export class PaymentLinksController {
     return this.links.create(user, input);
   }
 
+  @ApiRoute({"summary":"List payment links","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentLinkPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -354,23 +357,27 @@ export class PaymentLinksController {
     });
   }
 
+  @ApiRoute({"summary":"Get a public payment link","description":"Public checkout view of an active or expired payment link.","public":true,"params":[{"name":"slug","description":"Payment link slug"}],"status":200,"response":"PublicPaymentLinkRecord","errors":[404]})
   @Public()
   @Get("public/:slug")
   publicLink(@Param("slug") slug: string) {
     return this.links.publicLink(slug);
   }
 
+  @ApiRoute({"summary":"Redeem a payment link","description":"Public endpoint that claims a payment link and creates a public checkout invoice.","public":true,"params":[{"name":"slug","description":"Payment link slug"}],"status":201,"response":"PublicInvoiceRecord","errors":[404,409,503]})
   @Public()
   @Post("public/:slug/redeem")
   redeem(@Param("slug") slug: string) {
     return this.links.redeem(slug);
   }
 
+  @ApiRoute({"summary":"Get a payment link by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"PaymentLinkRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.links.get(user, id);
   }
 
+  @ApiRoute({"summary":"Update a payment link","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdatePaymentLinkInput","status":200,"response":"PaymentLinkRecord","errors":[404]})
   @Patch(":id")
   update(
     @CurrentUser() user: AuthUser,

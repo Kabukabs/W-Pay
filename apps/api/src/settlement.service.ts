@@ -635,6 +635,8 @@ export class SettlementAutomationService {
     await this.prisma.settlementWindow.update({
       where: { id },
       data: {
+        autoRetryable: true,
+        attempts: 0,
         nextAttemptAt: now,
         terminalAt: null,
         lastError: window.lastError ? `${window.lastError} (manual retry requested)` : null,

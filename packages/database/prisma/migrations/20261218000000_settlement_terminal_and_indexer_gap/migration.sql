@@ -26,7 +26,7 @@ CREATE TABLE "IndexerGap" (
 );
 
 -- CreateIndex
-CREATE UNIQUE INDEX "IndexerGap_contractId_requestedStartLedger_retainedOldestLedger_key"
+CREATE UNIQUE INDEX "IndexerGap_contractId_requestedStartLedger_retainedOldestLe_key"
 ON "IndexerGap"("contractId", "requestedStartLedger", "retainedOldestLedger");
 
 -- CreateIndex

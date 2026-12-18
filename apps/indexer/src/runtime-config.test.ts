@@ -17,6 +17,15 @@ describe("buildIndexerOptions", () => {
     );
     expect(options).toEqual({
       rpcUrl: "https://rpc.example",
+      rpcUrls: ["https://rpc.example"],
+      rpc: {
+        timeoutMs: 5_000,
+        maxAttempts: 3,
+        backoffBaseMs: 200,
+        backoffMaxMs: 2_000,
+        circuitFailureThreshold: 3,
+        circuitCooldownMs: 30_000,
+      },
       contracts: { paymentRouter: "C_PAYMENT" },
       startLedger: 5_698_164,
       batchSize: 200,

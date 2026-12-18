@@ -304,7 +304,7 @@ review checklist; function names link to the source in
 | `payment-router` | `create_payment`, `record_refund`, `set_treasury`, `set_registry`, `set_fee_manager`, pause setters | payer; refund manager; Admin |
 | `invoice-manager` | `create`, `pay`, `cancel`, `mark_expired`, `set_router`, `set_registry`, pause setters | merchant owner; payer; Admin/Operator |
 | `settlement-manager` | `open_window`, `add_entry`, `close_window`, `fund`, `execute`, `cancel`, pause setters | Operator/Admin; payee and token validation |
-| `treasury-vault` | `deposit`, `withdraw`, `schedule_withdrawal`, `execute_withdrawal`, `cancel_withdrawal`, `set_threshold`, pause setters | Admin; large withdrawals pass a fixed timelock |
+| `treasury-vault` | `deposit`, `withdraw`, `schedule_withdrawal`, `execute_withdrawal`, `cancel_withdrawal`, `set_threshold`, `execute_threshold_change`, `cancel_threshold_change`, pause setters | Admin; large withdrawals pass a fixed timelock; threshold increases are timelocked/cancellable and bounded by `MAX_THRESHOLD` (decreases immediate) |
 | `emergency-pause` | `register_target`, `unregister_target`, `pause_all`, `unpause_all`, `pause_target`, `unpause_target` | Pauser/Admin; each target must recognize the authority |
 | `upgrade-manager` | `propose`, `execute`, `upgrade_self`, `cancel` | Admin; delay bounded to 1 hour–30 days |
 | `governance` | `add_member`, `remove_member`, `propose`, `vote`, `finalize`, `mark_executed`, `cancel` | Admin/member; quorum and voting period |
@@ -327,9 +327,12 @@ mechanism. Do not describe this as a complete upgrade system.
   multisig is compatible at the protocol level.
 - **No multisig account, hardware wallet, or key ceremony has been configured
   or verified.** The recorded Testnet deployer/admin is a single throwaway key.
-- The treasury vault enforces a fixed timelock for large withdrawals;
-  `UpgradeManager` enforces a configurable delay within fixed bounds. Neither is
-  a substitute for an external timelock on every admin action.
+- The treasury vault enforces a fixed timelock for large withdrawals and for
+  threshold increases (`execute_threshold_change` after `TIMELOCK_SECS`,
+  cancellable, bounded by `MAX_THRESHOLD`); immediate threshold decreases only
+  reduce the admin's own withdrawal freedom. `UpgradeManager` enforces a
+  configurable delay within fixed bounds. Neither is a substitute for an
+  external timelock on every admin action.
 - The governance contract implements member proposals and voting, but it is not
   wired into the other contracts' authorization checks in this repository.
   Treat cross-contract governance as unimplemented until an integration test and

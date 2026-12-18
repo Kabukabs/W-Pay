@@ -4,7 +4,9 @@ use super::*;
 use fee_manager::FeeManagerClient as FeeSetupClient;
 use merchant_registry::MerchantRegistryClient;
 use soroban_sdk::testutils::Address as _;
+use soroban_sdk::testutils::Events as _;
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
+use soroban_sdk::xdr::{ContractEventBody, ScVal};
 use soroban_sdk::Env;
 
 struct World {
@@ -19,6 +21,7 @@ struct World {
     owner: Address,
     merchant_id: u64,
     settlement: Address,
+    router_id: Address,
 }
 
 fn string(env: &Env, s: &str) -> String {
@@ -68,6 +71,7 @@ fn world() -> World {
         owner,
         merchant_id,
         settlement,
+        router_id,
     }
 }
 
@@ -94,6 +98,35 @@ fn payment_splits_fee_and_net() {
     assert_eq!(token.balance(&w.settlement), 9_750);
     assert_eq!(token.balance(&w.payer), 90_000);
     assert_eq!(w.router.volume(&w.merchant_id), 10_000);
+}
+
+#[test]
+fn payment_event_includes_token() {
+    let w = world();
+    let payment_id = w.router.create_payment(
+        &w.payer,
+        &w.merchant_id,
+        &w.token,
+        &10_000,
+        &string(&w.env, "order-event"),
+    );
+
+    let captured = w.env.events().all();
+    let events = captured.filter_by_contract(&w.router_id);
+    let emitted = events.events();
+    assert_eq!(emitted.len(), 1);
+    let ContractEventBody::V0(body) = &emitted[0].body;
+    let ScVal::Vec(Some(values)) = &body.data else {
+        panic!("payment event data must be a vec");
+    };
+    assert_eq!(values.len(), 5);
+    let token = values[4].clone();
+    let ScVal::Address(emitted_token) = token else {
+        panic!("payment event token must be an address");
+    };
+    let expected_token: soroban_sdk::xdr::ScAddress = w.token.clone().into();
+    assert_eq!(emitted_token, expected_token);
+    assert_eq!(payment_id, 1);
 }
 
 #[test]

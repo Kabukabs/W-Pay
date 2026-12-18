@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { UserRole } from "@wpay/types";
 import { CurrentUser, Roles, ZodPipe, type AuthUser } from "./common";
 import { SettlementAutomationService } from "./settlement.service";
+import { ApiRoute } from "./openapi";
 
 const RunSchema = z.object({
   execute: z.boolean().optional(),
@@ -28,6 +29,7 @@ export class SettlementAutomationController {
   constructor(private readonly settlement: SettlementAutomationService) {}
 
   /** Manual trigger for the same worker the cron runs. */
+  @ApiRoute({"summary":"Run the settlement automation pass","description":"Manual trigger for the worker. Signed execution (execute=true or inherited execute mode) requires ADMIN even though operators may run dry/prepare passes.","roles":["OPERATOR"],"body":"SettlementRunInput","status":201,"response":"SettlementRunSummary","errors":[400,403,503]})
   @Roles("OPERATOR" as UserRole)
   @Post("run")
   run(
@@ -44,12 +46,14 @@ export class SettlementAutomationController {
     return this.settlement.run(body);
   }
 
+  @ApiRoute({"summary":"Get automatic settlement status","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items to return (1-200)","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}],"status":200,"response":"SettlementAutomationStatus"})
   @Roles("OPERATOR" as UserRole)
   @Get("automation")
   automation(@Query("limit") limit?: string) {
     return this.settlement.automationStatus(Number(limit ?? 50));
   }
 
+  @ApiRoute({"summary":"Get settlement reconciliation report","roles":["OPERATOR"],"query":[{"name":"merchantId","description":"Merchant scope"},{"name":"token","description":"Contract token id or native"}],"status":200,"response":"ReconciliationResult","errors":[400,404]})
   @Roles("OPERATOR" as UserRole)
   @Get("reconciliation")
   reconciliation(
@@ -64,6 +68,7 @@ export class SettlementAutomationController {
   }
 
   /** Clears the backoff after an operator has investigated a failed batch. */
+  @ApiRoute({"summary":"Retry a parked settlement batch","description":"Clears terminalAt/backoff so the automation worker can attempt the batch again.","roles":["ADMIN"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementRetryResult","errors":[404]})
   @Roles("ADMIN")
   @Post(":id/retry")
   retry(@CurrentUser() user: AuthUser, @Param("id") id: string) {

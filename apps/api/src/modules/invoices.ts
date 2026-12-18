@@ -40,6 +40,7 @@ import {
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
+import { ApiRoute } from "../openapi";
 
 type InvoiceRow = {
   id: string;
@@ -572,6 +573,7 @@ export class InvoicesService {
 export class InvoicesController {
   constructor(private readonly invoices: InvoicesService) {}
 
+  @ApiRoute({"summary":"Create an invoice","body":"CreateInvoiceInput","status":201,"response":"InvoiceRecord","errors":[404,503]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -580,6 +582,7 @@ export class InvoicesController {
     return this.invoices.create(user, input);
   }
 
+  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -593,12 +596,14 @@ export class InvoicesController {
     });
   }
 
+  @ApiRoute({"summary":"Get a public checkout invoice","description":"Public checkout view by invoice number; no authentication required.","public":true,"params":[{"name":"number","description":"Human-readable invoice number"}],"status":200,"response":"PublicInvoiceRecord","errors":[404]})
   @Public()
   @Get("public/:number")
   publicInvoice(@Param("number") number: string) {
     return this.invoices.publicInvoice(number);
   }
 
+  @ApiRoute({"summary":"Build the public invoice payment intent","description":"Public checkout endpoint returning an unsigned payment transaction for the invoice.","public":true,"params":[{"name":"number","description":"Human-readable invoice number"}],"body":"PayInvoiceIntentInput","status":201,"response":"TransactionIntent","errors":[404,409,503]})
   @Public()
   @Post("public/:number/intent")
   payIntent(
@@ -608,6 +613,7 @@ export class InvoicesController {
     return this.invoices.payIntent(number, input);
   }
 
+  @ApiRoute({"summary":"Confirm a public invoice payment","description":"Public checkout endpoint verifying the transaction and marking the invoice paid.","public":true,"params":[{"name":"number","description":"Human-readable invoice number"}],"body":"ConfirmPaymentInput","status":201,"response":"InvoiceRecord","errors":[404,409,503]})
   @Public()
   @Post("public/:number/confirm")
   confirmPayment(
@@ -617,11 +623,13 @@ export class InvoicesController {
     return this.invoices.confirmPayment(number, input.txHash);
   }
 
+  @ApiRoute({"summary":"Get an invoice by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"InvoiceRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.invoices.get(user, id);
   }
 
+  @ApiRoute({"summary":"Cancel an invoice","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"InvoiceRecord","errors":[404,409]})
   @Post(":id/cancel")
   cancel(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.invoices.cancel(user, id);

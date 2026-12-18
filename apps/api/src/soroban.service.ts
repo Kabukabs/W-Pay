@@ -1,6 +1,15 @@
 import { BadRequestException, Inject, Injectable, Logger } from "@nestjs/common";
 import { Address, Transaction, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
-import { SorobanGateway, calls, keypairSigner, type WalletSigner } from "@wpay/sdk";
+import { resolveRpcUrls, rpcResilienceFromEnv } from "@wpay/config";
+import {
+  RpcAbortError,
+  SorobanGateway,
+  calls,
+  keypairSigner,
+  type RpcEndpointHealth,
+  type RpcHealthReport,
+  type WalletSigner,
+} from "@wpay/sdk";
 import type { TransactionIntent } from "@wpay/types";
 import { serializeBigInts } from "./common";
 import { APP_CONFIG, type AppConfig } from "./config";
@@ -25,6 +34,10 @@ function toBigInt(value: unknown): bigint | null {
   if (typeof value === "string" && /^\d+$/.test(value)) return BigInt(value);
   return null;
 }
+function asAddress(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 
 /**
  * Stellar RPC reports `createdAt` as a Unix-seconds string (e.g. "1752721821"),
@@ -64,10 +77,17 @@ export class SorobanService {
   readonly configured: boolean;
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {
+    const rpcUrls =
+      this.config.rpcUrls && this.config.rpcUrls.length > 0
+        ? this.config.rpcUrls
+        : resolveRpcUrls(this.config.env, this.config.network);
+    const rpc =
+      this.config.rpc ?? rpcResilienceFromEnv(this.config.env);
     this.gateway = new SorobanGateway({
-      rpcUrl: this.config.env.STELLAR_RPC_URL ?? this.config.network.rpcUrl,
+      rpcUrls,
       networkPassphrase: this.config.network.networkPassphrase,
       contracts: this.config.contracts,
+      rpc,
     });
     this.configured = Boolean(this.config.contracts.paymentRouter);
     if (!this.configured) {
@@ -85,19 +105,61 @@ export class SorobanService {
   async rpcHealth(timeoutMs = 3_000): Promise<"up" | "down" | "not_configured"> {
     if (!this.configured) return "not_configured";
     try {
-      await Promise.race([
-        this.gateway.server.getLatestLedger(),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error("soroban rpc timeout")), timeoutMs),
-        ),
-      ]);
-      return "up";
+      if (typeof this.gateway.checkHealth === "function") {
+        const report = await this.gateway.checkHealth(timeoutMs);
+        if (report.status === "down") {
+          this.logger.warn(
+            `soroban RPC health check failed on all endpoints: ${report.lastError ?? "no endpoint responded"}`,
+          );
+          return "down";
+        }
+        return "up";
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new RpcAbortError(`soroban rpc timeout after ${timeoutMs}ms`)),
+        timeoutMs,
+      );
+      try {
+        await Promise.race([
+          this.gateway.server.getLatestLedger({
+            signal: controller.signal,
+            timeoutMs,
+            maxAttempts: 1,
+          }),
+          new Promise((_, reject) => {
+            if (controller.signal.aborted) {
+              reject(new RpcAbortError("soroban rpc timeout"));
+              return;
+            }
+            controller.signal.addEventListener(
+              "abort",
+              () => reject(new RpcAbortError("soroban rpc timeout")),
+              { once: true },
+            );
+          }),
+        ]);
+        return "up";
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (error) {
       this.logger.warn(
         `soroban RPC health check failed: ${error instanceof Error ? error.message : String(error)}`,
       );
       return "down";
     }
+  }
+
+  /** Per-endpoint circuit/health snapshot for observability. */
+  rpcEndpointHealth(): RpcEndpointHealth[] {
+    return typeof this.gateway.getEndpointHealth === "function"
+      ? this.gateway.getEndpointHealth()
+      : [];
+  }
+
+  rpcHealthReport(): RpcHealthReport | null {
+    return typeof this.gateway.getHealth === "function" ? this.gateway.getHealth() : null;
   }
 
   /** Signer for automated flows (settlement execution, keeper charges). */
@@ -492,12 +554,25 @@ export class SorobanService {
     const contractPaymentId = toBigInt(scValToNative(paymentIdTopic));
     const data = scValToNative(event.value);
     if (contractPaymentId === null || !Array.isArray(data)) return null;
-    const [eventPayer, eventMerchant, eventAmount, eventFee] = data;
+    const [eventPayer, eventMerchant, eventAmount, eventFee, eventToken] = data;
     const payer = typeof eventPayer === "string" ? eventPayer : null;
     const merchantId = toBigInt(eventMerchant);
     const amount = toBigInt(eventAmount);
     const fee = toBigInt(eventFee);
-    if (!payer || merchantId === null || amount === null || fee === null) return null;
+    // Newly deployed contracts include the token in the event payload. Older
+    // deployments omit it; the invocation token above already binds the
+    // transaction, so absence is tolerated while a mismatching token is not.
+    const eventTokenValue = eventToken === undefined ? undefined : asAddress(eventToken);
+    if (
+      !payer ||
+      merchantId === null ||
+      amount === null ||
+      fee === null ||
+      (eventToken !== undefined && !eventTokenValue)
+    ) {
+      return null;
+    }
+    if (eventTokenValue !== undefined && eventTokenValue !== tokenArg) return null;
 
     if (
       payer !== payerArg ||

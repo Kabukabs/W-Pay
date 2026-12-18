@@ -51,6 +51,22 @@ that address owns the funds. A registry-owner signature is not sufficient.
 cannot require a subscriber signature per cycle, so the balance is drawn from
 prepaid cycles rather than allowance pulls.
 
+**Treasury threshold**: `set_threshold(admin, token, amount)` validates admin
+authorization and bounds (`0 <= amount <= MAX_THRESHOLD = 1_000_000_000_000_000`
+stroops; negative → `InvalidInput`, above bound → `LimitExceeded`). A decrease
+or unchanged threshold (including zero) applies immediately and clears any
+pending increase. An increase is stored as `PendingThreshold { amount,
+execute_after }` with `execute_after = now + TIMELOCK_SECS` (24 hours);
+`execute_threshold_change` fails with `TimelockNotElapsed` before that time and
+applies the increase afterwards. `cancel_threshold_change` removes the pending
+increase before execution (`NotFound` if none). `pending_threshold(token)` is a
+read-only accessor. This closes the bypass where an admin raises a threshold to
+make an above-threshold withdrawal immediate; thresholds can never enable
+immediate withdrawal without waiting out the same timelock as the withdrawal.
+Events: `threshold` (immediate change; topic `(threshold, token)`, data `(caller,
+amount)`), `thrpend` (`(caller, amount, execute_after)`), `threxec` (`(caller,
+amount)`), `thrcancel` (`(caller, amount)`).
+
 ## Fee math
 
 `fee = floor(amount * bps / 10_000)`, `net = amount - fee`. The router rejects
@@ -102,6 +118,19 @@ a tuple payload and emit the id as the second topic. Unknown/extra topics and
 malformed values are decoded without throwing; unrecognized events remain
 `kind=unknown` or produce `null` projections and are dead-lettered by the
 indexer.
+
+### Payment event token (#87)
+
+`PaymentRouter.create_payment` publishes the `payment` event with topics
+`(payment, id)` and data tuple `(payer, merchant_id, amount, fee, token)`. The
+token is included so indexer and API verification bind the settled asset to the
+payment rather than inferring it. Consumers must treat a missing/mismatched
+token as an explicit rejection; the legacy four-element event shape is recorded
+in older deployments only and should be migrated by redeploying `PaymentRouter`.
+The API verifier tolerates a tokenless legacy event for confirmation
+compatibility while still validating a present token and the invocation args;
+the indexer rejects tokenless legacy events explicitly. See
+[INDEXER.md](INDEXER.md#payment-token-schema-migration-87) for rollout order.
 
 ### Changing an event schema
 

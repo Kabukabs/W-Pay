@@ -105,6 +105,8 @@ export type Projection =
       contractPaymentId: string;
       contractMerchantId?: string;
       payer?: string;
+      /** Asset actually transferred on chain. Absent only on legacy events. */
+      token?: string;
       amount?: string;
       fee?: string;
       txHash: string;
@@ -297,6 +299,7 @@ export function planEvent(contractName: ContractName, event: DecodedEvent): Proj
           contractPaymentId,
           contractMerchantId: asBigIntString(args[1]),
           payer: asString(args[0]),
+          token: asString(args[4]),
           amount: asBigIntString(args[2]),
           fee: asBigIntString(args[3]),
           txHash,
@@ -587,6 +590,7 @@ export function planPaymentUpdate(event: DecodedEvent) {
     txHash: projection.txHash,
     ledger: projection.ledger,
     payer: projection.payer,
+    token: projection.token,
     amount: projection.amount,
     fee: projection.fee,
   };

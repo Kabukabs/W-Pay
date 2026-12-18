@@ -45,12 +45,13 @@ describe("decodeEvent", () => {
 });
 
 describe("planPaymentUpdate", () => {
-  it("maps a payment event to a database update", () => {
+  it("maps a payment event including its token to a database update", () => {
     const payer = Keypair.random().publicKey();
+    const token = Keypair.random().publicKey();
     const event = decodeEvent(
       rawEvent({
         topics: [nativeToScVal("payment", { type: "symbol" }), nativeToScVal(42n, { type: "u64" })],
-        value: nativeToScVal([payer, 1n, 5000n, 125n]),
+        value: nativeToScVal([payer, 1n, 5000n, 125n, token]),
         txHash: "b".repeat(64),
         ledger: 500,
       }),
@@ -61,9 +62,29 @@ describe("planPaymentUpdate", () => {
       txHash: "b".repeat(64),
       ledger: 500,
       payer,
+      token,
       amount: "5000",
       fee: "125",
     });
+  });
+
+  it("plans legacy payment events without a token explicitly instead of guessing", () => {
+    const payer = Keypair.random().publicKey();
+    const event = decodeEvent(
+      rawEvent({
+        topics: [nativeToScVal("payment", { type: "symbol" }), nativeToScVal(43n, { type: "u64" })],
+        value: nativeToScVal([payer, 1n, 5000n, 125n]),
+      }),
+    );
+    const projection = planEvent("paymentRouter", event);
+    expect(projection).toMatchObject({
+      type: "payment.settled",
+      contractPaymentId: "43",
+      payer,
+      amount: "5000",
+      fee: "125",
+    });
+    expect((projection as { token?: string }).token).toBeUndefined();
   });
 
   it("ignores unrelated events", () => {

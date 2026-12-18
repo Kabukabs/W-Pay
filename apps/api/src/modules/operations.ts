@@ -46,6 +46,7 @@ import {
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
+import { ApiRoute } from "../openapi";
 
 /* ------------------------------------------------------------------ */
 /* Escrows                                                             */
@@ -333,6 +334,7 @@ export class EscrowsService {
 export class EscrowsController {
   constructor(private readonly escrows: EscrowsService) {}
 
+  @ApiRoute({"summary":"Create an escrow","body":"CreateEscrowInput","status":201,"response":"EscrowRecord","errors":[404,409,503]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -341,6 +343,7 @@ export class EscrowsController {
     return this.escrows.create(user, input);
   }
 
+  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -354,26 +357,31 @@ export class EscrowsController {
     });
   }
 
+  @ApiRoute({"summary":"Get an escrow by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"EscrowRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.escrows.get(user, id);
   }
 
+  @ApiRoute({"summary":"Build an escrow release intent","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
   @Post(":id/release")
   release(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.escrows.action(user, id, "release");
   }
 
+  @ApiRoute({"summary":"Build an escrow refund intent","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
   @Post(":id/refund")
   refund(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.escrows.action(user, id, "refund");
   }
 
+  @ApiRoute({"summary":"Build an escrow dispute intent","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
   @Post(":id/dispute")
   dispute(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.escrows.action(user, id, "dispute");
   }
 
+  @ApiRoute({"summary":"Build an escrow dispute resolution intent","params":[{"name":"id","description":"Resource identifier"}],"body":"EscrowResolveInput","status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
   @Post(":id/resolve")
   resolve(
     @CurrentUser() user: AuthUser,
@@ -716,6 +724,7 @@ export class RefundsService {
 export class RefundsController {
   constructor(private readonly refunds: RefundsService) {}
 
+  @ApiRoute({"summary":"Request a refund","body":"RequestRefundInput","status":201,"response":"RefundRecord","errors":[404,409,503]})
   @Post()
   request(
     @CurrentUser() user: AuthUser,
@@ -724,6 +733,7 @@ export class RefundsController {
     return this.refunds.request(user, input);
   }
 
+  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -737,26 +747,31 @@ export class RefundsController {
     });
   }
 
+  @ApiRoute({"summary":"Get an escrow by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"EscrowRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.refunds.get(user, id);
   }
 
+  @ApiRoute({"summary":"Build the refund request intent","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
   @Post(":id/intent")
   requestIntent(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.refunds.requestIntent(user, id);
   }
 
+  @ApiRoute({"summary":"Approve a refund","description":"Marks a pending refund approved and returns the on-chain approval transaction when the contract refund id is linked.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"RefundApprovalResponse","errors":[403,404,409,503]})
   @Post(":id/approve")
   approve(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.refunds.approve(user, id);
   }
 
+  @ApiRoute({"summary":"Build the refund approval transaction","description":"Returns the approval transaction for an already-approved refund after its contract id is indexed.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"RefundApprovalResponse","errors":[403,404,409,503]})
   @Post(":id/approve-transaction")
   approveTransaction(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.refunds.approveTransaction(user, id);
   }
 
+  @ApiRoute({"summary":"Reject a refund","params":[{"name":"id","description":"Resource identifier"}],"body":"RejectRefundInput","status":201,"response":"RefundRecord","errors":[403,404,409]})
   @Post(":id/reject")
   reject(
     @CurrentUser() user: AuthUser,
@@ -963,6 +978,7 @@ export class SubscriptionsService {
 export class SubscriptionsController {
   constructor(private readonly subscriptions: SubscriptionsService) {}
 
+  @ApiRoute({"summary":"Create a subscription plan","body":"CreatePlanInput","status":201,"response":"SubscriptionPlanRecord","errors":[404,409,503]})
   @Post("plans")
   createPlan(
     @CurrentUser() user: AuthUser,
@@ -971,6 +987,7 @@ export class SubscriptionsController {
     return this.subscriptions.createPlan(user, input);
   }
 
+  @ApiRoute({"summary":"List subscription plans for a merchant","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPlanPage","errors":[400]})
   @Get("plans")
   listPlans(@Query() query: { merchantId?: string; limit?: string; cursor?: string }) {
     if (!query.merchantId) throw new BadRequestException("merchantId is required");
@@ -980,6 +997,7 @@ export class SubscriptionsController {
     });
   }
 
+  @ApiRoute({"summary":"Subscribe to a plan","description":"Creates a prepaid subscription and returns the optional wallet transaction intent.","body":"SubscribeInput","status":201,"response":"SubscribeResponse","errors":[404,409,503]})
   @Post()
   subscribe(
     @CurrentUser() user: AuthUser,
@@ -988,6 +1006,7 @@ export class SubscriptionsController {
     return this.subscriptions.subscribe(user, input);
   }
 
+  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -1001,6 +1020,7 @@ export class SubscriptionsController {
     });
   }
 
+  @ApiRoute({"summary":"Build a subscription cancellation intent","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[404,409,503]})
   @Post(":id/cancel")
   cancel(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.subscriptions.cancelIntent(user, id);

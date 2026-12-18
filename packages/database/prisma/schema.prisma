@@ -351,6 +351,8 @@ model SettlementWindow {
   nextAttemptAt   DateTime?
   /// False when a non-retryable execution error stops automatic retries (#124).
   autoRetryable   Boolean          @default(true)
+  /// Set when a non-retryable failure is parked until an operator retries.
+  terminalAt      DateTime?
   /// Set when a delayed/failed batch has already produced a notification.
   alertedAt       DateTime?
   updatedAt       DateTime         @default(now()) @updatedAt
@@ -362,6 +364,7 @@ model SettlementWindow {
   @@unique([token, periodStart, periodEnd])
   @@index([status, createdAt])
   @@index([auto, status, autoRetryable, nextAttemptAt])
+  @@index([auto, status, terminalAt, nextAttemptAt])
 }
 
 model SettlementEntry {

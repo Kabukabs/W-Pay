@@ -111,6 +111,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
       contractPaymentId: `${baseRegistry + 1n}1`,
       contractMerchantId: (baseRegistry + 1n).toString(),
       payer,
+      token: "native",
       amount: "5000",
       fee: "125",
       txHash: "a".repeat(64),
@@ -166,6 +167,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
         contractPaymentId: `${baseRegistry + 31n}1`,
         contractMerchantId: (baseRegistry + 31n).toString(),
         payer,
+        token: "native",
         amount: "1",
         fee: "0",
         txHash: "b".repeat(64),
@@ -199,6 +201,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
         contractPaymentId: `${baseRegistry + 2n}1`,
         contractMerchantId: (baseRegistry + 2n).toString(),
         payer,
+        token: "native",
         amount: "7000",
         fee: "175",
         txHash: "b".repeat(64),
@@ -208,6 +211,143 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     const unchanged = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
     expect(unchanged.status).toBe("PENDING");
     expect(unchanged.txHash).toBeNull();
+  });
+
+  it("rejects settling when the event token differs from the local payment token", async () => {
+    const m = await merchant(baseRegistry + 20n, "token-mismatch");
+    const payer = address();
+    const otherToken = StrKey.encodeContract(randomBytes(32));
+    const payment = await prisma.payment.create({
+      data: {
+        merchantId: m.id,
+        payerAddress: payer,
+        token: "native",
+        amount: 3000n,
+        fee: 75n,
+        net: 2925n,
+      },
+    });
+    created.payments.push(payment.id);
+
+    let rejection: string | null = null;
+    const applied = await prisma.$transaction((tx) =>
+      applyProjection(
+        tx,
+        {
+          type: "payment.settled",
+          contractPaymentId: `${baseRegistry + 20n}1`,
+          contractMerchantId: (baseRegistry + 20n).toString(),
+          payer,
+          token: otherToken,
+          amount: "3000",
+          fee: "75",
+          txHash: randomBytes(32).toString("hex"),
+          ledger: 510,
+        },
+        undefined,
+        (reason) => {
+          rejection = reason;
+        },
+      ),
+    );
+    expect(applied).toBe(false);
+    expect(rejection).toContain("token mismatch");
+    const unchanged = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+    expect(unchanged.status).toBe("PENDING");
+    expect(unchanged.txHash).toBeNull();
+    expect(unchanged.contractPaymentId).toBeNull();
+  });
+
+  it("selects the matching token when same-amount pending payments exist in two tokens", async () => {
+    const m = await merchant(baseRegistry + 23n, "multi-token");
+    const payer = address();
+    const otherToken = StrKey.encodeContract(randomBytes(32));
+    const nativePayment = await prisma.payment.create({
+      data: {
+        merchantId: m.id,
+        payerAddress: payer,
+        token: "native",
+        amount: 4000n,
+        fee: 100n,
+        net: 3900n,
+      },
+    });
+    const assetPayment = await prisma.payment.create({
+      data: {
+        merchantId: m.id,
+        payerAddress: payer,
+        token: otherToken,
+        amount: 4000n,
+        fee: 100n,
+        net: 3900n,
+      },
+    });
+    created.payments.push(nativePayment.id, assetPayment.id);
+
+    const projection: Projection = {
+      type: "payment.settled",
+      contractPaymentId: `${baseRegistry + 23n}1`,
+      contractMerchantId: (baseRegistry + 23n).toString(),
+      payer,
+      token: otherToken,
+      amount: "4000",
+      fee: "100",
+      txHash: randomBytes(32).toString("hex"),
+      ledger: 511,
+    };
+    expect(await apply(projection)).toBe(true);
+
+    const settled = await prisma.payment.findUniqueOrThrow({ where: { id: assetPayment.id } });
+    const untouched = await prisma.payment.findUniqueOrThrow({ where: { id: nativePayment.id } });
+    expect(settled.status).toBe("SETTLED");
+    expect(settled.contractPaymentId?.toString()).toBe(projection.contractPaymentId);
+    expect(untouched.status).toBe("PENDING");
+    expect(untouched.txHash).toBeNull();
+
+    // Replay of the same event is still an idempotent no-op.
+    expect(await apply(projection)).toBe(true);
+  });
+
+  it("rejects legacy payment events that omit the token", async () => {
+    const m = await merchant(baseRegistry + 22n, "legacy-event");
+    const payer = address();
+    const payment = await prisma.payment.create({
+      data: {
+        merchantId: m.id,
+        payerAddress: payer,
+        token: "native",
+        amount: 1500n,
+        fee: 37n,
+        net: 1463n,
+      },
+    });
+    created.payments.push(payment.id);
+
+    let rejection: string | null = null;
+    const applied = await prisma.$transaction((tx) =>
+      applyProjection(
+        tx,
+        {
+          type: "payment.settled",
+          contractPaymentId: `${baseRegistry + 22n}1`,
+          contractMerchantId: (baseRegistry + 22n).toString(),
+          payer,
+          amount: "1500",
+          fee: "37",
+          txHash: randomBytes(32).toString("hex"),
+          ledger: 512,
+        },
+        undefined,
+        (reason) => {
+          rejection = reason;
+        },
+      ),
+    );
+    expect(applied).toBe(false);
+    expect(rejection).toContain("missing token");
+    const unchanged = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+    expect(unchanged.status).toBe("PENDING");
+    expect(unchanged.contractPaymentId).toBeNull();
   });
 
   it("rolls back the whole projection when the transaction fails", async () => {
@@ -232,6 +372,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
           contractPaymentId: `${baseRegistry + 3n}1`,
           contractMerchantId: (baseRegistry + 3n).toString(),
           payer,
+          token: "native",
           amount: "1000",
           fee: "25",
           txHash: "c".repeat(64),
@@ -768,6 +909,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
           contractPaymentId: `${baseRegistry + 10n}9`,
           contractMerchantId: (baseRegistry + 10n).toString(),
           payer,
+          token: "native",
           amount: "2500",
           fee: "62",
           txHash: "e".repeat(64),
@@ -822,6 +964,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
           contractPaymentId: `${baseRegistry + 11n}8`,
           contractMerchantId: (baseRegistry + 11n).toString(),
           payer,
+          token: "native",
           amount: "9999",
           fee: "22",
           txHash: "f".repeat(64),

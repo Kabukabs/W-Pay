@@ -58,12 +58,21 @@ No names are invented here. A plan without named owners is a gap (see
 
 ### 4.2 Stellar RPC outage or degraded Horizon
 
-1. Switch `STELLAR_RPC_URL` to a trusted alternate and redeploy if the outage is
-   provider-specific. Do not point at an unverified endpoint.
-2. Health will report `soroban: down`; do not mark payments confirmed from
-   database state alone.
-3. Queue/retry confirmation; the indexer resumes from its durable cursor.
-4. Verify a known transaction on Horizon before resuming settlement execution.
+1. Check `/v1/health` for the aggregated `soroban` status and
+   `/v1/admin/indexer/status` plus indexer `/health` `rpc` for per-endpoint
+   circuit state. Transient single-provider failures fail over automatically
+   across `STELLAR_RPC_URLS` and `STELLAR_RPC_FALLBACK_URLS` with bounded
+   retries; open circuits skip a failing endpoint for its cooldown.
+2. If every endpoint is failing, point `STELLAR_RPC_URLS` /
+   `STELLAR_RPC_FALLBACK_URLS` at trusted alternates and redeploy. Do not point
+   at an unverified endpoint.
+3. Health reports `soroban: down` (readiness `503`); do not mark payments
+   confirmed from database state alone.
+4. Queue/retry confirmation; the indexer resumes from its durable cursor. Never
+   blindly resubmit a settlement or wallet transaction after an ambiguous
+   `RpcSubmissionError`: reconcile its hash on the ledger first, because
+   submissions are intentionally single-shot.
+5. Verify a known transaction on Horizon before resuming settlement execution.
 
 ### 4.3 Indexer lag, drift or failed events
 

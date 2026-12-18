@@ -11,6 +11,13 @@
 //!   only path is `schedule_withdrawal` + `execute_withdrawal` after
 //!   [`TIMELOCK_SECS`]. This gives operators time to notice a compromised admin
 //!   key and cancel.
+//! * Raising a token's threshold is itself timelocked in `PendingThreshold`:
+//!   `set_threshold` applies decreases (and zero) immediately, while increases
+//!   only take effect after `execute_threshold_change` once [`TIMELOCK_SECS`]
+//!   has elapsed. A pending increase can be cancelled by an admin before it
+//!   executes, and thresholds are bounded by [`MAX_THRESHOLD`]. An admin can
+//!   therefore never raise the threshold to make an above-threshold withdrawal
+//!   immediate.
 //! * A scheduled withdrawal can be cancelled by an admin until it executes.
 //! * Pausing blocks withdrawals and scheduling but never blocks deposits, so
 //!   fees already routed to the treasury are not lost during an incident.
@@ -25,8 +32,14 @@
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
 use wpay_common::{access, pause, tokens, validation, Error, Role};
 
-/// Delay applied to withdrawals above the token threshold (24 hours).
+/// Delay applied to withdrawals above the token threshold and to threshold
+/// increases (24 hours).
 pub const TIMELOCK_SECS: u64 = 86_400;
+
+/// Upper bound for a per-token immediate-withdrawal threshold (1e15 stroops).
+/// Larger values are rejected with [`Error::LimitExceeded`] so a threshold can
+/// never be used as an unbounded immediate-withdrawal bypass.
+pub const MAX_THRESHOLD: i128 = 1_000_000_000_000_000;
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -48,10 +61,18 @@ pub struct ScheduledWithdrawal {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingThreshold {
+    pub amount: i128,
+    pub execute_after: u64,
+}
+
+#[contracttype]
 #[derive(Clone, Debug)]
 pub enum DataKey {
     Balance(Address),
     Threshold(Address),
+    PendingThreshold(Address),
     Withdrawal(u64),
     NextWithdrawalId,
 }
@@ -189,6 +210,11 @@ impl TreasuryVault {
         Ok(())
     }
 
+    /// Proposes a new per-token withdrawal threshold. Decreases (including to
+    /// zero) take effect immediately; increases are stored as a pending change
+    /// and only apply after [`TIMELOCK_SECS`] via `execute_threshold_change`.
+    /// Negative values are [`Error::InvalidInput`]; values above
+    /// [`MAX_THRESHOLD`] are [`Error::LimitExceeded`].
     pub fn set_threshold(
         env: Env,
         caller: Address,
@@ -200,12 +226,86 @@ impl TreasuryVault {
         if amount < 0 {
             return Err(Error::InvalidInput);
         }
+        if amount > MAX_THRESHOLD {
+            return Err(Error::LimitExceeded);
+        }
+        let current = Self::threshold(env.clone(), token.clone());
+        if amount <= current {
+            env.storage()
+                .instance()
+                .set(&DataKey::Threshold(token.clone()), &amount);
+            env.storage()
+                .instance()
+                .remove(&DataKey::PendingThreshold(token.clone()));
+            env.events()
+                .publish((symbol_short!("threshold"), token), (caller, amount));
+            return Ok(());
+        }
+        let execute_after = env.ledger().timestamp() + TIMELOCK_SECS;
+        env.storage().instance().set(
+            &DataKey::PendingThreshold(token.clone()),
+            &PendingThreshold {
+                amount,
+                execute_after,
+            },
+        );
+        env.events().publish(
+            (symbol_short!("thrpend"), token),
+            (caller, amount, execute_after),
+        );
+        Ok(())
+    }
+
+    /// Applies a previously scheduled threshold increase after its timelock.
+    pub fn execute_threshold_change(
+        env: Env,
+        caller: Address,
+        token: Address,
+    ) -> Result<(), Error> {
+        caller.require_auth();
+        access::require_role(&env, Role::Admin, &caller)?;
+        let pending: PendingThreshold = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingThreshold(token.clone()))
+            .ok_or(Error::NotFound)?;
+        if env.ledger().timestamp() < pending.execute_after {
+            return Err(Error::TimelockNotElapsed);
+        }
         env.storage()
             .instance()
-            .set(&DataKey::Threshold(token.clone()), &amount);
+            .set(&DataKey::Threshold(token.clone()), &pending.amount);
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingThreshold(token.clone()));
         env.events()
-            .publish((symbol_short!("threshold"), token), (caller, amount));
+            .publish((symbol_short!("threxec"), token), (caller, pending.amount));
         Ok(())
+    }
+
+    /// Cancels a pending threshold increase before it becomes effective.
+    pub fn cancel_threshold_change(env: Env, caller: Address, token: Address) -> Result<(), Error> {
+        caller.require_auth();
+        access::require_role(&env, Role::Admin, &caller)?;
+        let pending: PendingThreshold = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingThreshold(token.clone()))
+            .ok_or(Error::NotFound)?;
+        env.storage()
+            .instance()
+            .remove(&DataKey::PendingThreshold(token.clone()));
+        env.events().publish(
+            (symbol_short!("thrcancel"), token),
+            (caller, pending.amount),
+        );
+        Ok(())
+    }
+
+    pub fn pending_threshold(env: Env, token: Address) -> Option<PendingThreshold> {
+        env.storage()
+            .instance()
+            .get(&DataKey::PendingThreshold(token))
     }
 
     pub fn balance(env: Env, token: Address) -> i128 {

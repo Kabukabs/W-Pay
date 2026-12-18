@@ -36,6 +36,7 @@ import {
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
+import { ApiRoute } from "../openapi";
 
 type PaymentRow = {
   id: string;
@@ -457,6 +458,7 @@ export class PaymentsService {
 export class PaymentsController {
   constructor(private readonly payments: PaymentsService) {}
 
+  @ApiRoute({"summary":"Create a payment record","description":"Creates a pending payment and returns its wallet-ready intent when Soroban contracts are configured. Send a unique Idempotency-Key header to make retries safe.","body":"CreatePaymentInput","status":201,"response":"PaymentRecord","headers":[{"name":"Idempotency-Key","required":true,"description":"Caller-generated idempotency key for safe retries"}],"errors":[404,409,503]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -466,6 +468,7 @@ export class PaymentsController {
     return this.payments.create(user, input, idempotencyKey);
   }
 
+  @ApiRoute({"summary":"List payments","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["PENDING","SETTLED","PARTIALLY_REFUNDED","REFUNDED","FAILED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentPage"})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
@@ -479,16 +482,19 @@ export class PaymentsController {
     });
   }
 
+  @ApiRoute({"summary":"Get a payment by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"PaymentRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.payments.get(user, id);
   }
 
+  @ApiRoute({"summary":"Build the payment transaction intent","description":"Returns an unsigned PaymentRouter create_payment transaction for the payment, or a conflict when the contract is not configured.","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"TransactionIntent","errors":[404,409,503]})
   @Get(":id/intent")
   intent(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.payments.intent(user, id);
   }
 
+  @ApiRoute({"summary":"Confirm a payment transaction","description":"Verifies the signed transaction and PaymentRouter event on chain before marking the payment settled.","params":[{"name":"id","description":"Resource identifier"}],"body":"ConfirmPaymentInput","status":201,"response":"PaymentRecord","errors":[404,409,503]})
   @Post(":id/confirm")
   confirm(
     @CurrentUser() user: AuthUser,

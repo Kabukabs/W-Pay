@@ -5,6 +5,7 @@ import {
   updateContractStates,
   type ContractRunState,
 } from "./health";
+import type { RpcHealthReport } from "@wpay/sdk";
 import type { IngestResult } from "./indexer";
 
 export interface IndexerFailureCounter {
@@ -15,6 +16,7 @@ export interface IndexerFailureCounter {
 
 export interface IndexerRunner {
   runOnce: () => Promise<IngestResult[]>;
+  rpcHealth?: () => RpcHealthReport | null;
 }
 
 export interface IndexerLock {
@@ -68,6 +70,7 @@ export function createIndexerRuntime(deps: IndexerRuntimeDeps) {
     runFailuresTotal,
     metricsErrorsTotal,
     unresolvedFailures: lastFailures,
+    rpc: deps.indexer.rpcHealth?.() ?? null,
     contractStates,
   });
 

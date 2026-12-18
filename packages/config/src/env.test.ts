@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { parseServerEnv, ServerEnvSchema } from "./index";
+import {
+  DEFAULT_RPC_RESILIENCE,
+  parseRpcUrlList,
+  parseServerEnv,
+  resolveRpcUrls,
+  rpcResilienceFromEnv,
+  ServerEnvSchema,
+} from "./index";
 
 const base = {
   DATABASE_URL: "postgresql://wpay:secret@localhost:5432/wpay",
@@ -19,6 +26,13 @@ describe("runtime settings defaults", () => {
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(5_000);
     expect(env.INDEXER_START_LEDGER).toBe(1);
     expect(env.INDEXER_BATCH_SIZE).toBe(100);
+    expect(rpcResilienceFromEnv(env)).toEqual(DEFAULT_RPC_RESILIENCE);
+    expect(env.STELLAR_RPC_TIMEOUT_MS).toBe(5_000);
+    expect(env.STELLAR_RPC_MAX_ATTEMPTS).toBe(3);
+    expect(env.STELLAR_RPC_BACKOFF_MS).toBe(200);
+    expect(env.STELLAR_RPC_MAX_BACKOFF_MS).toBe(2_000);
+    expect(env.STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD).toBe(3);
+    expect(env.STELLAR_RPC_CIRCUIT_COOLDOWN_MS).toBe(30_000);
   });
 
   it("accepts valid custom values", () => {
@@ -29,6 +43,12 @@ describe("runtime settings defaults", () => {
       WEBHOOK_TIMEOUT_MS: "15000",
       INDEXER_START_LEDGER: "5698164",
       INDEXER_BATCH_SIZE: "200",
+      STELLAR_RPC_TIMEOUT_MS: "12000",
+      STELLAR_RPC_MAX_ATTEMPTS: "5",
+      STELLAR_RPC_BACKOFF_MS: "500",
+      STELLAR_RPC_MAX_BACKOFF_MS: "8000",
+      STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD: "7",
+      STELLAR_RPC_CIRCUIT_COOLDOWN_MS: "45000",
     });
     expect(env.LOGIN_MAX_ATTEMPTS).toBe(1_000);
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(30);
@@ -36,6 +56,14 @@ describe("runtime settings defaults", () => {
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(15_000);
     expect(env.INDEXER_START_LEDGER).toBe(5_698_164);
     expect(env.INDEXER_BATCH_SIZE).toBe(200);
+    expect(rpcResilienceFromEnv(env)).toEqual({
+      timeoutMs: 12_000,
+      maxAttempts: 5,
+      backoffBaseMs: 500,
+      backoffMaxMs: 8_000,
+      circuitFailureThreshold: 7,
+      circuitCooldownMs: 45_000,
+    });
   });
 });
 
@@ -63,6 +91,24 @@ describe("runtime setting validation", () => {
     ["INDEXER_BATCH_SIZE", "1.5"],
     ["INDEXER_BATCH_SIZE", "1001"],
     ["INDEXER_BATCH_SIZE", "abc"],
+    ["STELLAR_RPC_TIMEOUT_MS", "0"],
+    ["STELLAR_RPC_TIMEOUT_MS", "120001"],
+    ["STELLAR_RPC_TIMEOUT_MS", "1.5"],
+    ["STELLAR_RPC_TIMEOUT_MS", "abc"],
+    ["STELLAR_RPC_MAX_ATTEMPTS", "0"],
+    ["STELLAR_RPC_MAX_ATTEMPTS", "21"],
+    ["STELLAR_RPC_MAX_ATTEMPTS", "2.5"],
+    ["STELLAR_RPC_BACKOFF_MS", "-1"],
+    ["STELLAR_RPC_BACKOFF_MS", "30001"],
+    ["STELLAR_RPC_MAX_BACKOFF_MS", "-1"],
+    ["STELLAR_RPC_MAX_BACKOFF_MS", "120001"],
+    ["STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD", "0"],
+    ["STELLAR_RPC_CIRCUIT_FAILURE_THRESHOLD", "101"],
+    ["STELLAR_RPC_CIRCUIT_COOLDOWN_MS", "99"],
+    ["STELLAR_RPC_CIRCUIT_COOLDOWN_MS", "600001"],
+    ["STELLAR_RPC_URLS", "not-a-url"],
+    ["STELLAR_RPC_URLS", "https://ok.example,ftp://bad.example"],
+    ["STELLAR_RPC_FALLBACK_URLS", "https://ok.example,not-a-url"],
   ];
 
   it.each(cases)("rejects %s=%s", (name, value) => {
@@ -131,6 +177,81 @@ describe("Stellar network and endpoint validation", () => {
     });
     expect(parsed.env.STELLAR_RPC_URL).toBe("https://rpc.custom-provider.org");
     expect(parsed.env.STELLAR_HORIZON_URL).toBe("https://horizon.custom-provider.org");
+  });
+});
+
+describe("multi-endpoint Stellar RPC configuration", () => {
+  it("parses comma-separated, whitespace-separated and JSON array URL lists", () => {
+    expect(parseRpcUrlList("https://a.example, https://b.example")).toEqual([
+      "https://a.example",
+      "https://b.example",
+    ]);
+    expect(parseRpcUrlList("https://a.example\nhttps://b.example")).toEqual([
+      "https://a.example",
+      "https://b.example",
+    ]);
+    expect(parseRpcUrlList('["https://a.example", "https://b.example"]')).toEqual([
+      "https://a.example",
+      "https://b.example",
+    ]);
+    expect(parseRpcUrlList(undefined)).toEqual([]);
+    expect(parseRpcUrlList("  ")).toEqual([]);
+  });
+
+  it("prefers STELLAR_RPC_URLS, appends fallback URLs, deduplicates and falls back to the network default", () => {
+    const network = { rpcUrl: "https://testnet-default.example" };
+    expect(resolveRpcUrls({}, network)).toEqual(["https://testnet-default.example"]);
+    expect(resolveRpcUrls({ STELLAR_RPC_URL: "https://primary.example" }, network)).toEqual([
+      "https://primary.example",
+    ]);
+    expect(
+      resolveRpcUrls(
+        {
+          STELLAR_RPC_URLS: "https://a.example,https://b.example",
+          STELLAR_RPC_URL: "https://ignored-primary.example",
+          STELLAR_RPC_FALLBACK_URLS: "https://b.example,https://fallback.example",
+        },
+        network,
+      ),
+    ).toEqual(["https://a.example", "https://b.example", "https://fallback.example"]);
+    expect(
+      resolveRpcUrls(
+        {
+          STELLAR_RPC_URL: "https://primary.example",
+          STELLAR_RPC_FALLBACK_URLS: "https://fallback.example",
+        },
+        "https://testnet-default.example",
+      ),
+    ).toEqual(["https://primary.example", "https://fallback.example"]);
+  });
+
+  it("accepts validated multi-endpoint lists in production and rejects insecure entries", () => {
+    const production = { ...base, NODE_ENV: "production", STELLAR_NETWORK: "mainnet" };
+    const parsed = parseServerEnv({
+      ...production,
+      STELLAR_RPC_URLS: "https://rpc-a.custom-provider.org, https://rpc-b.custom-provider.org",
+      STELLAR_RPC_FALLBACK_URLS: "https://rpc-c.custom-provider.org",
+    });
+    expect(parsed.env.STELLAR_RPC_URLS).toBe(
+      "https://rpc-a.custom-provider.org, https://rpc-b.custom-provider.org",
+    );
+    expect(parsed.env.STELLAR_RPC_FALLBACK_URLS).toBe("https://rpc-c.custom-provider.org");
+
+    expect(() =>
+      parseServerEnv({
+        ...production,
+        STELLAR_RPC_URLS: "https://rpc-a.custom-provider.org,http://rpc-b.custom-provider.org",
+      }),
+    ).toThrow(/STELLAR_RPC_URLS.*https/);
+    expect(() =>
+      parseServerEnv({
+        ...production,
+        STELLAR_RPC_FALLBACK_URLS: "https://localhost:8000",
+      }),
+    ).toThrow(/STELLAR_RPC_FALLBACK_URLS.*real public hostname/);
+    expect(() => parseServerEnv({ ...base, STELLAR_RPC_URLS: "not-a-url" })).toThrow(
+      /STELLAR_RPC_URLS/,
+    );
   });
 });
 
