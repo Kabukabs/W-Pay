@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { expectNoHorizontalOverflow, expectTouchTarget } from "./helpers";
+import {
+  expectNoHorizontalOverflow,
+  expectNoSeriousA11yViolations,
+  expectTouchTarget,
+} from "./helpers";
 
 const API = "http://localhost:4100";
 const INVOICE_NUMBER = "INV-202612-A1B2C3D4E5F60718";
@@ -21,6 +25,19 @@ const INVOICE = {
   txHash: null,
   customerEmail: null,
   createdAt: NOW,
+  asset: {
+    network: "testnet",
+    token: "native",
+    code: "XLM",
+    issuer: null,
+    contractId: null,
+    type: "native",
+    decimals: 7,
+    verified: true,
+    riskLevel: "low",
+    trustlineRequired: false,
+    label: "Stellar Lumens",
+  },
 };
 
 async function mockInvoice(page: Page): Promise<void> {
@@ -62,6 +79,7 @@ async function expectMobileForm(page: Page): Promise<void> {
   await expectTouchTarget(page.getByRole("button", { name: "Look up" }), "Look up button");
 }
 
+
 test("looks up an invoice and copies its payment link at 360px", async ({ page }) => {
   await mockInvoice(page);
   await mockClipboard(page, "resolve");
@@ -82,8 +100,9 @@ test("looks up an invoice and copies its payment link at 360px", async ({ page }
   await expect(page.getByText("OPEN", { exact: true })).toBeVisible();
   await expect(page.getByText("12.345", { exact: true })).toBeVisible();
   await expect(page.getByText(new RegExp(INVOICE.memo))).toBeVisible();
-  await expect(page.getByText(/read-only companion/)).toBeVisible();
+  await expect(page.getByText(/read-only invoice lookup/)).toBeVisible();
   await expectNoHorizontalOverflow(page, "mobile PWA invoice");
+  await expectNoSeriousA11yViolations(page, "mobile PWA invoice");
 
   const copy = page.getByRole("button", { name: "Copy payment link" });
   await expectTouchTarget(copy, "Copy payment link button");
@@ -147,9 +166,13 @@ test("shows a lookup error and recovers on the next lookup", async ({ page }) =>
 
 test("serves PWA manifest and icon metadata at 360px", async ({ page }) => {
   await page.goto("/");
-  await expect(page).toHaveTitle("W-Pay Mobile");
+  await expect(page).toHaveTitle("W-Pay Mobile · Invoice lookup");
+  expect(page.viewportSize()).toEqual({ width: 360, height: 800 });
   await expectNoHorizontalOverflow(page, "mobile PWA shell");
   await expectMobileForm(page);
+  await expectNoSeriousA11yViolations(page, "mobile PWA shell");
+  expect(await page.evaluate(() => "serviceWorker" in navigator)).toBe(true);
+  expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
   const manifestResponse = await page.request.get("/manifest.webmanifest");
   expect(manifestResponse.status()).toBe(200);
   const manifest = (await manifestResponse.json()) as {
@@ -159,7 +182,7 @@ test("serves PWA manifest and icon metadata at 360px", async ({ page }) => {
     start_url: string;
     icons: Array<{ src: string; sizes: string }>;
   };
-  expect(manifest.name).toBe("W-Pay Mobile");
+  expect(manifest.name).toBe("W-Pay Mobile Invoice Lookup");
   expect(manifest.display).toBe("standalone");
   expect(manifest.orientation).toBe("portrait");
   expect(manifest.start_url).toBe("/");
@@ -168,4 +191,18 @@ test("serves PWA manifest and icon metadata at 360px", async ({ page }) => {
     const response = await page.request.get(icon.src);
     expect(response.status(), `${icon.src} should be served`).toBe(200);
   }
+});
+
+test("rejects a malformed ?invoice= deep link at 360px without calling the API", async ({ page }) => {
+  let apiCalls = 0;
+  await page.route(`${API}/**`, (route) => {
+    apiCalls += 1;
+    return route.fulfill({ status: 500, body: "{}" });
+  });
+  await page.goto("/?invoice=not-an-invoice");
+  await expect(page.locator('[role="alert"]')).toContainText(/not valid/i);
+  await expect(page.getByRole("button", { name: "Copy payment link" })).toHaveCount(0);
+  expect(apiCalls).toBe(0);
+  await expectMobileForm(page);
+  await expectNoSeriousA11yViolations(page, "mobile PWA validation error");
 });

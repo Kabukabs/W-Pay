@@ -53,11 +53,16 @@ const AUDIT = {
   createdAt: NOW,
 };
 const TREASURY = {
-  feeRevenue: "625000",
-  grossVolume: "25000000",
-  refundedVolume: "0",
-  paymentCount: 1,
   vaultConfigured: true,
+  byToken: [
+    {
+      token: "native",
+      feeRevenue: "625000",
+      grossVolume: "25000000",
+      refundedVolume: "0",
+      paymentCount: 1,
+    },
+  ],
 };
 const SETTLEMENT = {
   id: "settlement_admin_1",

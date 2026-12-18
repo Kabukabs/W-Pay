@@ -1,6 +1,25 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page } from "@playwright/test";
 
 export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
+
+/** Runs axe and fails on serious or critical violations with no allowlist. */
+export async function expectNoSeriousA11yViolations(page: Page, state: string): Promise<void> {
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
+    .analyze();
+  const serious = results.violations.filter(
+    (violation) => violation.impact === "serious" || violation.impact === "critical",
+  );
+  expect(
+    serious.map((violation) => ({
+      id: violation.id,
+      impact: violation.impact,
+      nodes: violation.nodes.map((node) => node.target),
+    })),
+    `serious/critical axe violations in ${state}`,
+  ).toEqual([]);
+}
 
 /** Fails if the document itself scrolls horizontally, even by a fraction of a pixel. */
 export async function expectNoHorizontalOverflow(page: Page, context = "page"): Promise<void> {

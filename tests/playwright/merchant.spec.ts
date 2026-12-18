@@ -229,15 +229,21 @@ async function mockMerchantApi(page: Page): Promise<{
     if (path === "/v1/analytics/overview") {
       return json(200, {
         merchantId: MERCHANT_ID,
-        grossVolume: "25000000",
-        feesPaid: "625000",
-        refundedVolume: "0",
-        paymentCount: 1,
-        settledCount: 1,
-        refundCount: 0,
         pendingRefunds: 0,
-        averagePayment: "25000000",
-        daily: [{ date: "2026-12-01", volume: "25000000", count: 1 }],
+        byToken: [
+          {
+            token: "native",
+            grossVolume: "25000000",
+            feesPaid: "625000",
+            refundedVolume: "0",
+            paymentCount: 1,
+            settledCount: 1,
+            refundCount: 0,
+            pendingRefunds: 0,
+            averagePayment: "25000000",
+            daily: [{ date: "2026-12-01", volume: "25000000", count: 1 }],
+          },
+        ],
       });
     }
     if (path === "/v1/payments") return json(200, { items: [PAYMENT], nextCursor: null });
@@ -348,18 +354,7 @@ test("loads additional pages, retries failures, de-duplicates and resets on tab 
     if (path === "/v1/auth/me") return json(200, SESSION.user);
     if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
     if (path === "/v1/analytics/overview") {
-      return json(200, {
-        merchantId: MERCHANT_ID,
-        grossVolume: "0",
-        feesPaid: "0",
-        refundedVolume: "0",
-        paymentCount: 0,
-        settledCount: 0,
-        refundCount: 0,
-        pendingRefunds: 0,
-        averagePayment: "0",
-        daily: [],
-      });
+      return json(200, { merchantId: MERCHANT_ID, pendingRefunds: 0, byToken: [] });
     }
     if (path === "/v1/payments") {
       const cursor = url.searchParams.get("cursor");

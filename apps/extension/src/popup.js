@@ -100,6 +100,7 @@ async function lookup() {
     render(message("Enter an invoice number.", "error"));
     return;
   }
+  numberInput.value = number;
   lookupButton.disabled = true;
   lookupButton.setAttribute("aria-busy", "true");
   render(message("Looking up…", "muted"));
