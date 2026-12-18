@@ -64,6 +64,11 @@ key may access only its `scopedMerchantId`; any other user may access only
 merchants whose `ownerUserId` matches the authenticated user. Violations return
 `403 FORBIDDEN` with `merchant access denied`.
 
+List endpoints for merchants, payments and invoices apply the same rule through
+`merchantScopeWhere` in `apps/api/src/common.ts`, so a merchant-scoped key never
+sees sibling merchants and an unscoped key sees only the merchants its user owns.
+A `merchantId` query parameter narrows the result further and cannot widen it.
+
 ### Session response (`AuthSession`)
 
 Returned by `POST /v1/auth/register`, `/login`, `/refresh` and `/wallet/verify`

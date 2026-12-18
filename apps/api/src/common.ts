@@ -300,6 +300,20 @@ export function canAccessMerchant(
   return merchant.ownerUserId === user.id;
 }
 
+/**
+ * Prisma `where` fragment for a list of merchants, using the same rule as
+ * `canAccessMerchant`: staff see everything, a merchant-scoped API key sees only
+ * its merchant, everyone else sees what they own. Never returns `undefined`
+ * values, which Prisma would treat as "no filter" and widen the scope.
+ */
+export function merchantScopeWhere(
+  user: Pick<AuthUser, "id" | "role" | "scopedMerchantId" | "viaApiKey">,
+): { id: string } | { ownerUserId: string } | Record<string, never> {
+  if (user.role === "ADMIN" || user.role === "OPERATOR") return {};
+  if (user.viaApiKey && user.scopedMerchantId !== null) return { id: user.scopedMerchantId };
+  return { ownerUserId: user.id };
+}
+
 export function requireMerchantAccess(
   user: Pick<AuthUser, "id" | "role" | "scopedMerchantId" | "viaApiKey">,
   merchant: MerchantScope,

@@ -6,6 +6,7 @@ import {
   canAccessMerchant,
   generateApiKey,
   hashApiKey,
+  merchantScopeWhere,
   pageCursor,
   serializeBigInts,
   ZodPipe,
@@ -24,6 +25,29 @@ function user(overrides: Partial<AuthUser> = {}): AuthUser {
     ...overrides,
   };
 }
+
+describe("merchant scope filter", () => {
+  it("does not filter staff", () => {
+    expect(merchantScopeWhere(user({ role: "ADMIN" }))).toEqual({});
+    expect(merchantScopeWhere(user({ role: "OPERATOR", viaApiKey: true, scopedMerchantId: "m_1" }))).toEqual({});
+  });
+
+  it("limits a scoped API key to its merchant", () => {
+    expect(merchantScopeWhere(user({ viaApiKey: true, scopedMerchantId: "m_2" }))).toEqual({ id: "m_2" });
+  });
+
+  it("limits an unscoped API key and a user to what they own", () => {
+    expect(merchantScopeWhere(user({ viaApiKey: true }))).toEqual({ ownerUserId: "u_1" });
+    expect(merchantScopeWhere(user())).toEqual({ ownerUserId: "u_1" });
+  });
+
+  it("never carries an undefined value that Prisma would read as no filter", () => {
+    for (const principal of [user(), user({ viaApiKey: true }), user({ viaApiKey: true, scopedMerchantId: "m_1" })]) {
+      expect(Object.values(merchantScopeWhere(principal)).every((v) => v !== undefined)).toBe(true);
+      expect(Object.keys(merchantScopeWhere(principal)).length).toBe(1);
+    }
+  });
+});
 
 describe("merchant access rule", () => {
   const merchant = { id: "m_1", ownerUserId: "u_1" };

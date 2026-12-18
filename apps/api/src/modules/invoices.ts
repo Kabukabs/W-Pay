@@ -36,6 +36,7 @@ import {
   CurrentUser,
   Public,
   ZodPipe,
+  merchantScopeWhere,
   pageCursor,
   requireMerchantAccess,
   type AuthUser,
@@ -159,13 +160,7 @@ export class InvoicesService {
       where: {
         ...(query.merchantId ? { merchantId: query.merchantId } : {}),
         ...(query.status ? { status: query.status as InvoiceRecord["status"] } : {}),
-        ...(staff
-          ? {}
-          : {
-              merchant: user.viaApiKey
-                ? { id: user.scopedMerchantId ?? undefined }
-                : { ownerUserId: user.id },
-            }),
+        ...(staff ? {} : { merchant: merchantScopeWhere(user) }),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,

@@ -32,6 +32,7 @@ import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
   ZodPipe,
+  merchantScopeWhere,
   pageCursor,
   requireMerchantAccess,
   type AuthUser,
@@ -204,13 +205,7 @@ export class PaymentsService {
       where: {
         ...(query.merchantId ? { merchantId: query.merchantId } : {}),
         ...(query.status ? { status: query.status as PaymentRecord["status"] } : {}),
-        ...(staff
-          ? {}
-          : {
-              merchant: user.viaApiKey
-                ? { id: user.scopedMerchantId ?? undefined }
-                : { ownerUserId: user.id },
-            }),
+        ...(staff ? {} : { merchant: merchantScopeWhere(user) }),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,

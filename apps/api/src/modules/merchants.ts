@@ -34,6 +34,7 @@ import {
   CurrentUser,
   Roles,
   ZodPipe,
+  merchantScopeWhere,
   pageCursor,
   requireMerchantAccess,
   type AuthUser,
@@ -110,13 +111,10 @@ export class MerchantsService {
     query: { status?: string; limit?: number; cursor?: string },
   ): Promise<{ items: MerchantRecord[]; nextCursor: string | null }> {
     const limit = clampPageSize(query.limit);
-    const isStaff = user.role === "ADMIN" || user.role === "OPERATOR";
     const rows = await this.prisma.merchant.findMany({
       where: {
         ...(query.status ? { status: query.status as MerchantRecord["status"] } : {}),
-        ...(isStaff
-          ? {}
-          : { ownerUserId: user.id }),
+        ...merchantScopeWhere(user),
       },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: limit + 1,
