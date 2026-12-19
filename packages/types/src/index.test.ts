@@ -9,6 +9,9 @@ import {
   CreatePaymentSchema,
   CreatePlanSchema,
   CreateWebhookSchema,
+  ESCROW_MAX_RELEASE_HORIZON_DAYS,
+  ESCROW_MAX_RELEASE_HORIZON_MS,
+  escrowReleaseAtError,
   I128_MAX,
   MerchantStatusSchema,
   NotificationEventTypeSchema,
@@ -168,12 +171,60 @@ describe("escrow, refund, subscription and webhook schemas", () => {
       arbiterAddress: address("G"),
       token: address("C"),
       amount: "250",
-      releaseAt: "2027-01-01T00:00:00.000Z",
+      releaseAt: new Date(Date.now() + 60_000).toISOString(),
     });
     expect(parsed.releaseAt).toBeInstanceOf(Date);
     expect(
       CreateEscrowSchema.safeParse({ ...parsed, amount: "-1" }).success,
     ).toBe(false);
+  });
+
+  it("bounds escrow releaseAt to the future and release horizon", () => {
+    const base = Date.parse("2026-12-18T00:00:00.000Z");
+    const valid = {
+      merchantId: "merchant_1",
+      payerAddress: address("G"),
+      payeeAddress: address("G"),
+      arbiterAddress: address("G"),
+      token: address("C"),
+      amount: "250",
+    };
+
+    // Helper boundary checks with a fixed clock.
+    expect(escrowReleaseAtError(new Date(0), base)).toBe("releaseAt must be in the future");
+    expect(escrowReleaseAtError(new Date(base - 1), base)).toBe(
+      "releaseAt must be in the future",
+    );
+    expect(escrowReleaseAtError(new Date(base), base)).toBe("releaseAt must be in the future");
+    expect(escrowReleaseAtError(new Date(base + 1), base)).toBeNull();
+    expect(escrowReleaseAtError(new Date(base + ESCROW_MAX_RELEASE_HORIZON_MS), base)).toBeNull();
+    expect(
+      escrowReleaseAtError(new Date(base + ESCROW_MAX_RELEASE_HORIZON_MS + 1), base),
+    ).toBe(`releaseAt must be no more than ${ESCROW_MAX_RELEASE_HORIZON_DAYS} days in the future`);
+
+    // Schema applies the same window to request payloads.
+    expect(
+      CreateEscrowSchema.safeParse({
+        ...valid,
+        releaseAt: new Date(Date.now() + 60_000).toISOString(),
+      }).success,
+    ).toBe(true);
+    const zero = CreateEscrowSchema.safeParse({ ...valid, releaseAt: new Date(0).toISOString() });
+    expect(zero.success).toBe(false);
+    expect(zero.error?.issues[0]).toMatchObject({
+      path: ["releaseAt"],
+      message: "releaseAt must be in the future",
+    });
+    expect(
+      CreateEscrowSchema.safeParse({ ...valid, releaseAt: new Date(Date.now()).toISOString() })
+        .success,
+    ).toBe(false);
+    const far = CreateEscrowSchema.safeParse({
+      ...valid,
+      releaseAt: new Date(Date.now() + ESCROW_MAX_RELEASE_HORIZON_MS + 60_000).toISOString(),
+    });
+    expect(far.success).toBe(false);
+    expect(far.error?.issues[0]?.message).toContain(`${ESCROW_MAX_RELEASE_HORIZON_DAYS} days`);
   });
 
   it("requires a reason for refund requests", () => {

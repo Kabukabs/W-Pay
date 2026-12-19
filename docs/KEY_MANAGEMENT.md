@@ -126,6 +126,10 @@ For any automated signing (settlement execution, oracle updates):
       disable the deployer's authority.
 - [ ] Configure upgrade delay to the production value; configure governance
       voting period/quorum and record them.
+- [ ] Link every upgradeable contract to `UpgradeManager` with
+      `set_upgrade_manager`, verify each `upgrade_manager()` getter, and run a
+      Testnet rehearsal (`link`, `propose`, `cancel`, `propose`, `execute`,
+      `apply`) including wrong-target/stale-hash rejection.
 - [ ] Deploy the API/indexer with no admin key in the environment; use a
       dedicated operator signer service if automatic signing is required.
 - [ ] Record every transaction hash and configuration value in a signed ceremony
@@ -140,5 +144,9 @@ For any automated signing (settlement execution, oracle updates):
 - Hardware wallet support for Soroban auth entries must be verified for the exact
   wallet/firmware used; a browser extension is not an HSM.
 - Timelock values protect only actions routed through the upgrade manager; direct
-  admin setters still need multisig custody.
+  admin setters still need multisig custody. The upgrade flow requires the target
+  admin and the `UpgradeManager` admin to act, but both roles are held by the same
+  multisig in the target design; a compromised multisig can still propose,
+  execute and apply an upgrade after the delay unless the delay is monitored and
+  cancelled in time.
 - No independent audit has reviewed this design.

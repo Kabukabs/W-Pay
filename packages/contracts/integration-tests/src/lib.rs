@@ -12,14 +12,15 @@
 mod tests {
     use configuration_manager::{ConfigKey, ConfigValue, ConfigurationManagerClient};
     use emergency_pause::EmergencyPauseClient;
+    use escrow_manager::{EscrowManager, EscrowManagerClient, EscrowStatus};
     use fee_manager::FeeManagerClient;
     use governance::{GovernanceClient, ProposalStatus};
     use invoice_manager::{InvoiceManagerClient, InvoiceStatus};
     use merchant_registry::MerchantRegistryClient;
-    use payment_router::{PaymentRouterClient, PaymentStatus};
+    use payment_router::{PaymentRouter, PaymentRouterClient, PaymentStatus};
     use price_oracle::PriceOracleClient;
     use refund_manager::RefundManagerClient;
-    use soroban_sdk::testutils::{Address as _, Ledger as _};
+    use soroban_sdk::testutils::{Address as _, ContractFunctionSet, Ledger as _};
     use soroban_sdk::token::{StellarAssetClient, TokenClient};
     use soroban_sdk::{symbol_short, Address, BytesN, Env, String};
     use treasury_vault::TreasuryVaultClient;
@@ -31,6 +32,9 @@ mod tests {
         registry: MerchantRegistryClient<'static>,
         fee: FeeManagerClient<'static>,
         router: PaymentRouterClient<'static>,
+        registry_id: Address,
+        fee_id: Address,
+        treasury_addr: Address,
         invoices: InvoiceManagerClient<'static>,
         refunds: RefundManagerClient<'static>,
         treasury: TreasuryVaultClient<'static>,
@@ -45,6 +49,26 @@ mod tests {
 
     fn text(env: &Env, s: &str) -> String {
         String::from_str(env, s)
+    }
+
+    /// Uploads a contract type as wasm and deploys an instance with a
+    /// deterministic address, so `update_current_contract_wasm` can be tested.
+    fn deploy_wasm<T>(
+        env: &Env,
+        contract: T,
+        deployer: &Address,
+        salt_byte: u8,
+    ) -> (Address, BytesN<32>)
+    where
+        T: ContractFunctionSet + 'static,
+    {
+        let wasm_hash = env.upload(contract);
+        let salt = BytesN::from_array(env, &[salt_byte; 32]);
+        let id = env
+            .deployer()
+            .with_address(deployer.clone(), salt)
+            .deploy_contract(ContractExecutable::Wasm(wasm_hash.clone()), ());
+        (id, wasm_hash)
     }
 
     /// Deploys the platform and provisions one approved merchant.
@@ -116,6 +140,9 @@ mod tests {
             registry,
             fee,
             router,
+            registry_id,
+            fee_id,
+            treasury_addr,
             invoices,
             refunds,
             treasury,

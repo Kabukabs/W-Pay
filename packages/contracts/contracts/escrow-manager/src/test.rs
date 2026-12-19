@@ -155,6 +155,68 @@ fn outsider_cannot_touch_escrow() {
 }
 
 #[test]
+fn release_at_must_be_future_and_within_horizon() {
+    let w = world();
+    let now = w.env.ledger().timestamp();
+    let horizon = wpay_common::MAX_ESCROW_RELEASE_HORIZON_SECS;
+
+    assert_eq!(
+        w.escrow
+            .try_create(&w.payer, &w.payee, &w.arbiter, &w.token, &10, &0),
+        Err(Ok(Error::InvalidInput))
+    );
+    assert_eq!(
+        w.escrow
+            .try_create(&w.payer, &w.payee, &w.arbiter, &w.token, &10, &(now - 1)),
+        Err(Ok(Error::InvalidInput))
+    );
+    // Exactly at the current ledger timestamp is not strictly in the future.
+    assert_eq!(
+        w.escrow
+            .try_create(&w.payer, &w.payee, &w.arbiter, &w.token, &10, &now),
+        Err(Ok(Error::InvalidInput))
+    );
+    assert_eq!(
+        w.escrow.try_create(
+            &w.payer,
+            &w.payee,
+            &w.arbiter,
+            &w.token,
+            &10,
+            &(now + horizon + 1),
+        ),
+        Err(Ok(Error::LimitExceeded))
+    );
+
+    // The exact horizon is accepted, as is the usual near-future value.
+    let id = w.escrow.create(
+        &w.payer,
+        &w.payee,
+        &w.arbiter,
+        &w.token,
+        &10,
+        &(now + horizon),
+    );
+    assert_eq!(w.escrow.get(&id).release_at, now + horizon);
+    assert_eq!(create(&w), 2);
+}
+
+#[test]
+fn release_boundary_at_release_at_allows_payee_and_blocks_payer_refund() {
+    let w = world();
+    let id = create(&w);
+    w.env.ledger().set_timestamp(RELEASE_AT);
+
+    assert_eq!(
+        w.escrow.try_refund(&w.payer, &id),
+        Err(Ok(Error::Unauthorized))
+    );
+    w.escrow.release(&w.payee, &id);
+    assert_eq!(w.escrow.get(&id).status, EscrowStatus::Released);
+    assert_eq!(TokenClient::new(&w.env, &w.token).balance(&w.payee), 4_000);
+}
+
+#[test]
 fn duplicate_parties_rejected() {
     let w = world();
     let payer = Address::generate(&w.env);

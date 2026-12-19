@@ -28,7 +28,9 @@
 #![allow(deprecated)]
 
 use soroban_sdk::{contract, contractimpl, contracttype, symbol_short, Address, Env};
-use wpay_common::{access, pause, tokens, validation, Error, Role};
+use wpay_common::{
+    access, pause, tokens, upgrade, validation, Error, Role, MAX_ESCROW_RELEASE_HORIZON_SECS,
+};
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +89,7 @@ impl EscrowManager {
         pause::require_not_paused(&env)?;
         payer.require_auth();
         validation::require_positive(amount)?;
+        validation::require_future_within(&env, release_at, MAX_ESCROW_RELEASE_HORIZON_SECS)?;
         if payer == payee || payer == arbiter || payee == arbiter {
             return Err(Error::InvalidInput);
         }
@@ -241,6 +244,22 @@ impl EscrowManager {
 
     pub fn count(env: Env) -> u64 {
         env.storage().instance().get(&DataKey::Count).unwrap_or(0)
+    }
+
+    pub fn set_upgrade_manager(env: Env, caller: Address, manager: Address) -> Result<(), Error> {
+        upgrade::set_manager(&env, &caller, &manager)
+    }
+
+    pub fn upgrade_manager(env: Env) -> Option<Address> {
+        upgrade::manager(&env)
+    }
+
+    pub fn upgrade(
+        env: Env,
+        caller: Address,
+        wasm_hash: soroban_sdk::BytesN<32>,
+    ) -> Result<(), Error> {
+        upgrade::apply(&env, &caller, &wasm_hash)
     }
 
     pub fn grant_role(
