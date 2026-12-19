@@ -302,6 +302,10 @@ export class SorobanService {
     );
   }
 
+  /**
+   * @deprecated Invoices settle through PaymentRouter memos (see
+   * docs/ARCHITECTURE.md "Invoice lifecycle"); no API flow calls this.
+   */
   invoiceIntent(input: {
     owner: string;
     merchantId: bigint;
@@ -442,6 +446,20 @@ export class SorobanService {
       operator,
       calls.reactivateMerchant(operator, merchantId),
       "Reactivate merchant on chain",
+    );
+  }
+
+  registerMerchantIntent(input: {
+    owner: string;
+    settlement: string;
+    name: string;
+    feeBps: number;
+  }): Promise<TransactionIntent | null> {
+    return this.intent(
+      "merchantRegistry",
+      input.owner,
+      calls.registerMerchant(input),
+      "Register merchant on chain",
     );
   }
 

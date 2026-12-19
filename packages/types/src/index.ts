@@ -522,7 +522,7 @@ export type UpdateMerchantSettlementInput = z.infer<typeof UpdateMerchantSettlem
 
 export const CreatePaymentSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   memo: z.string().max(64).optional(),
   payerAddress: StellarAddressSchema.optional(),
@@ -542,7 +542,7 @@ export type PayInvoiceIntentInput = z.infer<typeof PayInvoiceIntentSchema>;
 
 export const CreateInvoiceSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   /** Merchant-facing reference note (surfaced as `reference` on public checkout; on-chain memo is always `invoice.number`). */
   memo: z.string().max(64).optional(),
@@ -559,7 +559,7 @@ export const PaymentLinkSlugSchema = z
 
 export const CreatePaymentLinkSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   /** Merchant-facing reference note copied to redeemed invoices as `reference` (on-chain memo is always `invoice.number`). */
   memo: z.string().max(64).optional(),
@@ -635,7 +635,7 @@ export const CreateEscrowSchema = z.object({
   payerAddress: StellarAddressSchema,
   payeeAddress: StellarAddressSchema,
   arbiterAddress: StellarAddressSchema,
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   releaseAt: z.coerce.date(),
 }).superRefine((value, ctx) => {
@@ -674,7 +674,7 @@ export const PlanAmountSchema = PositiveAmountSchema.refine(
 
 export const CreatePlanSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PlanAmountSchema,
   intervalSecs: z
     .number()

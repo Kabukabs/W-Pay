@@ -12,9 +12,11 @@ import {
 import { ApiTags } from "@nestjs/swagger";
 import {
   CreateWebhookSchema,
+  PaginationSchema,
   ResourceIdSchema,
   UpdateWebhookSchema,
   type CreateWebhookInput,
+  type Pagination,
   type UpdateWebhookInput,
 } from "@wpay/types";
 import { WebhooksService } from "./webhooks.service";
@@ -67,10 +69,14 @@ export class WebhooksController {
     return { deleted: true };
   }
 
-  @ApiRoute({"summary":"List recent webhook deliveries","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"WebhookDeliveryPage","errors":[404]})
+  @ApiRoute({"summary":"List recent webhook deliveries","params":[{"name":"id","description":"Resource identifier"}],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"WebhookDeliveryPage","errors":[400,404]})
   @Get(":id/deliveries")
-  deliveries(@CurrentUser() user: AuthUser, @Param("id") id: string) {
-    return this.webhooks.deliveries(user, id);
+  deliveries(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Query(new ZodPipe(PaginationSchema)) query: Pagination,
+  ) {
+    return this.webhooks.deliveries(user, id, query);
   }
 
   @ApiRoute({"summary":"Retry a failed webhook delivery","params":[{"name":"deliveryId","description":"Webhook delivery identifier"}],"status":201,"response":"WebhookDelivery","errors":[404,409]})

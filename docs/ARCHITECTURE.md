@@ -130,6 +130,25 @@ Amounts are `i128` base units; the fee manager applies basis points with
 floor rounding, and the router enforces `fee <= gross`. Splitting is exact:
 `net = gross - fee`.
 
+### Invoice lifecycle
+
+The canonical invoice architecture is **database-backed with PaymentRouter
+memo settlement**. An invoice is a database row whose `number` is the payment
+memo; `payIntent` builds a `payment-router.create_payment` call and the indexer
+projects the matching `payment` event onto the invoice. The `InvoiceManager`
+contract (`create`, `pay`, `cancel`, `mark_expired`) and the
+`createInvoice`/`payInvoice` SDK builders are **deprecated for the product flow**
+and are not called by the API; `contractInvoiceId` stays `null` unless an
+operator links one manually.
+
+- Cancellation and expiry are enforced by the API: `payIntent` rejects any
+  invoice that is not `OPEN` or is past `dueAt` (`409`), and maintenance expiry
+  is idempotent and emits `invoice.expired`.
+- The router accepts arbitrary memos, so an intent issued before cancellation can
+  still be signed on chain. Such a payment is never projected onto a
+  `CANCELLED`/`EXPIRED` invoice (the indexer excludes them); operators reconcile
+  it through the refund path.
+
 ## Failure handling
 
 | Failure | Behaviour |

@@ -622,6 +622,8 @@ export class WPayApi {
         "POST",
         `/v1/merchants/${id}/suspend`,
       ),
+    registrationIntent: (id: string) =>
+      this.http.request<TransactionIntent>("POST", `/v1/merchants/${id}/registration-intent`),
     settlementIntent: (id: string, settlementAddress: string) =>
       this.http.request<TransactionIntent>("POST", `/v1/merchants/${id}/settlement-intent`, {
         settlementAddress,
@@ -897,8 +899,8 @@ export class WPayApi {
     list: (merchantId: string) =>
       this.http.requestPage<WebhookRecord>("/v1/webhooks", { merchantId }),
     remove: (id: string) => this.http.request<void>("DELETE", `/v1/webhooks/${id}`),
-    deliveries: (id: string) =>
-      this.http.requestPage<WebhookDeliveryRecord>("/v1/webhooks/%s/deliveries".replace("%s", id)),
+    deliveries: (id: string, query: { limit?: number; cursor?: string } = {}) =>
+      this.http.requestPage<WebhookDeliveryRecord>("/v1/webhooks/%s/deliveries".replace("%s", id), query),
     retry: (deliveryId: string) =>
       this.http.request<WebhookDeliveryRecord>(
         "POST",

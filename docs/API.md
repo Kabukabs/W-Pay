@@ -363,8 +363,11 @@ Common validation primitives in
   `PositiveAmountSchema` additionally requires `> 0`. Leading zeros are
   accepted by the schema and normalized only where the service parses `BigInt`.
 - **Stellar address:** regex `/^[GC][A-Z2-7]{55}$/` (56 characters total).
-  Most write endpoints use this `StellarAddressSchema`; the payment-link and
-  Soroban-specific checks noted below further require a contract id (`C...`).
+  Wallet and party fields use this `StellarAddressSchema`. Every `token` field
+  (payments, invoices, payment links, escrows, plans, settlement batches and
+  treasury withdrawals) uses `StellarContractAddressSchema` (`C...` only), so
+  an invalid token fails with `400 VALIDATION_FAILED`. Unknown but well-formed
+  contracts are accepted and reported as `verified: false` by `GET /v1/assets`.
 - **Transaction hash:** 64 hexadecimal characters, case-insensitive.
 - **Timestamps:** ISO-8601 date/time strings accepted via `z.coerce.date()` for
   request fields and returned as `toISOString()` strings.
@@ -602,6 +605,14 @@ curl -s -X PATCH "$API/v1/merchants/$MERCHANT_ID" \
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (invalid current status or registry contracts not configured).
 - **SDK:** [`api.merchants.suspend`](../packages/sdk/src/api.ts).
 
+#### `POST /v1/merchants/:id/registration-intent`
+
+- **Auth:** Required; the authenticated wallet must be the merchant owner.
+- **Body:** none.
+- **Success:** `201` — `TransactionIntent` (`merchant_registry.register`) for the owner to sign and submit through `/v1/transactions/submit`. The database `registryId` stays `null` until the indexer observes the registry `register` event for the owner address; an operator then approves the merchant.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (merchant already has a `registryId`, or registry contracts are not configured).
+- **SDK:** [`api.merchants.registrationIntent`](../packages/sdk/src/api.ts).
+
 #### `POST /v1/merchants/:id/settlement-intent`
 
 - **Auth:** Required; caller must have merchant access.
@@ -616,7 +627,7 @@ curl -s -X PATCH "$API/v1/merchants/$MERCHANT_ID" \
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
-- **Body:** [`CreatePaymentSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1 char), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64 chars), `payerAddress` (optional, `StellarAddressSchema`; defaults to the authenticated user's linked `stellarAddress`).
+- **Body:** [`CreatePaymentSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1 char), `token` (required, `StellarContractAddressSchema`: a Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/`; `G...` accounts and malformed ids are rejected with `400 VALIDATION_FAILED` before anything is persisted), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64 chars), `payerAddress` (optional, `StellarAddressSchema`; defaults to the authenticated user's linked `stellarAddress`).
 - **Success:** `201` — `{ "payment": PaymentRecord, "transaction": TransactionIntent | null }`. For registered merchants, quotes use the live FeeManager rate; the 250-bps stored fallback is used only before on-chain registration. Creates the payment as `PENDING` and captures its quoted fee. When `registryId` and `paymentRouter` are configured, includes an unsigned payment intent; a failed intent build deletes the pending row.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`payerAddress is required when the account has no wallet`), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `409 CONFLICT` (`merchant is not active`, or idempotency body mismatch/in-progress), `503 SERVICE_UNAVAILABLE` when the registered merchant's FeeManager rate cannot be read.
 - **SDK:** [`api.payments.create`](../packages/sdk/src/api.ts).
@@ -697,7 +708,7 @@ curl -s -X POST "$API/v1/payments" \
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
-- **Body:** [`CreateInvoiceSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `dueAt` (required, date, must be in the future relative to server time), `customerEmail` (optional, valid email max 320).
+- **Body:** [`CreateInvoiceSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarContractAddressSchema`: a Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/`; `G...` accounts and malformed ids are rejected with `400 VALIDATION_FAILED` before anything is persisted), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `dueAt` (required, date, must be in the future relative to server time), `customerEmail` (optional, valid email max 320).
 - **Success:** `201` — `InvoiceRecord` in `OPEN` status with a generated `INV-YYYYMM-<16 hex uppercase>` number (8 random bytes). Collisions on the unique number are retried a bounded number of times; legacy 6-hex numbers remain valid for lookup.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`dueAt must be in the future`).
 - **SDK:** [`api.invoices.create`](../packages/sdk/src/api.ts).
@@ -756,7 +767,7 @@ curl -s -X POST "$API/v1/payments" \
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
-- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^(?:[a-z0-9]|[a-z0-9][a-z0-9-]*[a-z0-9])$/`).
+- **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarContractAddressSchema`: a Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/`; `G...` is rejected with `400 VALIDATION_FAILED`, and the service repeats the check with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^(?:[a-z0-9]|[a-z0-9][a-z0-9-]*[a-z0-9])$/`).
 - **Success:** `201` — `PaymentLinkRecord`. When `slug` is omitted a `pay-<12 hex>` slug is generated (up to 5 attempts). `active` starts `true`, `uses` starts `0`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`token must be a Stellar Asset Contract id (C...); use the native XLM SAC address for XLM`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`expiresAt must be in the future`, `slug is already in use`, slug allocation retry exhausted).
 - **SDK:** [`api.paymentLinks.create`](../packages/sdk/src/api.ts).
@@ -848,7 +859,7 @@ curl -s "$API/v1/assets?code=USDC"
 #### `POST /v1/escrows`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
-- **Body:** [`CreateEscrowSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `payerAddress` (required, `StellarAddressSchema`), `payeeAddress` (required, `StellarAddressSchema`), `arbiterAddress` (required, `StellarAddressSchema`), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `releaseAt` (required, date, must be strictly in the future and no more than 365 days from now; the exact 365-day horizon is accepted).
+- **Body:** [`CreateEscrowSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `payerAddress` (required, `StellarAddressSchema`), `payeeAddress` (required, `StellarAddressSchema`), `arbiterAddress` (required, `StellarAddressSchema`), `token` (required, `StellarContractAddressSchema`: a Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/`; `G...` accounts and malformed ids are rejected with `400 VALIDATION_FAILED` before anything is persisted), `amount` (required, `PositiveAmountSchema`), `releaseAt` (required, date, must be strictly in the future and no more than 365 days from now; the exact 365-day horizon is accepted).
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Success:** `201` — `{ "escrow": EscrowRecord, "transaction": TransactionIntent }`; the intent is built first and the escrow is created in pending `CREATED` status, which the indexer moves to `FUNDED` after `escrow.created` is confirmed on chain.
 - **Errors:** `400 VALIDATION_FAILED` / `400 BAD_REQUEST` (`releaseAt must be in the future` for zero, past or current timestamps; `releaseAt must be no more than 365 days in the future` beyond the horizon), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `503 SERVICE_UNAVAILABLE` (`unable to build escrow transaction intent`; no row is created). Contract errors use `InvalidInput` (`#5`) or `LimitExceeded` (`#10`) for the same cases.
@@ -970,7 +981,7 @@ curl -s "$API/v1/assets?code=USDC"
 #### `POST /v1/subscriptions/plans`
 
 - **Auth:** Required; caller must have merchant access.
-- **Body:** [`CreatePlanSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`, at most `SUBSCRIPTION_MAX_PLAN_AMOUNT = 1000000000000000`), `intervalSecs` (required, integer 60–31536000).
+- **Body:** [`CreatePlanSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarContractAddressSchema`: a Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/`; `G...` accounts and malformed ids are rejected with `400 VALIDATION_FAILED` before anything is persisted), `amount` (required, `PositiveAmountSchema`, at most `SUBSCRIPTION_MAX_PLAN_AMOUNT = 1000000000000000`), `intervalSecs` (required, integer 60–31536000).
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Success:** `201` — `SubscriptionPlanRecord & { "transaction": TransactionIntent }`. Requires an `ACTIVE` merchant with a registry id. The intent is built before the row is inserted; the plan is stored with `active: false` and `planIdOnChain: null` until the indexer observes `plan.created` and activates it.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`merchant is not active` or `merchant has no on-chain registry id`), `503 SERVICE_UNAVAILABLE` (`unable to build subscription plan transaction intent`; no row is created).
@@ -1081,9 +1092,10 @@ curl -s -X POST "$API/v1/webhooks" \
 #### `GET /v1/webhooks/:id/deliveries`
 
 - **Auth:** Required; caller must have merchant access via the endpoint's merchant.
+- **Query:** `limit` (1–100, default 20) and `cursor` (opaque `nextCursor` from the previous page).
 - **Body:** none.
-- **Success:** `200` — `{ "items": WebhookDeliveryRecord[], "nextCursor": null }`, newest first, fixed cap 50. Record fields: `id`, `endpointId`, `event`, `status`, `attempts`, `responseStatus`, `lastError`, `nextAttemptAt`, `createdAt`, `deliveredAt`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
+- **Success:** `200` — `{ "items": WebhookDeliveryRecord[], "nextCursor": string | null }`, newest first. Record fields: `id`, `endpointId`, `event`, `status`, `attempts`, `responseStatus`, `lastError`, `nextAttemptAt`, `createdAt`, `deliveredAt`.
+- **Errors:** `400 VALIDATION_FAILED` (malformed `cursor`), `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
 - **SDK:** [`api.webhooks.deliveries`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/webhooks/deliveries/:deliveryId/retry`

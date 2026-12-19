@@ -167,6 +167,14 @@ describe("payment, invoice and link schemas", () => {
     ).toBe(false);
   });
 
+  it("rejects classic G... accounts as token contract addresses", () => {
+    const base = { merchantId: "merchant_1", amount: "100" };
+    expect(CreatePaymentSchema.safeParse({ ...base, token: address("G") }).success).toBe(false);
+    expect(CreatePaymentSchema.safeParse({ ...base, token: "CABC" }).success).toBe(false);
+    expect(CreatePaymentLinkSchema.safeParse({ ...base, token: address("G") }).success).toBe(false);
+    expect(CreatePaymentLinkSchema.safeParse({ ...base, token: address("C") }).success).toBe(true);
+  });
+
   it("parses invoice due dates and payment intents", () => {
     const invoice = CreateInvoiceSchema.parse({
       merchantId: "merchant_1",

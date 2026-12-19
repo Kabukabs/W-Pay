@@ -246,6 +246,38 @@ export class MerchantsService {
     return { merchant: toMerchantRecord(updated), transaction: null };
   }
 
+  /**
+   * Builds the unsigned `MerchantRegistry.register` call for a merchant that has
+   * no `registryId` yet. Only the owner wallet can sign it; the registry id is
+   * linked later from the on-chain `register` event.
+   */
+  async registrationIntent(user: AuthUser, id: string): Promise<TransactionIntent> {
+    const row = await this.prisma.merchant.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException("merchant not found");
+    requireMerchantAccess(user, row);
+    if (row.registryId !== null) {
+      throw new ConflictException("merchant is already registered on chain");
+    }
+    const owner = requireWalletAddress(
+      user,
+      row.ownerAddress,
+      "only the merchant owner wallet can register the merchant on chain",
+    );
+    const transaction = await this.soroban.registerMerchantIntent({
+      owner,
+      settlement: row.settlementAddress,
+      name: row.name,
+      feeBps: row.feeBps,
+    });
+    if (!transaction) {
+      throw new ConflictException("merchant registry is not configured for this deployment");
+    }
+    await this.audit.record(user, "merchant.registration_requested", "Merchant", id, {
+      callerAddress: owner,
+    });
+    return transaction;
+  }
+
   async settlementIntent(
     user: AuthUser,
     id: string,
@@ -335,6 +367,15 @@ export class MerchantsController {
   @Post(":id/suspend")
   suspend(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "SUSPENDED");
+  }
+
+  @ApiRoute({"summary":"Build an on-chain merchant registration intent","description":"Only the authenticated linked wallet of the merchant owner can build this intent. The registry id is linked once the indexer observes the register event.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
+  @Post(":id/registration-intent")
+  registrationIntent(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+  ): Promise<TransactionIntent> {
+    return this.merchants.registrationIntent(user, id);
   }
 
   @ApiRoute({"summary":"Build a settlement address update intent","description":"Only the authenticated linked wallet of the merchant owner can build this intent.","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantSettlementInput","status":201,"response":"TransactionIntent","errors":[400,403,404,409,503]})
