@@ -151,6 +151,27 @@ export function requiredScopesForRequest(
   return [read ? "admin:read" : "admin:write"];
 }
 
+const WALLET_ACCOUNT_EMAIL = /^wallet_[A-Za-z0-9]+@wpay\.local$/;
+
+/**
+ * One rule for the effective role on every auth path (wallet login, refresh,
+ * JWT access tokens, API keys):
+ *  1. An address in ADMIN_ADDRESSES is ADMIN while it stays listed.
+ *  2. A wallet-created account (email `wallet_<id>@wpay.local`) only holds ADMIN
+ *     through that allowlist, so a stored ADMIN is ignored once the address is
+ *     removed.
+ *  3. Any other account keeps its stored role, which is how seeded email
+ *     admins work.
+ */
+export function resolveEffectiveRole(
+  user: { role: string; email?: string | null; stellarAddress: string | null },
+  adminAddresses: readonly string[] = [],
+): UserRole {
+  if (user.stellarAddress && adminAddresses.includes(user.stellarAddress)) return "ADMIN";
+  if (user.role === "ADMIN" && WALLET_ACCOUNT_EMAIL.test(user.email ?? "")) return "USER";
+  return user.role as UserRole;
+}
+
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
@@ -186,15 +207,26 @@ export class AuthGuard implements CanActivate {
         // failure falls into the catch below and rejects the request.
         const current = await this.prisma.user.findUnique({
           where: { id: payload.sub },
-          select: { tokenVersion: true },
+          select: { tokenVersion: true, role: true, email: true, stellarAddress: true },
         });
         if (!current || current.tokenVersion !== (payload.tv ?? 0)) {
           throw new UnauthorizedException("token revoked");
         }
+        // Re-evaluate the role on every request instead of trusting the claim,
+        // so removing an address from ADMIN_ADDRESSES takes effect at once.
+        const role = resolveEffectiveRole(
+          {
+            role: current.role ?? payload.role,
+            email: current.email ?? payload.email,
+            stellarAddress:
+              current.stellarAddress !== undefined ? current.stellarAddress : payload.address,
+          },
+          this.config.adminAddresses,
+        );
         request.user = {
           id: payload.sub,
           email: payload.email,
-          role: payload.role,
+          role,
           stellarAddress: payload.address ?? null,
           scopedMerchantId: null,
           viaApiKey: false,
@@ -213,13 +245,10 @@ export class AuthGuard implements CanActivate {
         include: { user: true },
       });
       if (!record) throw new UnauthorizedException("invalid API key");
-      const isAdminAddress =
-        record.user.stellarAddress !== null &&
-        this.config.adminAddresses.includes(record.user.stellarAddress);
       request.user = {
         id: record.user.id,
         email: record.user.email,
-        role: isAdminAddress ? "ADMIN" : record.user.role,
+        role: resolveEffectiveRole(record.user, this.config.adminAddresses),
         stellarAddress: record.user.stellarAddress,
         scopedMerchantId: record.merchantId,
         viaApiKey: true,
