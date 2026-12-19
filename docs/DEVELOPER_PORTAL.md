@@ -85,6 +85,33 @@ retry on `401`), `SorobanGateway` (`read`, `prepareInvocation`, `submit`,
 `keypairSigner`/`freighterSigner` wallet adapters. `verifyWebhook` and
 `backoffDelayMs` live in `@wpay/shared`.
 
+### SDK retries, timeouts and auth refresh
+
+`HttpClient` (used by `WPayApi`) retries GET/HEAD requests on 429, 5xx,
+network errors and per-attempt timeouts with bounded exponential backoff
+(500 ms base, 60 s cap, up to 20% jitter). Configure it through `retryPolicy`:
+`maxRetries` (also accepted at the top level), `baseDelayMs`, `maxDelayMs`,
+`jitter`, `retryMethods` (default `["GET", "HEAD"]`), `retryStatuses`
+(default 429 and all 5xx), `retryOnNetworkError`, `respectRetryAfter` and
+`maxRetryAfterMs`. Non-idempotent methods are never retried unless listed in
+`retryMethods`.
+
+- `Retry-After` (seconds or HTTP date) on 429/503 is honored deterministically.
+  If it exceeds `maxRetryAfterMs`, no retry happens and `ApiError.retryAfterMs`
+  plus `ApiError.headers["retry-after"]` let the caller back off.
+- `timeoutMs` bounds each attempt (default 20 s); `totalTimeoutMs` optionally
+  bounds the whole request including retry delays. A total-deadline failure is
+  an `AbortError` with `isTimeout: true`; a caller `AbortSignal` always stops
+  retries immediately. Failed response bodies are cancelled before retry.
+- Concurrent 401 responses share one `onUnauthorized` call (single-flight).
+  The refreshed token is applied to all waiting requests. Returning `null`
+  surfaces the original 401 `ApiError`; a thrown refresh error is propagated
+  without retrying.
+- `sleepImpl` and `onRetry` are injectable for tests and metrics/logging. The
+  `onRetry` callback receives `attempt`, `delayMs`, `reason` (`status`,
+  `network` or `timeout`), `source` (`retry-after` or `backoff`) and optional
+  `statusCode`/`retryAfterMs`. See `packages/sdk/src/http.ts`.
+
 - `keypairSigner` is intended for scripts and sandbox examples. Keep secrets in
   environment variables or a secret manager, never in source.
 - `freighterSigner` adapts the Freighter browser API (`signTransaction`,

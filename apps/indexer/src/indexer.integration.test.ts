@@ -604,11 +604,41 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
 
     expect(
       await apply({
+        type: "subscription.lapsed",
+        contractSubId: `${baseRegistry + 72n}`,
+        prepaid: "0",
+        txHash: "9".repeat(64),
+        ledger: 543,
+      }),
+    ).toBe(true);
+    expect(
+      (await prisma.subscription.findUniqueOrThrow({ where: { id: subscription.id } })).status,
+    ).toBe("LAPSED");
+
+    expect(
+      await apply({
+        type: "subscription.topped_up",
+        contractSubId: `${baseRegistry + 72n}`,
+        subscriber,
+        cycles: "1",
+        prepaid: "1000",
+        txHash: "a".repeat(64),
+        ledger: 544,
+      }),
+    ).toBe(true);
+    const toppedUp = await prisma.subscription.findUniqueOrThrow({
+      where: { id: subscription.id },
+    });
+    expect(toppedUp.status).toBe("ACTIVE");
+    expect(toppedUp.prepaid).toBe(1000n);
+
+    expect(
+      await apply({
         type: "subscription.cancelled",
         contractSubId: `${baseRegistry + 72n}`,
         subscriber,
         txHash: "8".repeat(64),
-        ledger: 543,
+        ledger: 545,
       }),
     ).toBe(true);
     expect(
@@ -698,6 +728,19 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     ).toBe(true);
     expect((await prisma.merchant.findUniqueOrThrow({ where: { id: m.id } })).status).toBe(
       "SUSPENDED",
+    );
+    // Reactivation emits the same `approve` event as first approval.
+    expect(
+      await apply({
+        type: "merchant.status",
+        registryId: registryId.toString(),
+        status: "ACTIVE",
+        txHash: "d1".repeat(32),
+        ledger: 561,
+      }),
+    ).toBe(true);
+    expect((await prisma.merchant.findUniqueOrThrow({ where: { id: m.id } })).status).toBe(
+      "ACTIVE",
     );
 
     const settlement = address();

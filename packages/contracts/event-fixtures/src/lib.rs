@@ -156,6 +156,31 @@ fn capture(env: &Env, contract_id: &Address, id: &str, contract: &str) -> Fixtur
     encode(env, contract, id, &emitted[0])
 }
 
+fn capture_kind(
+    env: &Env,
+    contract_id: &Address,
+    id: &str,
+    contract: &str,
+    kind: &str,
+) -> FixtureEvent {
+    let events = env.events().all().filter_by_contract(contract_id);
+    let emitted = events.events();
+    let matched: std::vec::Vec<_> = emitted
+        .iter()
+        .filter(|event| {
+            let ContractEventBody::V0(body) = &event.body;
+            symbol_text(&body.topics[0]) == kind
+        })
+        .collect();
+    assert_eq!(
+        matched.len(),
+        1,
+        "expected one {kind} event for {id}, got {}",
+        matched.len()
+    );
+    encode(env, contract, id, matched[0])
+}
+
 fn collect_payment_router(out: &mut std::vec::Vec<FixtureEvent>) {
     let env = Env::default();
     env.mock_all_auths();
@@ -507,6 +532,24 @@ fn collect_subscription_manager(out: &mut std::vec::Vec<FixtureEvent>) {
         &env,
         &subs_id,
         "subscriptionManager.cancel",
+        "subscriptionManager",
+    ));
+
+    // A one-cycle subscription lapses on its first charge; topping it up
+    // reactivates it.
+    let lapsed_id = subs.subscribe(&subscriber, &plan_id, &1);
+    out.push(capture_kind(
+        &env,
+        &subs_id,
+        "subscriptionManager.lapse",
+        "subscriptionManager",
+        "lapse",
+    ));
+    subs.top_up(&subscriber, &lapsed_id, &1);
+    out.push(capture(
+        &env,
+        &subs_id,
+        "subscriptionManager.topup",
         "subscriptionManager",
     ));
 }

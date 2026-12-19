@@ -44,7 +44,7 @@ NestJS + Prisma. Modules:
   `(merchantId, idempotencyKey)`, confirm by transaction hash, public submit.
 - `invoices` — merchant invoices plus public checkout endpoints.
 - `operations` — escrows (release/refund/dispute/resolve), refunds
-  (approve/reject), subscriptions (plans, subscribe, cancel).
+  (approve/reject), subscriptions (plans, subscribe, top-up, cancel).
 - `platform` — health/readiness/metrics, analytics, settlements, treasury
   withdraw intents, API keys, notifications, admin actions, public transaction
   submission.

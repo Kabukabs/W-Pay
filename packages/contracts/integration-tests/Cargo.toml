@@ -18,6 +18,7 @@ refund-manager = { package = "wpay-refund-manager", path = "../contracts/refund-
 treasury-vault = { package = "wpay-treasury-vault", path = "../contracts/treasury-vault" }
 emergency-pause = { package = "wpay-emergency-pause", path = "../contracts/emergency-pause" }
 price-oracle = { package = "wpay-price-oracle", path = "../contracts/price-oracle" }
-escrow-manager = { package = "wpay-escrow-manager", path = "../contracts/escrow-manager" }
+configuration-manager = { package = "wpay-configuration-manager", path = "../contracts/configuration-manager" }
+governance = { package = "wpay-governance", path = "../contracts/governance" }
 upgrade-manager = { package = "wpay-upgrade-manager", path = "../contracts/upgrade-manager" }
 wpay-common = { workspace = true }

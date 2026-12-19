@@ -10,9 +10,11 @@
 
 #[cfg(test)]
 mod tests {
+    use configuration_manager::{ConfigKey, ConfigValue, ConfigurationManagerClient};
     use emergency_pause::EmergencyPauseClient;
     use escrow_manager::{EscrowManager, EscrowManagerClient, EscrowStatus};
     use fee_manager::FeeManagerClient;
+    use governance::{GovernanceClient, ProposalStatus};
     use invoice_manager::{InvoiceManagerClient, InvoiceStatus};
     use merchant_registry::MerchantRegistryClient;
     use payment_router::{PaymentRouter, PaymentRouterClient, PaymentStatus};
@@ -20,9 +22,9 @@ mod tests {
     use refund_manager::RefundManagerClient;
     use soroban_sdk::testutils::{Address as _, ContractFunctionSet, Ledger as _};
     use soroban_sdk::token::{StellarAssetClient, TokenClient};
-    use soroban_sdk::{symbol_short, Address, BytesN, ContractExecutable, Env, String};
+    use soroban_sdk::{symbol_short, Address, BytesN, Env, String};
     use treasury_vault::TreasuryVaultClient;
-    use upgrade_manager::{UpgradeManager, UpgradeManagerClient};
+    use upgrade_manager::UpgradeManagerClient;
     use wpay_common::Role;
 
     struct Platform {
@@ -274,149 +276,89 @@ mod tests {
     }
 
     #[test]
-    fn target_bound_upgrade_preserves_payment_router_state() {
-        let p = platform();
-        let deployer = Address::generate(&p.env);
-        let (router_id, _) = deploy_wasm(&p.env, PaymentRouter, &deployer, 1);
-        let router = PaymentRouterClient::new(&p.env, &router_id);
-        router.initialize(&p.admin, &p.registry_id, &p.fee_id, &p.treasury_addr);
+    fn configuration_typed_getters_and_rejected_writes() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let admin = Address::generate(&env);
+        let config_id = env.register(configuration_manager::ConfigurationManager, ());
+        let config = ConfigurationManagerClient::new(&env, &config_id);
+        config.initialize(&admin);
 
-        let merchant_id = p.registry.merchant_of(&p.merchant_owner).unwrap();
-        let payment_id = router.create_payment(
-            &p.payer,
-            &merchant_id,
-            &p.token,
-            &10_000,
-            &text(&p.env, "before upgrade"),
+        let treasury = Address::generate(&env);
+        config.set(&admin, &ConfigKey::PlatformFeeBps, &ConfigValue::U32(250));
+        config.set(
+            &admin,
+            &ConfigKey::Treasury,
+            &ConfigValue::Address(treasury.clone()),
         );
-        assert_eq!(router.volume(&merchant_id, &p.token), 10_000);
-
-        let manager_id = p.env.register(UpgradeManager, ());
-        let manager = UpgradeManagerClient::new(&p.env, &manager_id);
-        manager.initialize(&p.admin, &upgrade_manager::MIN_DELAY_SECS);
-        router.set_upgrade_manager(&p.admin, &manager_id);
-        assert_eq!(router.upgrade_manager(), Some(manager_id.clone()));
-
-        let new_wasm = p.env.upload(PaymentRouter);
-        let other_target = Address::generate(&p.env);
-        manager.propose(&p.admin, &other_target, &new_wasm);
-        assert_eq!(
-            manager.try_execute(&p.admin, &router_id),
-            Err(Ok(wpay_common::Error::Unauthorized))
+        config.set(
+            &admin,
+            &ConfigKey::MinPaymentAmount,
+            &ConfigValue::I128(500),
         );
 
-        let executable_at = manager.propose(&p.admin, &router_id, &new_wasm);
-        // Applying before manager approval (and before the delay) is rejected.
-        assert_eq!(
-            router.try_upgrade(&p.admin, &new_wasm),
-            Err(Ok(wpay_common::Error::NotFound))
-        );
-        assert_eq!(
-            manager.try_execute(&p.admin, &router_id),
-            Err(Ok(wpay_common::Error::TimelockNotElapsed))
-        );
-
-        p.env.ledger().set_timestamp(executable_at);
-        let stranger = Address::generate(&p.env);
-        assert_eq!(
-            router.try_upgrade(&stranger, &new_wasm),
-            Err(Ok(wpay_common::Error::Unauthorized))
-        );
-        manager.execute(&p.admin, &router_id);
+        assert_eq!(config.get_u32(&ConfigKey::PlatformFeeBps), 250);
+        assert_eq!(config.get_address(&ConfigKey::Treasury), treasury);
+        assert_eq!(config.get_i128(&ConfigKey::MinPaymentAmount), 500);
+        assert_eq!(config.version(), 4);
 
         assert_eq!(
-            router.try_upgrade(&p.admin, &BytesN::from_array(&p.env, &[9u8; 32])),
+            config.try_set(
+                &admin,
+                &ConfigKey::PlatformFeeBps,
+                &ConfigValue::I128(999_999_999)
+            ),
             Err(Ok(wpay_common::Error::InvalidInput))
         );
-        router.upgrade(&p.admin, &new_wasm);
         assert_eq!(
-            router.try_upgrade(&p.admin, &new_wasm),
-            Err(Ok(wpay_common::Error::NotFound))
+            config.try_set(
+                &admin,
+                &ConfigKey::SettlementWindowSecs,
+                &ConfigValue::Address(treasury)
+            ),
+            Err(Ok(wpay_common::Error::InvalidInput))
         );
-
-        // Storage and state survive the upgrade and re-initialization is blocked.
-        let payment = router.get_payment(&payment_id);
-        assert_eq!(payment.amount, 10_000);
-        assert_eq!(router.volume(&merchant_id, &p.token), 10_000);
-        assert_eq!(
-            router.try_initialize(&p.admin, &manager_id, &manager_id, &manager_id),
-            Err(Ok(wpay_common::Error::AlreadyInitialized))
-        );
+        assert_eq!(config.get_u32(&ConfigKey::PlatformFeeBps), 250);
+        assert_eq!(config.version(), 4);
     }
 
     #[test]
-    fn cancelled_or_stale_escrow_upgrade_is_rejected_and_state_survives() {
+    fn governance_payload_binds_to_upgrade_hash() {
         let env = Env::default();
         env.mock_all_auths();
         env.ledger().set_timestamp(1_000);
         let admin = Address::generate(&env);
-        let deployer = Address::generate(&env);
-        let (escrow_id, _) = deploy_wasm(&env, EscrowManager, &deployer, 2);
-        let escrow = EscrowManagerClient::new(&env, &escrow_id);
-        escrow.initialize(&admin);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
 
-        let manager_id = env.register(UpgradeManager, ());
-        let manager = UpgradeManagerClient::new(&env, &manager_id);
-        manager.initialize(&admin, &upgrade_manager::MIN_DELAY_SECS);
-        escrow.set_upgrade_manager(&admin, &manager_id);
-        assert_eq!(escrow.upgrade_manager(), Some(manager_id.clone()));
+        let gov_id = env.register(governance::Governance, ());
+        let gov = GovernanceClient::new(&env, &gov_id);
+        gov.initialize(&admin, &1_000, &2);
+        gov.add_member(&admin, &alice);
+        gov.add_member(&admin, &bob);
 
-        let sac = env.register_stellar_asset_contract_v2(admin.clone());
-        let token = sac.address();
-        let payer = Address::generate(&env);
-        StellarAssetClient::new(&env, &token).mint(&payer, &10_000);
-        let payee = Address::generate(&env);
-        let arbiter = Address::generate(&env);
-        let id = escrow.create(&payer, &payee, &arbiter, &token, &4_000, &5_000);
-        let before = escrow.get(&id);
-        assert_eq!(before.status, EscrowStatus::Funded);
+        let upgrade_id = env.register(upgrade_manager::UpgradeManager, ());
+        let upgrades = UpgradeManagerClient::new(&env, &upgrade_id);
+        upgrades.initialize(&admin, &upgrade_manager::MIN_DELAY_SECS);
 
-        let cancelled_wasm = env.upload(EscrowManager);
-        let cancelled_at = manager.propose(&admin, &escrow_id, &cancelled_wasm);
-        env.ledger().set_timestamp(cancelled_at);
-        manager.cancel(&admin, &escrow_id);
+        let wasm_hash = BytesN::from_array(&env, &[5u8; 32]);
+        let proposal_id = gov.propose(&alice, &wasm_hash, &text(&env, "upgrade wasm"));
+        gov.vote(&alice, &proposal_id, &true);
+        gov.vote(&bob, &proposal_id, &true);
+        env.ledger().set_timestamp(2_000);
+        assert_eq!(gov.finalize(&proposal_id), ProposalStatus::Passed);
+
+        let executable_at = upgrades.propose(&admin, &wasm_hash);
+        env.ledger().set_timestamp(executable_at);
+        let executed_hash = upgrades.execute(&admin);
+        assert_eq!(executed_hash, wasm_hash);
+
+        let wrong_hash = BytesN::from_array(&env, &[6u8; 32]);
         assert_eq!(
-            escrow.try_upgrade(&admin, &cancelled_wasm),
-            Err(Ok(wpay_common::Error::NotFound))
-        );
-
-        // A replacement proposal restarts the timer; the old hash cannot apply.
-        let stale_wasm = env.upload(EscrowManager);
-        env.ledger().set_timestamp(cancelled_at + 100);
-        let stale_at = manager.propose(&admin, &escrow_id, &stale_wasm);
-        let new_wasm = env.upload(EscrowManager);
-        env.ledger().set_timestamp(cancelled_at + 200);
-        let new_at = manager.propose(&admin, &escrow_id, &new_wasm);
-        assert!(new_at > stale_at);
-        env.ledger().set_timestamp(stale_at);
-        assert_eq!(
-            manager.try_execute(&admin, &escrow_id),
-            Err(Ok(wpay_common::Error::TimelockNotElapsed))
-        );
-        assert_eq!(
-            escrow.try_upgrade(&admin, &stale_wasm),
-            Err(Ok(wpay_common::Error::NotFound))
-        );
-
-        env.ledger().set_timestamp(new_at);
-        manager.execute(&admin, &escrow_id);
-        assert_eq!(
-            escrow.try_upgrade(&admin, &stale_wasm),
+            gov.try_mark_executed(&admin, &proposal_id, &wrong_hash),
             Err(Ok(wpay_common::Error::InvalidInput))
         );
-        escrow.upgrade(&admin, &new_wasm);
-        assert_eq!(escrow.get(&id), before);
-        assert_eq!(escrow.count(), 1);
-        assert_eq!(escrow.locked(&token), 4_000);
-        assert_eq!(
-            escrow.try_initialize(&admin),
-            Err(Ok(wpay_common::Error::AlreadyInitialized))
-        );
-
-        // The upgraded contract still enforces escrow state transitions.
-        env.ledger().set_timestamp(5_000);
-        escrow.release(&payee, &id);
-        assert_eq!(escrow.get(&id).status, EscrowStatus::Released);
-        assert_eq!(TokenClient::new(&env, &token).balance(&payee), 4_000);
+        gov.mark_executed(&admin, &proposal_id, &executed_hash);
+        assert_eq!(gov.get(&proposal_id).status, ProposalStatus::Executed);
     }
 }

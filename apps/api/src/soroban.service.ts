@@ -339,6 +339,19 @@ export class SorobanService {
     );
   }
 
+  topUpSubscriptionIntent(
+    subscriber: string,
+    subscriptionId: bigint,
+    cycles: number,
+  ): Promise<TransactionIntent | null> {
+    return this.intent(
+      "subscriptionManager",
+      subscriber,
+      calls.topUpSubscription(subscriber, subscriptionId, cycles),
+      "Top up subscription",
+    );
+  }
+
   approveMerchantIntent(operator: string, merchantId: bigint): Promise<TransactionIntent | null> {
     return this.intent(
       "merchantRegistry",

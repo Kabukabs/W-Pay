@@ -1476,6 +1476,48 @@ export async function applyProjection(
       return result.count > 0;
     }
 
+    case "subscription.lapsed": {
+      const subscription = await tx.subscription.findUnique({
+        where: { contractSubId: BigInt(projection.contractSubId) },
+      });
+      if (!subscription) return false;
+      // Cancellation is terminal; a stale lapse replay must not reopen it.
+      if (subscription.status === "CANCELLED") return true;
+      await tx.subscription.update({
+        where: { id: subscription.id },
+        data: {
+          status: "LAPSED",
+          ...(projection.prepaid !== undefined ? { prepaid: BigInt(projection.prepaid) } : {}),
+          txHash: projection.txHash,
+        },
+      });
+      return true;
+    }
+
+    case "subscription.topped_up": {
+      const subscription = await tx.subscription.findUnique({
+        where: { contractSubId: BigInt(projection.contractSubId) },
+      });
+      if (!subscription) return false;
+      if (subscription.status === "CANCELLED") return true;
+      const plan = await tx.subscriptionPlan.findUnique({
+        where: { id: subscription.planId },
+      });
+      const prepaid =
+        projection.prepaid !== undefined ? BigInt(projection.prepaid) : subscription.prepaid;
+      const reactivated =
+        subscription.status === "LAPSED" && plan !== null && prepaid >= plan.amount;
+      await tx.subscription.update({
+        where: { id: subscription.id },
+        data: {
+          prepaid,
+          ...(reactivated ? { status: "ACTIVE" } : {}),
+          txHash: projection.txHash,
+        },
+      });
+      return true;
+    }
+
     case "settlement.opened": {
       if (!projection.token || projection.periodStart === undefined || projection.periodEnd === undefined) {
         return false;

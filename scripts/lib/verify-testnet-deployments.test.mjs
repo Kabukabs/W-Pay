@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { createRequire } from "node:module";
 import test from "node:test";
 
 const require = createRequire(import.meta.url);
 // Ensure @stellar/stellar-sdk resolves from apps/api/node_modules when run via pnpm test:scripts.
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const Module = require("node:module");
 const apiNodeModules = path.resolve(process.cwd(), "apps/api/node_modules");
@@ -145,4 +148,89 @@ test("verifyDeployments fails closed when RPC or Horizon endpoint is unreachable
   assert.equal(result.ok, false);
   assert.equal(result.failures, 2);
   assert.equal(result.contractsChecked, 0);
+});
+
+function fakeInstanceEntry(hashHex) {
+  return {
+    val: {
+      contractData: () => ({
+        val: () => ({
+          instance: () => ({
+            executable: () => ({
+              switch: () => ({ name: "contractExecutableWasm" }),
+              wasmHash: () => Buffer.from(hashHex, "hex"),
+            }),
+          }),
+        }),
+      }),
+    },
+  };
+}
+
+test("verifyDeployments --wasm-dir fails closed when the built source differs from the record", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wpay-verify-test-"));
+  try {
+    const artifact = path.join(dir, "wpay_payment_router.wasm");
+    fs.writeFileSync(artifact, Buffer.from("built-from-current-source"));
+    const builtHash = crypto.createHash("sha256").update(fs.readFileSync(artifact)).digest("hex");
+    const onChainHash = "0".repeat(64);
+    const result = await verifyDeployments({
+      record: { ...baseRecord, contracts: { paymentRouter: { ...baseRecord.contracts.paymentRouter } } },
+      rpcUrl: "https://soroban-testnet.stellar.org",
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      server: {
+        getNetwork: async () => ({ passphrase: Networks.TESTNET }),
+        getLatestLedger: async () => ({ sequence: 999 }),
+        getLedgerEntries: async () => ({ entries: [fakeInstanceEntry(onChainHash)] }),
+      },
+      fetchImpl: makeFetch({ horizonPassphrase: Networks.TESTNET }),
+      wasmDir: dir,
+      log: () => {},
+    });
+
+    assert.equal(result.ok, false);
+    assert.equal(result.contracts[0].builtWasmSha256, builtHash);
+    assert.ok(
+      result.contracts[0].problems.some((problem) => /built source differs from deployment/.test(problem)),
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("verifyDeployments --wasm-dir passes when the on-chain hash matches the built artifact", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wpay-verify-test-"));
+  try {
+    const artifact = path.join(dir, "wpay_payment_router.wasm");
+    fs.writeFileSync(artifact, Buffer.from("built-from-current-source"));
+    const builtHash = crypto.createHash("sha256").update(fs.readFileSync(artifact)).digest("hex");
+    const record = {
+      ...baseRecord,
+      contracts: {
+        paymentRouter: {
+          ...baseRecord.contracts.paymentRouter,
+          wasmSha256: builtHash,
+        },
+      },
+    };
+    const result = await verifyDeployments({
+      record,
+      rpcUrl: "https://soroban-testnet.stellar.org",
+      horizonUrl: "https://horizon-testnet.stellar.org",
+      server: {
+        getNetwork: async () => ({ passphrase: Networks.TESTNET }),
+        getLatestLedger: async () => ({ sequence: 999 }),
+        getLedgerEntries: async () => ({ entries: [fakeInstanceEntry(builtHash)] }),
+      },
+      fetchImpl: makeFetch({ horizonPassphrase: Networks.TESTNET }),
+      wasmDir: dir,
+      log: () => {},
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.contracts[0].builtWasmSha256, builtHash);
+    assert.deepEqual(result.contracts[0].problems, []);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

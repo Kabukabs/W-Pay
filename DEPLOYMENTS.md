@@ -9,9 +9,21 @@ deployment and no external audit. Hosting details and the 2026-11-13 verificatio
 record are in [README.md](README.md#live-deployments) and
 [docs/VERCEL.md](docs/VERCEL.md).
 
+The **current source-matched Testnet deployment** is
+[`deployments/testnet-2026-12-18.json`](deployments/testnet-2026-12-18.json):
+all 16 contracts were rebuilt from commit `8c6ce7a` with `rustc 1.100.1`, and
+the fail-closed verifier confirmed the built, recorded and on-chain WASM hashes
+all match. Fresh lifecycle and memo-binding evidence is recorded in
+[`deployments/testnet-2026-12-18-lifecycle-e2e.json`](deployments/testnet-2026-12-18-lifecycle-e2e.json)
+and [`deployments/testnet-2026-12-18-api-confirmation.json`](deployments/testnet-2026-12-18-api-confirmation.json).
+The original 2026-11-12 record (`deployments/testnet.json`) and the 2026-11-22
+isolated record are preserved unchanged as historical records. The hosted API
+still uses the original contract ids until the owner updates its environment.
+
 | Component | Status | Evidence |
 | --- | --- | --- |
-| Contracts | **deployed on Testnet** | 16/16 ids and transactions below; deployed 2026-11-12; instances and create txs re-checked over RPC 2026-11-13 |
+| Contracts (current source-matched, 2026-12-18) | **deployed on Testnet** | 16/16 rebuilt and redeployed; built = recorded = on-chain WASM hash; lifecycle evidence recorded |
+| Contracts (historical original, 2026-11-12) | deployed on Testnet | 16/16 ids and transactions below; instances and create txs re-checked over RPC 2026-11-13; superseded for current source by the 2026-12-18 record |
 | End-to-end payment | **verified on Testnet** | tx `db354f7f…e47d`, ledger 5698164, event + balances checked |
 | API payment confirmation | **verified locally against Testnet** | payment `SETTLED`, `contractPaymentId=1`, fee/net `250000`/`9750000`; see the invoice-memo qualification below |
 | API | **hosted** | <https://wpay-api-six.vercel.app> — `/v1/health` and `/v1/health/ready` 200; Neon and Soroban up; 16/16 contract flags |
@@ -39,7 +51,67 @@ migrations `0008_settlement_automation`, `0009_payment_links`,
 `20261218000000_settlement_terminal_and_indexer_gap` are still pending. See
 [docs/DEPLOYMENT_VERIFICATION.md](docs/DEPLOYMENT_VERIFICATION.md).
 
-## Stellar Testnet contract deployment (verified)
+## Source-matched Testnet contract deployment (2026-12-18)
+
+- Network: `testnet` (passphrase `Test SDF Network ; September 2015`)
+- RPC: <https://soroban-testnet.stellar.org>
+- Deployer: `GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL`
+  (new throwaway Friendbot-funded key; **not** multisig, **not** for production)
+- Deployed: 2026-12-18T19:46:11Z
+- Source commit: `8c6ce7ab21ce816fbd0daa935bc65be9f49302b1`
+- Toolchain: `rustc 1.100.1 (20ddd0171 2026-11-25)`, `cargo 1.100.1 (3acc79c0c 2026-11-05)`, target `wasm32v1-none`
+- Record: [`deployments/testnet-2026-12-18.json`](deployments/testnet-2026-12-18.json)
+- Verification record: [`deployments/testnet-2026-12-18-verification.json`](deployments/testnet-2026-12-18-verification.json)
+- Lifecycle evidence: [`deployments/testnet-2026-12-18-lifecycle-e2e.json`](deployments/testnet-2026-12-18-lifecycle-e2e.json)
+- API memo-binding evidence: [`deployments/testnet-2026-12-18-api-confirmation.json`](deployments/testnet-2026-12-18-api-confirmation.json)
+
+All 16 upload and create transactions returned `SUCCESS`. The verifier was run
+with `--record deployments/testnet-2026-12-18.json --wasm-dir packages/contracts/target/wasm32v1-none/release` and
+returned `verified 16/16 recorded contracts against testnet` (latest ledger
+`6319937`): on-chain WASM hashes, recorded hashes and local built artifacts all
+match, and RPC/Horizon passphrases match the recorded network. The previous
+records were not modified.
+
+| Contract | Contract id | Upload tx | Create tx | WASM sha256 |
+| --- | --- | --- | --- | --- |
+| paymentRouter | `CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA` | `bbdfcbc82b603cd3e84ab01b943283ee00aa2071800405186a18fbac071460be` | `584a82c24171bcfffee292d07d98dadd04e7461114e22d75984ba100e9935291` | `86711fddd9664eaf83a8ff0ef6807b968879c483eed60235be5b70e6a2beda0f` |
+| invoiceManager | `CBD5R2DKUQ4M4ALY5SICBP7LEGYD3FSXCLOZZXEFCFUQNVKBVCFWHDUX` | `93e5a8a954acb76349fface721dc2b51bedd744f33e4b38c07f56120942ae8b4` | `f50ef70b98276246b92fcdfc4e995a91581d744ca628f0d972d78997a5f39643` | `2778b96dcd4a4b52c290f844d4c1b54cf34ac9f7514e18ae5cf3fe56d3f0ee6c` |
+| escrowManager | `CDGZK7ZJNEHB3AACZAXNAGKYQVKQISZ5QBN7BWLGZ7IPPUGZMPMPNGRP` | `c1228e180ad286b29c979d2be3bd0a9519fbcbdcbf55c49ea91e79f6e87a8b62` | `6e9803d1f0b9a4c911c2f27fde0f6a31cdbe1e19dcf30b2e13934cb085f58dc3` | `19fae2e325bc7f94036e2f7f7c91e4525edac6fb44fe3fd4beafb82f02342c64` |
+| refundManager | `CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S` | `57c52ec71b3f3735268a13190cf8f197ddde6350efa83922286769320ada14e7` | `4d1e3f87269f8121ce494414d8020b640a6c169926834aa43318aa563831e9c8` | `85f1c47b81f0e1f29820e5e8927409150d7bb9513afc03cfad5dce75ccf359c9` |
+| subscriptionManager | `CCSPD4LV3JTYKIALHD2BONAFCX4OCVVG7FGHJ5JZPHRVORVYYU4DDOFX` | `84751eb4299d863af682ccdf24128d54bb948d5c880fb1ecc6c6e29c6a7ea71f` | `1dcbdf519b54cf9d2e17bb3af18a999fea20228daf2369498a54951e45b8adf6` | `58165289ca841eeeb3f1f5ebb8533f3a37cd01d2c15ddb2d4e432c423323e1a2` |
+| settlementManager | `CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM` | `d0204cfa0e20d635d6413c3d74e46c9822ba3cb1fec3cc831387a1287fbda965` | `c137749ec923d6c4d5cefec894b445bf4b2d1024d2c26a6bf5ba3204433bce2b` | `39e90d5414262200e0f71509bde0b410ae3b0149c6927b24992a0bd3adc639c1` |
+| merchantRegistry | `CA4YQUFEAZYSYLQADXNFUNGPSWMH3A5OZSZ65UD7JQQV3EB6VERDCMAT` | `6cd0fbf9db73eab81a8b71d69b4e62a47b7f243232b78341bb2388760ee0e495` | `00095b3b310dc274ba7643f57be1c3485d1444a592f9534de3398ce2a111acd1` | `7c47b7fbcb939c22baadf8e5a23a4a3f84a25c3c8132003fbac3ca4f20b9d647` |
+| treasuryVault | `CBNM3YSGK4APVETKBYTFVLPJXWVPWV6Y46L6WHEXPIFNWVKJU65QCBZX` | `6fcc51ebaaea2fc8ad3541db626db3c6d4f967f16e13da7aac7d3044fc5e4d71` | `856824a37575fa202604aea57c4835ebc66fdbf00e358209d32ccde559b8f209` | `21f93dbcbd61d28aa00fcec4d269c820ed27a2a5bf754a0622787b4ca01fa3e8` |
+| feeManager | `CC3NYXVF23O5WUUFHJRGPJOXL6LZCSIMLM5QF7PUSOA7OBESLDIZLFFS` | `899338aee9ce187638dbc1c72268defc9bdd7b3d52175c1cbcdf37e6efdfae8d` | `e19a87cc1594b8515473a7361e035237f58277a9b68b1722ab7eab2f5cbcc13d` | `25124f6da88b1479f56b1a7bb43a2aacd399c2ac9ee1faf5ae7be1208789c602` |
+| configurationManager | `CBRFEQI33C6THU6LEPRADT2S2PV53LCBCEM4AVPB42PQ3FDLSQJJHBVM` | `0bfb4e4b026322aa71004d4905a0299548bbf569d71f8dcfc69ad0aac64555cf` | `7975e6ef68d99aff28f4c1e1c08bfce188a9dba47e6cba4d24d8796ec7dcaf5c` | `6f2e7660767ac0f2f97f8dec25c930209078f344cd1cb28c2a159fbe48fe43a7` |
+| emergencyPause | `CD3MPQY5K6OIL2NYOXULP3EZXG2WSGOBIHEWYZTQ6GLZKFOPLVJLYKTE` | `a234ba28c5ae351ecde7d1db84230703e26f6aa59ffe09847134cf22502b94db` | `5f54c7b1e620d7ec2cb7411ca18f17a7dc4ff59a883f8cebee59181b07f498a4` | `0858c3cfbea478332988c84149c74c727d7c6821582735a512e8f4852e927818` |
+| roleManager | `CCGACEEWFPEQLVY7WFIOQ6ZMNM5FZ4W2SAW3KPXORWZFJXZTQDPZ2WGO` | `e20fed1dabb352e7eca90ae61a6a5cd69467fb2598045edcd109aff643ba66d7` | `657ad0d562778a85fa38028575f5bb39928e3df153a31d957b47e227bf37ed42` | `41e97df17dd98a093f70aa0790bcce6bd882fb3e783ac13b30610dabddb4003c` |
+| upgradeManager | `CBXTJLVGKA6SETJUHA7WA2JDLR7D6LQGOAVUXYNUZMD6CBRWOCMPPF7T` | `ba9f0db573b8a7ea1a8546c4d3c33e475ea97516879f0344e9e159b13f8bd66a` | `f4fbf6edef315f2ff1fbe30859c06bad478e118a8b45cb91db89657cfb6a1dc1` | `27fb6206e46bb6b73ef4aab5d3ca620feedd48071056b442dfe967513aad22fc` |
+| priceOracle | `CBIXV3UWIC3SUHISNDMEIHBDZLIG475ASSLGBDSJRO2PPFKW3I2ISS75` | `9f95799af1045762e6ed42b4d49dfb39b32491d0bb664e18e5a715144a80b23c` | `df9ab4ffcb8f41dbdab6fd058e39901521f04cf2aba0c4f9e67aed163ffbadc3` | `490629d70b5ec11caf5fbefdb53fd47f94f8950da490cfd36d625c6c24929643` |
+| governance | `CCHVQRRHS3LPRERVNL6OADGFQDPDMGTF2C2DL7RPDULLW6YZRKKAAAS7` | `9ed79070b7b4e2074a62e12ee2768e87f4074b723bf3c5b5ebc645cabe4ea28d` | `e78eeb40dc8011ce958f18c5765a5b9377f109663d6ba5bd93d50222d979943b` | `49643592d37c03316d455a774068ea1027ed8e053fc8ec92ff99d3a4a1998fed` |
+| impactNft | `CAXMT2RZT2FKKJDFLQZD34ABO4OBB3POB3W5FVA3S5FT2ONR2MH37VJD` | `5a809e0ad521842db883b0d07e8cd977464dba5d396ff108ca284fc7bb673fbc` | `ef2de9027bfa1055018e38fb30c664877fbaabcbc98aaae706b4cf8cde4596b9` | `7276bfecff381c43d4159b416076660133de19dde7c0a4a2807963e6b139c4e8` |
+
+### Lifecycle and memo-binding evidence (2026-12-18)
+
+`scripts/e2e-lifecycle-testnet.cjs` executed the following against the new
+record with a throwaway Testnet key (all txs `SUCCESS`; details, ledgers, state,
+events and balance deltas are in the machine-readable record):
+
+| Flow | Key transactions | Observed result |
+| --- | --- | --- |
+| Merchant reactivation | suspend `7742bfae…7d93`, reactivate `b1f7a488…9625` (ledger `6320052`) | `Active → Suspended → Active`; reactivation emitted `approve` event for merchant `1` |
+| Fresh invoice payment with memo binding | create `641cf9bb…81f8`, pay `e3cc9930…cbaa` (ledger `6320055`) | Invoice `2` `Paid`, payment `2` `Settled`; memo `INV-20261218-D4AAED80`; fee `125,000`, net `4,875,000` |
+| Checkout-path payment with invoice memo | `e1dee8c2…2dae` (ledger `6320057`) | Payment `3` `Settled` with memo `INV-20261218-APIBIND`; amount `2,500,000`, fee `62,500`, net `2,437,500` |
+| Refund net cap and statuses | partial approve `e3ed81dc…dae1`, reject `448887fc…9185`, full net approve `a5f425c4…264f` | Over-net requests rejected (`#10`); `PartiallyRefunded` then `Refunded`; rejected refund moved no funds; fee stayed in treasury |
+| Escrow release and dispute/resolve | release `92d16491…f492`, dispute `ca1f933f…074c`, resolve `c743160e…c359` | Escrow `3` `Released`; escrow `4` `Disputed → Released` to payee; locked returned to `0` |
+| Subscription subscribe/charge/cancel | subscribe `c6e3d64b…deec`, charge `844c8e53…e1e6`, cancel `0279cadf…3a8f` | 2 cycles charged (`195,000` net / `5,000` fee each); cancel refunded `200,000`; status `Cancelled`; held `0` |
+| Settlement window create/execute | open `7ba7d7cf…16cd`, execute `a308c819…2b99` (ledger `6320087`) | Window `2` `Executed`, total `750,000`, pool `0`; duplicate execute rejected (`#8`) |
+| API memo-binding confirmation | local API confirm of `e1dee8c2…2dae` | Matching memo returned `201` (`PAID`/`SETTLED`); wrong-memo control returned `400` and stayed `OPEN` |
+
+See [docs/TESTNET_VERIFICATION.md](docs/TESTNET_VERIFICATION.md#source-matched-rebuild-and-lifecycle-verification-2026-12-18)
+for the full verification narrative and commands.
+
+## Stellar Testnet contract deployment (verified, historical 2026-11-12)
 
 - Network: `testnet` (passphrase `Test SDF Network ; September 2015`)
 - RPC: <https://soroban-testnet.stellar.org>
@@ -71,8 +143,11 @@ migrations `0008_settlement_automation`, `0009_payment_links`,
 | governance | `CCDCKGQ6UKATVSS337GLN5TNKCK2O2EUABOK6RO3UD2CN254E6P2TW4Z` | `23deb6bf57980c0c22969f0316bb816ff84bd672348c2b2695b0af7b3fc0afcf` | `f677ec7a79aae0c03e118324aff26ba90b43b18ea8b953d697063a8d1abd72db` | `a20f7dee963f70ee499d1420bd6c8d10c4e33c7607a179c50dccd13c64bc67cc` |
 | impactNft | `CCDFZQWPOHTWOHVWUHCYI2RCBYUJNFSZCRRHEYE5PB26YKDEIOILM5SJ` | `e5265f08e24dc22a3583aeddc6f17eb7f6fa4221916cf05811eda861dfc8e1f4` | `556218142eb968673ce644e29638f82b93ce148937a4ad1e099ff567ec06085f` | `09596d1aca78517f7041f166c646b09d027cced02effb54829b4bdd4427b23f0` |
 
-> The table above is generated from `deployments/testnet.json`. Do not hand-edit
-> ids or hashes; re-run `node scripts/deploy-testnet.cjs` to verify or resume.
+> The table above is generated from `deployments/testnet.json` and is kept as the
+> historical 2026-11-12 record. Do not hand-edit ids or hashes; the current
+> source-matched deployment table is the 2026-12-18 section above. Re-run
+> `node scripts/deploy-testnet.cjs` with a new `DEPLOYMENTS_FILE` when artifacts
+> change.
 
 ## End-to-end Testnet payment (verified)
 
@@ -171,6 +246,21 @@ Run the read-only deployment verifier against `deployments/testnet.json`:
 
 ```bash
 NODE_PATH=apps/api/node_modules node scripts/verify-testnet-deployments.cjs
+```
+
+Verify the current source-matched record against both the chain and a fresh
+local WASM build (this is what `pnpm verify:testnet` runs):
+
+```bash
+pnpm verify:testnet
+# equivalent to:
+NODE_PATH=apps/api/node_modules node scripts/verify-testnet-deployments.cjs \
+  --record deployments/testnet-2026-12-18.json \
+  --wasm-dir packages/contracts/target/wasm32v1-none/release \
+  --json deployments/testnet-2026-12-18-verification.json
+
+# historical original record against the chain only:
+pnpm verify:testnet:original
 ```
 
 Before running any contract or deployer checks, the verifier queries both the

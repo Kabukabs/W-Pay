@@ -11,7 +11,7 @@ INDEXER_START_LEDGER   first ledger to read when no checkpoint exists (default 1
 INDEXER_BATCH_SIZE     events requested per contract per tick (default 100)
 INDEXER_INTERVAL_MS    poll interval (default 5000)
 INDEXER_PORT           health/metrics HTTP port (default 4100)
-CONTRACT_*_ID          one id per contract; unset contracts are skipped
+CONTRACT_*_ID          one id per contract; unset contracts are skipped (use the ids from deployments/testnet-2026-12-18.json for the current source-matched Testnet deployment)
 STELLAR_RPC_URL        single-endpoint override (legacy-compatible)
 STELLAR_RPC_URLS       ordered failover list; takes precedence over STELLAR_RPC_URL
 STELLAR_RPC_FALLBACK_URLS  endpoints appended after the primary endpoint(s)
@@ -130,6 +130,7 @@ For each configured contract (`Indexer.ingestContract`):
 | `invoice_created` / `invoice_paid` / invoice status | Link contract invoice id, mark paid, link payment |
 | `plan_created` / plan status | Link `planIdOnChain`, toggle active |
 | `subscription_created` / `charged` / `cancelled` | Link contract sub id, advance cycles/prepaid/next due, cancel |
+| `subscription_lapsed` / `topped_up` | Persist `LAPSED` with the remaining prepaid balance; add prepaid cycles and reactivate `LAPSED → ACTIVE` when prepaid covers the plan amount |
 | `settlement_opened` / `closed` / `executed` / `cancelled` | Link and advance settlement window |
 | merchant registered/status/settlement | Link `registryId`, update status/settlement address |
 

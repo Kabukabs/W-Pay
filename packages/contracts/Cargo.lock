@@ -2086,9 +2086,11 @@ version = "0.1.0"
 dependencies = [
  "soroban-sdk",
  "wpay-common",
+ "wpay-configuration-manager",
  "wpay-emergency-pause",
  "wpay-escrow-manager",
  "wpay-fee-manager",
+ "wpay-governance",
  "wpay-invoice-manager",
  "wpay-merchant-registry",
  "wpay-payment-router",

@@ -1,0 +1,105 @@
+{
+  "checkedAt": "2026-12-18T20:02:23.408Z",
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "api": "local API build (apps/api/dist) against scratch PostgreSQL 16 + Redis 7",
+  "deploymentRecord": "deployments/testnet-2026-12-18.json",
+  "contracts": {
+    "feeManager": "CC3NYXVF23O5WUUFHJRGPJOXL6LZCSIMLM5QF7PUSOA7OBESLDIZLFFS",
+    "merchantRegistry": "CA4YQUFEAZYSYLQADXNFUNGPSWMH3A5OZSZ65UD7JQQV3EB6VERDCMAT",
+    "paymentRouter": "CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA",
+    "invoiceManager": "CBD5R2DKUQ4M4ALY5SICBP7LEGYD3FSXCLOZZXEFCFUQNVKBVCFWHDUX",
+    "escrowManager": "CDGZK7ZJNEHB3AACZAXNAGKYQVKQISZ5QBN7BWLGZ7IPPUGZMPMPNGRP",
+    "refundManager": "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S",
+    "subscriptionManager": "CCSPD4LV3JTYKIALHD2BONAFCX4OCVVG7FGHJ5JZPHRVORVYYU4DDOFX",
+    "settlementManager": "CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM"
+  },
+  "command": "POST /v1/invoices/public/:number/confirm with the live PaymentRouter create_payment transaction",
+  "transaction": {
+    "hash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+    "ledger": 6320057,
+    "memo": "INV-20261218-APIBIND",
+    "amount": "2500000",
+    "fee": "62500",
+    "net": "2437500",
+    "paymentRouter": "CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA",
+    "function": "create_payment",
+    "contractPaymentId": "3"
+  },
+  "wrongMemoControl": {
+    "invoiceNumber": "INV-20261218-APIBINDX",
+    "httpStatus": 400,
+    "response": {
+      "statusCode": 400,
+      "code": "BAD_REQUEST",
+      "message": "transaction does not contain a PaymentRouter payment with this invoice memo"
+    },
+    "invoiceStatusAfter": "OPEN",
+    "txHashAfter": null
+  },
+  "matchingMemo": {
+    "invoiceNumber": "INV-20261218-APIBIND",
+    "httpStatus": 201,
+    "response": {
+      "id": "cmxtezns1000179b9jas6vart",
+      "number": "INV-20261218-APIBIND",
+      "merchantId": "lifecycle-testnet-merchant-1",
+      "token": "CB7QKXA4S4J4FLS4C3EXZTRKJ4LVMKHEIBPLW6APMIC5EYQERCYRHOJM",
+      "amount": "2500000",
+      "memo": "INV-20261218-APIBIND",
+      "status": "PAID",
+      "dueAt": "2026-12-18T22:02:04.631Z",
+      "paidAt": "2026-12-18T19:59:00.000Z",
+      "paymentId": "cmxtezo9x000179vfkl0ip82f",
+      "contractInvoiceId": null,
+      "contractPaymentId": "3",
+      "txHash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+      "customerEmail": null,
+      "createdAt": "2026-12-18T20:02:04.706Z"
+    }
+  },
+  "idempotentRepeat": {
+    "httpStatus": 201,
+    "response": {
+      "id": "cmxtezns1000179b9jas6vart",
+      "number": "INV-20261218-APIBIND",
+      "merchantId": "lifecycle-testnet-merchant-1",
+      "token": "CB7QKXA4S4J4FLS4C3EXZTRKJ4LVMKHEIBPLW6APMIC5EYQERCYRHOJM",
+      "amount": "2500000",
+      "memo": "INV-20261218-APIBIND",
+      "status": "PAID",
+      "dueAt": "2026-12-18T22:02:04.631Z",
+      "paidAt": "2026-12-18T19:59:00.000Z",
+      "paymentId": "cmxtezo9x000179vfkl0ip82f",
+      "contractInvoiceId": null,
+      "contractPaymentId": "3",
+      "txHash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+      "customerEmail": null,
+      "createdAt": "2026-12-18T20:02:04.706Z"
+    },
+    "samePaymentId": true,
+    "sameTxHash": true
+  },
+  "database": {
+    "invoice": {
+      "number": "INV-20261218-APIBIND",
+      "status": "PAID",
+      "txHash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+      "contractPaymentId": "3",
+      "paymentId": "cmxtezo9x000179vfkl0ip82f",
+      "paidAt": "2026-12-18T19:59:00.000Z"
+    },
+    "payment": {
+      "id": "cmxtezo9x000179vfkl0ip82f",
+      "status": "SETTLED",
+      "txHash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+      "contractPaymentId": "3",
+      "contractMerchantId": "1",
+      "memo": "INV-20261218-APIBIND",
+      "amount": "2500000",
+      "fee": "62500",
+      "net": "2437500",
+      "ledger": 6320057
+    }
+  }
+}

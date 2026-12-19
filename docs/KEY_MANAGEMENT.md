@@ -55,32 +55,16 @@ hardware wallets before the ceremony.
   `MIN_DELAY_SECS = 3_600` (1 hour) and `MAX_DELAY_SECS = 2_592_000` (30 days).
   Set production delay to at least 48–72 hours; the deployment script's default
   is only a test value.
-- Contract upgrades are target-bound and require an explicit admin chain:
-  1. The target contract's admin links it once with
-     `set_upgrade_manager(admin, upgradeManager)`. Verify
-     `upgrade_manager()` returns the intended manager for every deployed
-     contract before relying on the flow.
-  2. An `UpgradeManager` admin proposes `(target, wasm_hash)`. Re-proposing
-     replaces the pending proposal and restarts the full delay; cancelling clears
-     a pending proposal or an unconsumed approval.
-  3. After the timelock, an `UpgradeManager` admin calls `execute(target)`. This
-     creates a one-time approval bound to that exact target and hash.
-  4. The target contract's admin calls `target.upgrade(admin, wasm_hash)`. The
-     target consumes the approval through `UpgradeManager.consume_upgrade` and
-     only then updates its wasm. A hash mismatch, stale/cancelled approval,
-     wrong target, early call or replay is rejected; storage is preserved.
-  Because both the manager admin and the target admin are usually the same
-  multisig account, an upgrade still requires two distinct transaction decisions
-  separated by the delay. Keep the `UpgradeManager` admin and target admins on
-  the 2-of-3 multisig, and rehearse `link`, `propose`, `cancel`, `execute` and
-  `apply` with `scripts/upgrade-contracts.cjs` on Testnet before Mainnet. The
-  manager self-upgrades with `propose` + `upgrade_self`, requiring the pending
-  target to equal the manager's address.
-- `governance` allows member proposals, one vote per member, quorum on yes votes
-  and a strict majority over no votes. It does not execute actions itself;
-  `mark_executed` is an explicit admin call. Combine it with the upgrade delay,
-  not as a replacement for it; governance does not automatically trigger a
-  contract upgrade.
+- `governance` allows member proposals, one vote per member, an absolute quorum
+  on yes votes and a strict majority over no votes. Voting period is bounded to
+  1 minute–30 days and quorum to 1–`MAX_MEMBERS`; admins update them through
+  `set_voting_period`/`set_quorum`, while each proposal snapshots the quorum in
+  force at proposal creation. Membership removal blocks new votes but does not
+  erase votes already cast. A proposal payload is a 32-byte commitment to the
+  exact action (the `UpgradeManager` wasm hash for upgrades); `mark_executed`
+  requires the matching executed action hash and emits an `executed` event. It
+  does not execute actions itself; combine it with the upgrade delay, not as a
+  replacement for it.
 - `emergency-pause` is a fast, narrow power (pause/unpause). It should be held by
   a separate 2-of-3 or 2-of-4 ops account so an upgrade signer cannot silently
   pause payments.

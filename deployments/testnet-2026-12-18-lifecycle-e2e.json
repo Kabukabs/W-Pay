@@ -1,0 +1,486 @@
+{
+  "network": "testnet",
+  "rpcUrl": "https://soroban-testnet.stellar.org",
+  "deployer": "GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL",
+  "contracts": {
+    "feeManager": "CC3NYXVF23O5WUUFHJRGPJOXL6LZCSIMLM5QF7PUSOA7OBESLDIZLFFS",
+    "merchantRegistry": "CA4YQUFEAZYSYLQADXNFUNGPSWMH3A5OZSZ65UD7JQQV3EB6VERDCMAT",
+    "paymentRouter": "CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA",
+    "invoiceManager": "CBD5R2DKUQ4M4ALY5SICBP7LEGYD3FSXCLOZZXEFCFUQNVKBVCFWHDUX",
+    "escrowManager": "CDGZK7ZJNEHB3AACZAXNAGKYQVKQISZ5QBN7BWLGZ7IPPUGZMPMPNGRP",
+    "refundManager": "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S",
+    "subscriptionManager": "CCSPD4LV3JTYKIALHD2BONAFCX4OCVVG7FGHJ5JZPHRVORVYYU4DDOFX",
+    "settlementManager": "CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM"
+  },
+  "deploymentRecord": "deployments/testnet-2026-12-18.json",
+  "accounts": {
+    "merchant": "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC",
+    "treasury": "GAY53DOZVSR2PWU2ZARPO54PRYLJDVK2HZ6E6EZ4XXJGFNXOBK6S4IWS",
+    "payer": "GBYMESP2AOH2YQGBIKN2UA2QFWYGGIGEHUM7DD6LZ253JIDQNELHA54A",
+    "payee": "GANEXOT2ZRQ6PNMFEF3XYRO4XLO7VQPVU7GTKGYBRWIH2MCVIZJ27RRP",
+    "arbiter": "GB4HI4ZGK2MJ7VNTUBWMWKYUWQRCC3QB2VCUGVCUUJVX75SUT6ZB5LRE",
+    "subscriber": "GD4AMN2NI773HFX2EFBQO7XV7T37FODN3ACIPKY3SUQMZWVR55PLAOMK"
+  },
+  "startedAt": "2026-12-18T19:57:35.011Z",
+  "token": {
+    "assetCode": "WPAYLIFE",
+    "issuer": "GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL",
+    "contractId": "CB7QKXA4S4J4FLS4C3EXZTRKJ4LVMKHEIBPLW6APMIC5EYQERCYRHOJM",
+    "deployTxHash": "already-deployed",
+    "mintTxHashes": {
+      "payer": "8ecb184373f8e4e54d5fba9d3d46e2116f3983d1f4fd0c5359b76479dba0527b",
+      "subscriber": "2170410b20ddaa13111dc072d8dcba1a64600f2bd4b74a72e0073a4cf4ad0bf0"
+    }
+  },
+  "initialize": {
+    "feeManager": null,
+    "merchantRegistry": null,
+    "paymentRouter": null,
+    "invoiceManager": null,
+    "escrowManager": null,
+    "refundManager": null,
+    "subscriptionManager": null,
+    "settlementManager": null
+  },
+  "reactivation": {
+    "merchantId": "1",
+    "owner": "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC",
+    "settlement": "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC",
+    "registerTx": null,
+    "approveTx": null,
+    "suspendTx": "7742bfaeefd98271c9f7a7681b3b07c05d855ca7b79ac4512cb805f4fb167d93",
+    "reactivateTx": "b1f7a4888937de183ff3d1b20d7addc6f375dc6ab98342891d7b697ab9669625",
+    "reactivateLedger": 6320052,
+    "reactivateEvent": {
+      "id": "0027144416649080832-0000000000",
+      "txHash": "b1f7a4888937de183ff3d1b20d7addc6f375dc6ab98342891d7b697ab9669625",
+      "ledger": 6320052,
+      "topics": [
+        "approve",
+        "1"
+      ],
+      "value": "GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL"
+    },
+    "statusAfter": "Active",
+    "activeCount": "1"
+  },
+  "invoiceMemoBinding": {
+    "invoiceId": "2",
+    "paymentId": "2",
+    "memo": "INV-20261218-D4AAED80",
+    "dueAt": "1797627523",
+    "amount": "5000000",
+    "fee": "125000",
+    "net": "4875000",
+    "createTxHash": "641cf9bbf396a21a166ffd7d68837a6f6d1ec9ee546c590820ccb3cb73a381f8",
+    "createLedger": 6320054,
+    "paymentTxHash": "e3cc9930536eb2ab679024215e5418f28d6651c5c99096aff833aefef5cecbaa",
+    "paymentLedger": 6320055,
+    "invoiceStatus": "Paid",
+    "paymentStatus": "Settled",
+    "paymentMemo": "INV-20261218-D4AAED80",
+    "balances": {
+      "payerBefore": "200000000",
+      "payerAfter": "195000000",
+      "merchantBefore": "390000",
+      "merchantAfter": "5265000",
+      "treasuryBefore": "135000",
+      "treasuryAfter": "260000"
+    },
+    "events": {
+      "invoice": {
+        "id": "0027144425238974464-0000000000",
+        "txHash": "641cf9bbf396a21a166ffd7d68837a6f6d1ec9ee546c590820ccb3cb73a381f8",
+        "ledger": 6320054,
+        "topics": [
+          "invoice",
+          "2"
+        ],
+        "value": [
+          "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC",
+          "1",
+          "5000000"
+        ]
+      },
+      "paid": {
+        "id": "0027144429533941760-0000000003",
+        "txHash": "e3cc9930536eb2ab679024215e5418f28d6651c5c99096aff833aefef5cecbaa",
+        "ledger": 6320055,
+        "topics": [
+          "paid",
+          "2"
+        ],
+        "value": [
+          "GBYMESP2AOH2YQGBIKN2UA2QFWYGGIGEHUM7DD6LZ253JIDQNELHA54A",
+          "2"
+        ]
+      },
+      "payment": {
+        "id": "0027144429533941760-0000000002",
+        "txHash": "e3cc9930536eb2ab679024215e5418f28d6651c5c99096aff833aefef5cecbaa",
+        "ledger": 6320055,
+        "topics": [
+          "payment",
+          "2"
+        ],
+        "value": [
+          "GBYMESP2AOH2YQGBIKN2UA2QFWYGGIGEHUM7DD6LZ253JIDQNELHA54A",
+          "1",
+          "5000000",
+          "125000",
+          "CB7QKXA4S4J4FLS4C3EXZTRKJ4LVMKHEIBPLW6APMIC5EYQERCYRHOJM"
+        ]
+      }
+    }
+  },
+  "checkoutMemoPayment": {
+    "paymentId": "3",
+    "memo": "INV-20261218-APIBIND",
+    "amount": "2500000",
+    "fee": "62500",
+    "net": "2437500",
+    "invokeContract": "CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA",
+    "invokeFunction": "create_payment",
+    "paymentTxHash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+    "paymentLedger": 6320057,
+    "paymentStatus": "Settled",
+    "paymentMemo": "INV-20261218-APIBIND",
+    "balances": {
+      "payerBefore": "195000000",
+      "payerAfter": "192500000",
+      "merchantBefore": "5265000",
+      "merchantAfter": "7702500",
+      "treasuryBefore": "260000",
+      "treasuryAfter": "322500"
+    },
+    "paymentEvent": {
+      "id": "0027144438123917312-0000000002",
+      "txHash": "e1dee8c24f2d7010c2cbb8254581bee7dc8daa0fbf36ae18a405e79418472dae",
+      "ledger": 6320057,
+      "topics": [
+        "payment",
+        "3"
+      ],
+      "value": [
+        "GBYMESP2AOH2YQGBIKN2UA2QFWYGGIGEHUM7DD6LZ253JIDQNELHA54A",
+        "1",
+        "2500000",
+        "62500",
+        "CB7QKXA4S4J4FLS4C3EXZTRKJ4LVMKHEIBPLW6APMIC5EYQERCYRHOJM"
+      ]
+    }
+  },
+  "refunds": {
+    "paymentId": "2",
+    "grossAmount": "5000000",
+    "netProceeds": "4875000",
+    "feeKeptByTreasury": "125000",
+    "partial": {
+      "refundId": "4",
+      "amount": "1000000",
+      "requestTxHash": "840636706085b733db35dd0bca00f0d15a38ecc60db05eb74d28b6d99ee46b1a",
+      "requestLedger": 6320060,
+      "approveTxHash": "e3ed81dcbaefaa67395f8a24c0c6c3983e08b26e1370a5214722658a570bdae1",
+      "approveLedger": 6320061,
+      "status": "Approved",
+      "paymentStatus": "PartiallyRefunded",
+      "paymentRefunded": "1000000",
+      "balances": {
+        "payerBefore": "192500000",
+        "payerAfter": "193500000",
+        "merchantBefore": "7702500",
+        "merchantAfter": "6702500"
+      },
+      "approveEvent": {
+        "id": "0027144455303778304-0000000002",
+        "txHash": "e3ed81dcbaefaa67395f8a24c0c6c3983e08b26e1370a5214722658a570bdae1",
+        "ledger": 6320061,
+        "topics": [
+          "approve",
+          "4"
+        ],
+        "value": [
+          "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC",
+          "1000000"
+        ]
+      },
+      "routerRefundEvent": {
+        "id": "0027144455303778304-0000000001",
+        "txHash": "e3ed81dcbaefaa67395f8a24c0c6c3983e08b26e1370a5214722658a570bdae1",
+        "ledger": 6320061,
+        "topics": [
+          "refund",
+          "2"
+        ],
+        "value": [
+          "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S",
+          "1000000",
+          "1000000"
+        ]
+      }
+    },
+    "rejected": {
+      "refundId": "5",
+      "amount": "500000",
+      "requestTxHash": "078be9520ce0f017ad121f0a30cbfe5669189692e1d544d06d914a3fb9d53cdc",
+      "requestLedger": 6320063,
+      "rejectTxHash": "448887fc5d831da73dfd8c8f8cbafe90347e9e387bbf87c99d43e8350b619185",
+      "rejectLedger": 6320064,
+      "status": "Rejected",
+      "noFundsMoved": true,
+      "rejectEvent": {
+        "id": "0027144468188688384-0000000000",
+        "txHash": "448887fc5d831da73dfd8c8f8cbafe90347e9e387bbf87c99d43e8350b619185",
+        "ledger": 6320064,
+        "topics": [
+          "reject",
+          "5"
+        ],
+        "value": "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC"
+      }
+    },
+    "full": {
+      "refundId": "6",
+      "amount": "3875000",
+      "requestTxHash": "73f4e465266b8e4027bfa369b7f27689ed40e28d97d9d0c6d1ad6bca66ceccda",
+      "requestLedger": 6320066,
+      "approveTxHash": "a5f425c4290cb671838bc44cc2a35c3f37a0e50d86d33ce99b4690a6e979264f",
+      "approveLedger": 6320067,
+      "status": "Approved",
+      "paymentStatus": "Refunded",
+      "paymentRefunded": "4875000",
+      "balances": {
+        "payerBeforeTotalRefund": "192500000",
+        "payerAfterTotalRefund": "197375000",
+        "merchantBeforeTotalRefund": "7702500",
+        "merchantAfterTotalRefund": "2827500",
+        "treasuryBefore": "322500",
+        "treasuryAfter": "322500"
+      },
+      "approveEvent": {
+        "id": "0027144481073577984-0000000002",
+        "txHash": "a5f425c4290cb671838bc44cc2a35c3f37a0e50d86d33ce99b4690a6e979264f",
+        "ledger": 6320067,
+        "topics": [
+          "approve",
+          "6"
+        ],
+        "value": [
+          "GA6BVXLSZHKMYIBEBG7KSDCBK5DEVGTY7XSQQ4RSJWN73OG3MIFZQ2RC",
+          "3875000"
+        ]
+      },
+      "routerRefundEvent": {
+        "id": "0027144481073577984-0000000001",
+        "txHash": "a5f425c4290cb671838bc44cc2a35c3f37a0e50d86d33ce99b4690a6e979264f",
+        "ledger": 6320067,
+        "topics": [
+          "refund",
+          "2"
+        ],
+        "value": [
+          "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S",
+          "3875000",
+          "4875000"
+        ]
+      }
+    },
+    "negatives": [
+      {
+        "test": "refund request above merchant net proceeds (gross cap)",
+        "rejected": true,
+        "error": "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S.request simulation failed: HostError: Error(Contract, #10)"
+      },
+      {
+        "test": "refund request above remaining net proceeds",
+        "rejected": true,
+        "error": "CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S.request simulation failed: HostError: Error(Contract, #10)"
+      }
+    ]
+  },
+  "escrow": {
+    "release": {
+      "escrowId": "3",
+      "amount": "2000000",
+      "createTxHash": "50d639a5fd4751e7c5df8f7a696f4e1704d8422a04d281c5f746328b327b79ad",
+      "createLedger": 6320069,
+      "releaseTxHash": "92d1649156bb4a663df8990c9eac55d81ec1c3d0886c885d6bc7f1f6ca22f492",
+      "releaseLedger": 6320070,
+      "status": "Released",
+      "payerBefore": "197375000",
+      "payerAfterCreate": "195375000",
+      "payeeBefore": "4250000",
+      "payeeAfter": "6250000",
+      "lockedAfterCreate": "2000000",
+      "lockedAfterRelease": "0",
+      "releaseEvent": {
+        "id": "0027144493958508544-0000000001",
+        "txHash": "92d1649156bb4a663df8990c9eac55d81ec1c3d0886c885d6bc7f1f6ca22f492",
+        "ledger": 6320070,
+        "topics": [
+          "release",
+          "3"
+        ],
+        "value": "GBYMESP2AOH2YQGBIKN2UA2QFWYGGIGEHUM7DD6LZ253JIDQNELHA54A"
+      }
+    },
+    "dispute": {
+      "escrowId": "4",
+      "amount": "1500000",
+      "createTxHash": "2676e0b5ca57bb5f330c1cbe8cd7d111fb5af529f88f46786ae95070ee2c591b",
+      "createLedger": 6320072,
+      "disputeTxHash": "ca1f933f2a2e593eebe5b8f0b136b7f1a60575754377c63aebf521209bf6074c",
+      "disputeLedger": 6320073,
+      "resolveTxHash": "c743160e50e6ae464712c9eae406a71f16119580e005a561344ae51afb4ac359",
+      "resolveLedger": 6320075,
+      "statusAfterDispute": "Disputed",
+      "statusAfterResolve": "Released",
+      "resolvedTo": "payee",
+      "payeeBeforeResolve": "6250000",
+      "payeeAfterResolve": "7750000",
+      "lockedAfterResolve": "0",
+      "disputeEvent": {
+        "id": "0027144506843398144-0000000000",
+        "txHash": "ca1f933f2a2e593eebe5b8f0b136b7f1a60575754377c63aebf521209bf6074c",
+        "ledger": 6320073,
+        "topics": [
+          "dispute",
+          "4"
+        ],
+        "value": "GANEXOT2ZRQ6PNMFEF3XYRO4XLO7VQPVU7GTKGYBRWIH2MCVIZJ27RRP"
+      },
+      "resolveEvent": {
+        "id": "0027144515433365504-0000000001",
+        "txHash": "c743160e50e6ae464712c9eae406a71f16119580e005a561344ae51afb4ac359",
+        "ledger": 6320075,
+        "topics": [
+          "resolve",
+          "4"
+        ],
+        "value": [
+          "GB4HI4ZGK2MJ7VNTUBWMWKYUWQRCC3QB2VCUGVCUUJVX75SUT6ZB5LRE",
+          true
+        ]
+      }
+    }
+  },
+  "subscription": {
+    "planId": "2",
+    "subscriptionId": "2",
+    "amountPerCycle": "200000",
+    "feePerCycle": "5000",
+    "netPerCycle": "195000",
+    "intervalSecs": 5,
+    "cyclesPurchased": 3,
+    "planTxHash": "9cbce50a1983cdd745c48ad45df08dcd02fb485734c01932226fd6df903a3a47",
+    "planLedger": 6320077,
+    "subscribeTxHash": "c6e3d64baa688d77dde7134e75769fa12cb4839a68a39d6d628b7cf9f402deec",
+    "subscribeLedger": 6320078,
+    "chargeTxHash": "844c8e535c24af0c78c343106ddd275e80947b4626f0a1b2c22cf90e4d5ec1e6",
+    "chargeLedger": 6320080,
+    "cancelTxHash": "0279cadf5c5f40ae1a64f16a531116b7c66be5bb1f136a87daf46305176b3a8f",
+    "cancelLedger": 6320081,
+    "statusAfterSubscribe": "Active",
+    "statusAfterCharge": "Active",
+    "statusAfterCancel": "Cancelled",
+    "cyclesCharged": 2,
+    "refundOnCancel": "200000",
+    "heldBefore": "0",
+    "heldAfterSubscribe": "400000",
+    "heldAfterCharge": "200000",
+    "heldAfterCancel": "0",
+    "balances": {
+      "subscriberBefore": "10000000",
+      "subscriberAfterSubscribe": "9400000",
+      "subscriberAfterCancel": "9600000",
+      "merchantBefore": "2827500",
+      "merchantAfterSubscribe": "3022500",
+      "merchantAfterCharge": "3217500",
+      "treasuryBefore": "322500",
+      "treasuryAfterSubscribe": "327500",
+      "treasuryAfterCharge": "332500",
+      "treasuryAfterCancel": "332500"
+    },
+    "events": {
+      "subscribe": {
+        "id": "0027144528318259200-0000000003",
+        "txHash": "c6e3d64baa688d77dde7134e75769fa12cb4839a68a39d6d628b7cf9f402deec",
+        "ledger": 6320078,
+        "topics": [
+          "subscribe",
+          "2"
+        ],
+        "value": [
+          "2",
+          "GD4AMN2NI773HFX2EFBQO7XV7T37FODN3ACIPKY3SUQMZWVR55PLAOMK",
+          3
+        ]
+      },
+      "charge": {
+        "id": "0027144536908197888-0000000002",
+        "txHash": "844c8e535c24af0c78c343106ddd275e80947b4626f0a1b2c22cf90e4d5ec1e6",
+        "ledger": 6320080,
+        "topics": [
+          "charge",
+          "2"
+        ],
+        "value": [
+          2,
+          "200000"
+        ]
+      },
+      "cancel": {
+        "id": "0027144541203124224-0000000001",
+        "txHash": "0279cadf5c5f40ae1a64f16a531116b7c66be5bb1f136a87daf46305176b3a8f",
+        "ledger": 6320081,
+        "topics": [
+          "cancel",
+          "2"
+        ],
+        "value": [
+          "GD4AMN2NI773HFX2EFBQO7XV7T37FODN3ACIPKY3SUQMZWVR55PLAOMK",
+          "200000"
+        ]
+      }
+    }
+  },
+  "settlement": {
+    "windowId": "2",
+    "total": "750000",
+    "payee": "GANEXOT2ZRQ6PNMFEF3XYRO4XLO7VQPVU7GTKGYBRWIH2MCVIZJ27RRP",
+    "openTxHash": "7ba7d7cf019dc4a675292089730cb06f818dcc385fe89825f10053856d0e16cd",
+    "openLedger": 6320083,
+    "entryTxHash": "df7a02b409b07313732e72380c2e99ffd89aceab30274b5bd630b8956c8797c1",
+    "entryLedger": 6320084,
+    "closeTxHash": "b555d26f65af56ea3fb5004e5b9f11fe225f82e51857428b78d0e3ac44124e08",
+    "closeLedger": 6320085,
+    "fundTxHash": "b97fa30623f5979d76287106126b6dcd399d7cd4ab488e76701b2296a4e3174d",
+    "fundLedger": 6320086,
+    "executeTxHash": "a308c819545f0db9c273249e0334203d532c27c4f16a1acb7e187de21a272b99",
+    "executeLedger": 6320087,
+    "status": "Executed",
+    "payeeBefore": "7750000",
+    "payeeAfter": "8500000",
+    "poolBefore": "0",
+    "poolAfter": "0",
+    "executeEvent": {
+      "id": "0027144566972923904-0000000001",
+      "txHash": "a308c819545f0db9c273249e0334203d532c27c4f16a1acb7e187de21a272b99",
+      "ledger": 6320087,
+      "topics": [
+        "execute",
+        "2"
+      ],
+      "value": [
+        "GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL",
+        "750000"
+      ]
+    },
+    "duplicateExecuteRejected": {
+      "test": "duplicate settlement execution",
+      "rejected": true,
+      "error": "CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM.execute simulation failed: HostError: Error(Contract, #8)"
+    }
+  },
+  "verifiedAt": "2026-12-18T20:01:36.882Z"
+}

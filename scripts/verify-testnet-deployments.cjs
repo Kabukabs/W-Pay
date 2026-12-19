@@ -16,6 +16,7 @@
  * Run with the API's installed SDK:
  *   NODE_PATH=apps/api/node_modules node scripts/verify-testnet-deployments.cjs
  * Options:
+ *   --record <path>     deployment record to verify (default deployments/testnet.json)
  *   --json <path>       write a machine-readable record of the check
  *   --wasm-dir <path>   also compare each recorded hash with a WASM built from
  *                       the current source; any difference fails the check
@@ -343,7 +344,10 @@ async function verifyDeployments({
 
 async function main() {
   const wasmDir = arg("--wasm-dir") ? path.resolve(ROOT, arg("--wasm-dir")) : undefined;
-  const result = await verifyDeployments({ wasmDir });
+  const recordPath = arg("--record") ? path.resolve(ROOT, arg("--record")) : DEFAULT_RECORD_PATH;
+  const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
+  const result = await verifyDeployments({ record, wasmDir });
+  result.record = path.relative(ROOT, recordPath);
 
   const out = arg("--json");
   if (out) {

@@ -17,8 +17,8 @@ TypeScript SDK.
 The docs build into a static site with `pnpm docs:build` (`docs/dist/`) and are
 also linked from Swagger at `/v1/docs`.
 
-> **Deployment status (rechecked 2026-11-22): backend and frontends hosted,
-> contracts live on Testnet.** The API runs on Vercel at
+> **Deployment status (Testnet contracts re-verified 2026-12-18): backend and
+> frontends hosted, contracts live on Testnet.** The API runs on Vercel at
 > https://wpay-api-six.vercel.app on Neon Postgres and Upstash Redis. Seven
 > migrations were applied at that deployment; the repository now contains nine.
 > `0008_settlement_automation`, `0009_payment_links` and
@@ -41,9 +41,18 @@ also linked from Swagger at `/v1/docs`.
 > Lag is therefore minutes rather than hours
 > (GitHub can delay scheduled runs), but real-time behaviour still needs the
 > Compose/Kubernetes workers. There is no mainnet deployment and no external
-> audit. A separate isolated five-contract deployment on 2026-11-22 executed a
-> real invoice payment, settlement windows and automatic settlement on Testnet;
-> see [docs/TESTNET_VERIFICATION.md](docs/TESTNET_VERIFICATION.md). See
+> audit. The **current source-matched Testnet deployment** is
+> `deployments/testnet-2026-12-18.json`: all 16 contracts were rebuilt with
+> `rustc 1.100.1` and redeployed, and the fail-closed verifier confirmed the
+> built, recorded and on-chain WASM hashes match 16/16. Fresh lifecycle evidence
+> covers the refund net cap, partial/full refund statuses, merchant reactivation
+> event, escrow, subscription, settlement and memo-bound invoice confirmation
+> through a local API; see
+> [docs/TESTNET_VERIFICATION.md](docs/TESTNET_VERIFICATION.md). The hosted API and
+> database still use the original 2026-11-12 contract ids until the owner
+> updates `CONTRACT_*_ID` and redeploys. A separate isolated five-contract
+> deployment on 2026-11-22 executed a real invoice payment, settlement windows
+> and automatic settlement on Testnet. See
 > [DEPLOYMENTS.md](DEPLOYMENTS.md) for verified contract ids and transaction
 > hashes, [docs/VERCEL.md](docs/VERCEL.md) for hosting details and
 > [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the worker runbook.
@@ -153,14 +162,19 @@ The frontends are separate projects with root directories under `apps/`, so
 deploy them from the repository root with `VERCEL_PROJECT_ID` set (the API link
 lives in the root `.vercel/project.json`). Contracts are independent of Vercel:
 redeploying them needs `SOROBAN_SOURCE_SECRET` and
-`node scripts/deploy-testnet.cjs`, which resumes from
-`deployments/testnet.json` and skips contracts already recorded there.
+`node scripts/deploy-testnet.cjs --wasm-dir packages/contracts/target/wasm32v1-none/release`.
+The deploy script resumes from `DEPLOYMENTS_FILE` (default
+`deployments/testnet.json`), skips contracts whose on-chain hash matches the
+fresh artifact, and fails closed when a recorded contract runs different WASM.
+Use a new dated `DEPLOYMENTS_FILE` (for example
+`deployments/testnet-2026-12-18.json`) and update `CONTRACT_*_ID` on the hosted
+API when redeploying changed contracts.
 
 ## What is implemented
 
 | Area | State |
 | --- | --- |
-| 16 Soroban contracts | Implemented in Rust; 157 tests (155 behaviour + 2 resource benchmarks) were recorded on the last Rust run, while the current source contains 153 `#[test]` attributes and the suite was not re-run on 2026-12-04 (no Rust toolchain). Builds to `wasm32v1-none`; **all 16 deployed to Testnet** |
+| 16 Soroban contracts | Implemented in Rust; `cargo test` passed 165 tests on 2026-12-18 with `rustc 1.100.1`; `cargo fmt --check` and clippy pass. Builds to `wasm32v1-none`; **all 16 deployed to Testnet** in the 2026-12-18 source-matched record (`deployments/testnet-2026-12-18.json`), with built = recorded = on-chain WASM hashes |
 | REST API (NestJS) | Implemented and hosted on Vercel: auth with HttpOnly refresh cookies, CSRF headers, rotating tokens and per-account lockout, merchants, payments, invoices, escrows, refunds, subscriptions, settlements, treasury, webhooks, analytics, audit, health, metrics; 217 tests including real Postgres/Redis integration |
 | Database (Postgres + Prisma) | Schema, 10 migrations (including refresh-token families, indexer cursor, settlement automation, payment links and notification events), client, seed; transactions and rollbacks covered by integration tests; hosted on Neon with 7 migrations applied, 0008–0010 pending |
 | Indexer | Soroban RPC event ingestion with durable cursors, idempotent persistence, checkpoints, dead-letter retry with admin visibility, historical replay and consistency reporting, health/metrics, payment/refund/escrow/settlement projections — implemented; runs as a 15-minute GitHub Actions + daily Vercel cron catch-up, **not** as a 5-second worker |
@@ -182,6 +196,10 @@ See [ROADMAP.md](ROADMAP.md), [docs/ULTIMATE_GAP_ANALYSIS.md](docs/ULTIMATE_GAP_
 
 - **Testnet only.** No mainnet deployment, no real funds, no external audit.
   The Testnet deployer is a throwaway friendbot-funded key, not multisig.
+- The hosted API/Neon deployment still uses the original 2026-11-12 contract
+  ids and the pre-automation API build. The new 2026-12-18 contract ids must be
+  applied to the hosted `CONTRACT_*_ID` variables and the API redeployed before
+  hosted traffic uses the source-matched contracts.
 - The API and database are hosted on Vercel/Neon. The **webhook delivery
   worker and indexer** run as a Vercel daily cron plus a GitHub Actions
   catch-up every 15 minutes (`.github/workflows/maintenance.yml`), so
@@ -205,6 +223,15 @@ See [ROADMAP.md](ROADMAP.md), [docs/ULTIMATE_GAP_ANALYSIS.md](docs/ULTIMATE_GAP_
 - The historical Testnet payment (`db354f7f…e47d`) proves on-chain settlement and
   fee splitting. Its memo was `e2e-invoice`, so after invoice-number memo
   binding it no longer qualifies as an invoice-level confirmation replay.
+  The current source has fresh memo-bound evidence: invoice `2` paid with memo
+  `INV-20261218-D4AAED80` (`e3cc9930…cbaa`) and checkout-path payment `3` with
+  memo `INV-20261218-APIBIND` (`e1dee8c2…2dae`), which the local API confirmed
+  as `PAID`/`SETTLED` while rejecting a wrong-memo control with `400`; see
+  `deployments/testnet-2026-12-18-api-confirmation.json`.
+- The 2026-12-18 lifecycle run also recorded merchant reactivation, net-capped
+  partial/full/rejected refunds, escrow release/dispute/resolve, subscription
+  subscribe/charge/cancel and settlement create/execute on Testnet; evidence is
+  in `deployments/testnet-2026-12-18-lifecycle-e2e.json`.
 - A separate isolated five-contract run on 2026-11-22 created and paid invoice
   `2` (`e1df6666…e867`, payment `22f24058…37dd`, ledger `5871816`), verified the
   `invoice`/`payment`/`paid` events and the exact 250 bps balance split, then
@@ -326,9 +353,12 @@ Full instructions: [docs/INSTALL.md](docs/INSTALL.md).
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Contract tests | `pnpm contracts:test` | 157 passed, 0 failed (18 suites) recorded previously; **not re-run on 2026-12-04** because this environment has no Rust toolchain |
-| Contract WASM build | `pnpm contracts:build` | 16/16 artifacts, `wasm32v1-none`; deployment-time hashes are recorded in `deployments/*.json`. The 2026-11-30 rebuild differs for the three changed contracts (PaymentRouter, RefundManager, MerchantRegistry), so those on-chain instances still run the pre-fix code until redeployed. Not re-run on 2026-12-04 (no Rust toolchain), so deployed code is verified against the deployment records, not against a rebuild of the current source |
-| Testnet deployment | `node scripts/deploy-testnet.cjs` | 16 contracts, all upload/create txs `SUCCESS` (2026-11-12 deployment record) |
+| Contract tests | `pnpm contracts:test` | 165 passed, 0 failed on 2026-12-18 (`rustc 1.100.1`); `cargo fmt --check` and clippy pass |
+| Contract WASM build | `pnpm contracts:build` | 16/16 artifacts on 2026-12-18 with `rustc 1.100.1`, target `wasm32v1-none`; hashes, toolchain and source commit are in `deployments/testnet-2026-12-18.json` |
+| Testnet deployment (current source) | `DEPLOYMENTS_FILE=deployments/testnet-2026-12-18.json ... node scripts/deploy-testnet.cjs --wasm-dir ...` | 16 contracts rebuilt and redeployed 2026-12-18; all upload/create txs `SUCCESS`; verifier `--wasm-dir` matched built = recorded = on-chain hashes 16/16 |
+| Testnet lifecycle evidence | `node scripts/e2e-lifecycle-testnet.cjs` | Invoice memo payment, checkout memo payment, merchant reactivation event, net-cap partial/full/rejected refunds, escrow release/dispute/resolve, subscription subscribe/charge/cancel and settlement create/execute all recorded with tx hashes and state |
+| Testnet API memo confirmation | local API + scratch PostgreSQL 16/Redis 7 | `INV-20261218-APIBIND` confirmed `PAID`/`SETTLED` (`201`); wrong-memo control rejected `400` and stayed `OPEN`; repeat is idempotent |
+| Testnet deployment (historical 2026-11-12) | `node scripts/deploy-testnet.cjs` | 16 contracts, all upload/create txs `SUCCESS` (preserved historical record) |
 | Testnet E2E payment | `node scripts/e2e-testnet.cjs` | payment 1 `Settled`, balances and event verified |
 | Isolated Testnet deployment | five-contract deploy with `DEPLOYMENTS_FILE=deployments/testnet-invoice-deployments.json` | 5/5 upload/create `SUCCESS`; hashes matched the local build at deployment time (2026-11-22) |
 | Isolated invoice E2E | `node scripts/e2e-invoice-testnet.cjs` | invoice 2 `Paid`, payment 2 `Settled`; events and exact fee split verified; four negative cases rejected |
@@ -369,23 +399,23 @@ Full instructions: [docs/INSTALL.md](docs/INSTALL.md).
 | Migration set | fresh PostgreSQL 16 + `prisma migrate deploy` | 9/9 applied, 23 public tables; `prisma migrate diff --from-migrations` reports no schema drift (2026-12-04). Missing `migration_lock.toml` was restored so `migrate dev`/`diff` work |
 | Migration 0008 safety | populated pre-0008 database + raw 0008 SQL | all Payment/SettlementWindow/SettlementEntry rows preserved, new columns defaulted, FK and unique `batchKey` enforced (2026-12-04) |
 | Encrypted backup drill | `db-backup.sh` + `db-restore-drill.sh` with AES-256 | encrypted artifact checksum verified, decrypted, all 23 tables and 9 migrations restored, checksums matched (2026-12-04) |
-| Deployment verification | `pnpm verify:testnet` | 16/16 contract instances match the recorded WASM hashes; all 16 upload/create transactions succeed on Horizon (2026-12-04) |
+| Deployment verification | `pnpm verify:testnet` (current 2026-12-18 record + `--wasm-dir`) / `pnpm verify:testnet:original` | Current record: 16/16 built = recorded = on-chain WASM hashes (`deployments/testnet-2026-12-18-verification.json`); all upload/create txs `SUCCESS`. Original record: 16/16 recorded = on-chain (2026-12-04) |
 | Backup restore drill | `scripts/db-restore-drill.sh` | 2026-11-23: checksum and `pg_restore --list` TOC verified, all 21 public tables plus `_prisma_migrations` matched, 8 applied migrations matched after AES-256 decryption, 1s restore |
 | PostgreSQL URL regression tests | `pnpm test:scripts` | 9/9 passed: `schema=public` removed; `sslmode`, TLS files, encoded credentials and Neon URLs preserved; malformed input rejected without echoing secrets |
 | Production backup workflow | GitHub Actions `backup.yml` | **BLOCKED**: run 45158391099 failed at preflight (both secrets absent) and the drill failed on `schema`; the URL and `verify-backup` environment bugs are fixed, but no successful production run exists |
 | Backup retention | `BACKUP_RETENTION_DAYS=0 scripts/db-backup.sh` | prune path removed only `wpay-*.dump*` artifacts older than the cutoff |
 | Testnet resources | `pnpm measure:testnet` | recorded fee 82,589 stroops; simulated create 2,419,372 CPU, 83,770 stroops min resource fee, 1,840-byte assembled envelope |
 
-These results come from the commands above in this repository. The fresh
-2026-12-04 rows for migrations, migration 0008, the encrypted drill, the
-deployment verifier, typecheck/lint and the TypeScript suites were re-run in a
-container with PostgreSQL 16 and Redis 7 but no Rust toolchain; the hosted stack
-was checked read-only and was not redeployed. The hosted rows were run on
-2026-11-13 against the live URLs. Contract/Rust rows are the
-recorded 2026-11-13 evidence and were not re-run in the 2026-11-22 pass because
-no Rust toolchain was installed. The on-chain claim is limited to the recorded
-Testnet transactions in [`deployments/`](deployments); no mainnet behaviour is
-claimed.
+These results come from the commands above in this repository. On 2026-12-18
+the contract build, Rust tests, clippy, fmt and Testnet lifecycle run were
+executed with Rust 1.100.1; the deployment verifier matched the rebuilt
+artifacts 16/16. The earlier 2026-12-04 rows for migrations, migration 0008,
+the encrypted drill, the deployment verifier, typecheck/lint and the TypeScript
+suites were re-run in a container with PostgreSQL 16 and Redis 7 but no Rust
+toolchain; the hosted stack was checked read-only and was not redeployed. The
+hosted rows were run on 2026-11-13 against the live URLs. The on-chain claim is
+limited to the recorded Testnet transactions in [`deployments/`](deployments);
+no mainnet behaviour is claimed.
 
 ## Security
 

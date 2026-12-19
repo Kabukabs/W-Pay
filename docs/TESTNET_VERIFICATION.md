@@ -1,27 +1,36 @@
 # Testnet verification
 
-Last updated: 2026-11-23. This page records what has been checked on Stellar
+Last updated: 2026-12-18. This page records what has been checked on Stellar
 Testnet, the exact commands, and what remains unverified. Contract ids, WASM
-hashes and deployment transactions for the original 16-contract deployment are
-in [DEPLOYMENTS.md](../DEPLOYMENTS.md); the isolated five-contract run below has
-its own records in [`deployments/`](../deployments).
+hashes and deployment transactions for the current source-matched 16-contract
+deployment are in [`deployments/testnet-2026-12-18.json`](../deployments/testnet-2026-12-18.json)
+and [DEPLOYMENTS.md](../DEPLOYMENTS.md); the original 2026-11-12 and isolated
+2026-11-22 records are preserved as historical records.
 
 W-Pay is **Testnet only**. There is no mainnet deployment, no real funds and no
 external audit.
 
-> **2026-11-30 status:** the refund net-cap, payment-router refund status and
-> merchant reactivation event fixes exist only in source. The deployed Testnet
-> PaymentRouter, RefundManager and MerchantRegistry still run the earlier WASM;
-> the rebuilt artifacts do not match `deployments/testnet.json`. No deployment
-> transaction was sent, so the evidence below does not cover those changes. A
-> redeploy/upgrade is the owner's next step before relying on them on chain.
+> **2026-12-18 status — resolved for the new record:** the current source was
+> rebuilt with `rustc 1.100.1` / `cargo 1.100.1` for `wasm32v1-none`
+> (`8c6ce7a`) and the full 16-contract set was redeployed to Testnet in
+> [`deployments/testnet-2026-12-18.json`](../deployments/testnet-2026-12-18.json).
+> The fail-closed verifier matched all 16 recorded, on-chain and locally built
+> WASM hashes. Fresh lifecycle transactions, including the refund net cap,
+> partial/full refund statuses, merchant reactivation event, escrow,
+> subscription, settlement and memo-bound invoice confirmation, are recorded
+> below. The 2026-11-30 warning applied to the earlier 2026-11-12 and
+> 2026-11-22 records; those records were not modified and remain historical.
 
 ## Current status at a glance
 
 | Area | Status | Evidence |
 | --- | --- | --- |
-| Original 16 contracts | PASS (Testnet) | Upload/create txs `SUCCESS`; read-only RPC re-check; WASM hashes matched |
-| Isolated invoice + settlement contracts | PASS (Testnet) | Five contracts deployed 2026-11-22; WASM hashes matched the local build at deployment time (pre-2026-11-30 source) |
+| Current source-matched contracts (2026-12-18) | PASS (Testnet) | 16 contracts rebuilt and redeployed; built = on-chain = recorded WASM hash; 16/16 upload/create txs `SUCCESS` |
+| Changed contract behavior (2026-12-18) | PASS (Testnet) | Net-cap refund rejection, `PartiallyRefunded`/`Refunded` statuses, reactivation `approve` event |
+| Escrow, subscription, refund, settlement lifecycles (2026-12-18) | PASS (Testnet) | Recorded txs, ledgers, state and events in `deployments/testnet-2026-12-18-lifecycle-e2e.json` |
+| Invoice memo-binding confirmation (2026-12-18) | PASS (local API + Testnet) | `INV-20261218-APIBIND` confirmed `PAID`/`SETTLED`; wrong-memo control rejected `400` |
+| Original 16 contracts (2026-11-12, historical) | PASS (Testnet) | Upload/create txs `SUCCESS`; read-only RPC re-check; WASM hashes matched at that deployment |
+| Isolated invoice + settlement contracts (2026-11-22, historical) | PASS (Testnet) | Five contracts deployed 2026-11-22; WASM hashes matched the local build at deployment time (pre-2026-11-30 source) |
 | On-chain invoice payment | PASS (Testnet) | Invoice 2 created and paid; events and balance deltas verified |
 | Manual settlement windows | PASS (Testnet) | Windows 1 and 2 executed; underfunded and duplicate executions rejected |
 | Automatic settlement | PASS (Testnet, supervised) | API maintenance claimed payment, created and executed window 4 on chain |
@@ -30,6 +39,133 @@ external audit.
 | Hosted API running this code | BLOCKED | `/v1/admin/settlements/automation` returns `404` on the hosted deployment |
 | Production backup workflow | BLOCKED | `production` environment has no `DATABASE_URL`; last scheduled run failed |
 | Independent audit | BLOCKED | No external audit has been performed |
+
+## Source-matched rebuild and lifecycle verification (2026-12-18)
+
+### Rebuild and deploy
+
+- Source commit: `8c6ce7ab21ce816fbd0daa935bc65be9f49302b1`
+- Toolchain: `rustc 1.100.1 (20ddd0171 2026-11-25)`, `cargo 1.100.1 (3acc79c0c 2026-11-05)`, target `wasm32v1-none`
+- Build command: `pnpm contracts:build` — 16/16 artifacts built
+- Deployment record: [`deployments/testnet-2026-12-18.json`](../deployments/testnet-2026-12-18.json) (the 2026-11-12 and 2026-11-22 records were not modified)
+- Deployer: `GARP2YQFYRQG3EA5S7NB4QKFYVDE2XOIOYXF4APBI3DQFZU3WCXJFZDL` (new throwaway Friendbot-funded key; **not** multisig, **not** for production)
+- Deployed: 2026-12-18T19:46:11Z; every upload/create transaction returned `SUCCESS`
+
+The current toolchain rebuilds every contract artifact, so all 16 hashes differ
+from the historical records and the full 16-contract set was redeployed rather
+than only the three changed contracts. This makes the whole on-chain inventory
+prove equal to the current source.
+
+```bash
+NODE_PATH=apps/api/node_modules \
+DEPLOYMENTS_FILE=deployments/testnet-2026-12-18.json \
+SECRET_FILE=.env.testnet-lifecycle.local \
+node scripts/deploy-testnet.cjs --wasm-dir packages/contracts/target/wasm32v1-none/release
+
+# The package alias runs the same command (current source-matched record + local build):
+pnpm verify:testnet
+
+NODE_PATH=apps/api/node_modules node scripts/verify-testnet-deployments.cjs \
+  --record deployments/testnet-2026-12-18.json \
+  --wasm-dir packages/contracts/target/wasm32v1-none/release \
+  --json deployments/testnet-2026-12-18-verification.json
+```
+
+The verifier returned `verified 16/16 recorded contracts against testnet` at
+latest ledger `6319937`. For every contract the network passphrase matched on
+RPC and Horizon, the on-chain instance was a WASM contract, the recorded hash
+equalled the on-chain hash and the locally built `builtWasmSha256`, and the
+recorded upload and create transactions were found and successful. The dated
+record is [`deployments/testnet-2026-12-18-verification.json`](../deployments/testnet-2026-12-18-verification.json).
+
+| Contract | Contract id | WASM SHA-256 |
+| --- | --- | --- |
+| `paymentRouter` | `CBU35XWFFQFA654V5ZQ7FCBLX6R5ZX6L6MK4QFML4JVUSLUBBN2UASKA` | `86711fddd9664eaf83a8ff0ef6807b968879c483eed60235be5b70e6a2beda0f` |
+| `invoiceManager` | `CBD5R2DKUQ4M4ALY5SICBP7LEGYD3FSXCLOZZXEFCFUQNVKBVCFWHDUX` | `2778b96dcd4a4b52c290f844d4c1b54cf34ac9f7514e18ae5cf3fe56d3f0ee6c` |
+| `escrowManager` | `CDGZK7ZJNEHB3AACZAXNAGKYQVKQISZ5QBN7BWLGZ7IPPUGZMPMPNGRP` | `19fae2e325bc7f94036e2f7f7c91e4525edac6fb44fe3fd4beafb82f02342c64` |
+| `refundManager` | `CADFSCWGYVJFQOQWGWB76F4LH6O7N2VTFCZ4GGME3UGC6AIDFRMO6Q3S` | `85f1c47b81f0e1f29820e5e8927409150d7bb9513afc03cfad5dce75ccf359c9` |
+| `subscriptionManager` | `CCSPD4LV3JTYKIALHD2BONAFCX4OCVVG7FGHJ5JZPHRVORVYYU4DDOFX` | `58165289ca841eeeb3f1f5ebb8533f3a37cd01d2c15ddb2d4e432c423323e1a2` |
+| `settlementManager` | `CD7IDKOOPUV3JB6FH7ZXKGS4FS63R6GLYERRU3FZLDRY5G5WHVFQ2WZM` | `39e90d5414262200e0f71509bde0b410ae3b0149c6927b24992a0bd3adc639c1` |
+| `merchantRegistry` | `CA4YQUFEAZYSYLQADXNFUNGPSWMH3A5OZSZ65UD7JQQV3EB6VERDCMAT` | `7c47b7fbcb939c22baadf8e5a23a4a3f84a25c3c8132003fbac3ca4f20b9d647` |
+| `treasuryVault` | `CBNM3YSGK4APVETKBYTFVLPJXWVPWV6Y46L6WHEXPIFNWVKJU65QCBZX` | `21f93dbcbd61d28aa00fcec4d269c820ed27a2a5bf754a0622787b4ca01fa3e8` |
+| `feeManager` | `CC3NYXVF23O5WUUFHJRGPJOXL6LZCSIMLM5QF7PUSOA7OBESLDIZLFFS` | `25124f6da88b1479f56b1a7bb43a2aacd399c2ac9ee1faf5ae7be1208789c602` |
+| `configurationManager` | `CBRFEQI33C6THU6LEPRADT2S2PV53LCBCEM4AVPB42PQ3FDLSQJJHBVM` | `6f2e7660767ac0f2f97f8dec25c930209078f344cd1cb28c2a159fbe48fe43a7` |
+| `emergencyPause` | `CD3MPQY5K6OIL2NYOXULP3EZXG2WSGOBIHEWYZTQ6GLZKFOPLVJLYKTE` | `0858c3cfbea478332988c84149c74c727d7c6821582735a512e8f4852e927818` |
+| `roleManager` | `CCGACEEWFPEQLVY7WFIOQ6ZMNM5FZ4W2SAW3KPXORWZFJXZTQDPZ2WGO` | `41e97df17dd98a093f70aa0790bcce6bd882fb3e783ac13b30610dabddb4003c` |
+| `upgradeManager` | `CBXTJLVGKA6SETJUHA7WA2JDLR7D6LQGOAVUXYNUZMD6CBRWOCMPPF7T` | `27fb6206e46bb6b73ef4aab5d3ca620feedd48071056b442dfe967513aad22fc` |
+| `priceOracle` | `CBIXV3UWIC3SUHISNDMEIHBDZLIG475ASSLGBDSJRO2PPFKW3I2ISS75` | `490629d70b5ec11caf5fbefdb53fd47f94f8950da490cfd36d625c6c24929643` |
+| `governance` | `CCHVQRRHS3LPRERVNL6OADGFQDPDMGTF2C2DL7RPDULLW6YZRKKAAAS7` | `49643592d37c03316d455a774068ea1027ed8e053fc8ec92ff99d3a4a1998fed` |
+| `impactNft` | `CAXMT2RZT2FKKJDFLQZD34ABO4OBB3POB3W5FVA3S5FT2ONR2MH37VJD` | `7276bfecff381c43d4159b416076660133de19dde7c0a4a2807963e6b139c4e8` |
+
+Upload and create transaction hashes are in the deployment record and the
+verification JSON above; every one is on Horizon as `successful: true`.
+
+### Fresh lifecycle evidence
+
+Command (reproducible against the new record; uses the throwaway local key file
+which must never be committed):
+
+```bash
+NODE_PATH=apps/api/node_modules \
+DEPLOYMENTS_FILE=deployments/testnet-2026-12-18.json \
+SECRET_FILE=.env.testnet-lifecycle.local \
+EVIDENCE_FILE=deployments/testnet-2026-12-18-lifecycle-e2e.json \
+node scripts/e2e-lifecycle-testnet.cjs
+```
+
+Machine-readable evidence: [`deployments/testnet-2026-12-18-lifecycle-e2e.json`](../deployments/testnet-2026-12-18-lifecycle-e2e.json).
+All values below come from successful Testnet transactions, read-back state,
+reverted simulations or the local API response; no value is inferred.
+
+| Flow | Transaction / ledger | Observed result |
+| --- | --- | --- |
+| Merchant suspend | `7742bfae…7d93` | `Active` → `Suspended` |
+| Merchant reactivate (changed behavior) | `b1f7a488…9625` / `6320052` | Status `Active`; emitted `approve` topic with merchant `1` and caller `GARP2YQ…FZDL`, the event the indexer maps to `ACTIVE` |
+| Invoice create (memo `INV-20261218-D4AAED80`) | `641cf9bb…81f8` / `6320054` | Invoice `2` created for merchant `1`, `5,000,000` stroops |
+| Invoice payment with memo binding | `e3cc9930…cbaa` / `6320055` | Invoice `2` `Paid`, payment `2` `Settled`; `payment.memo` equals invoice number; fee `125,000`, net `4,875,000`; payer `-5,000,000`, merchant `+4,875,000`, treasury `+125,000` |
+| Checkout-path payment (direct `PaymentRouter.create_payment`) | `e1dee8c2…2dae` / `6320057` | Payment `3` `Settled` with memo `INV-20261218-APIBIND`; amount `2,500,000`, fee `62,500`, net `2,437,500` |
+| Refund above net cap (negative) | simulation only | Request for gross `5,000,000` rejected with `Error(Contract, #10)` (`LimitExceeded`); nothing submitted |
+| Refund partial approve (changed status) | request `84063670…6b1a`, approve `e3ed81dc…dae1` / `6320061` | Refund `4` `Approved`; payment `2` `PartiallyRefunded` with `refunded=1,000,000`; payer `+1,000,000`, merchant `-1,000,000`; router `refund` event matches |
+| Refund reject | request `078be952…3cdc`, reject `448887fc…9185` / `6320064` | Refund `5` `Rejected`; balances unchanged |
+| Refund above remaining net (negative) | simulation only | Request above `3,875,000` remaining rejected with `Error(Contract, #10)` |
+| Refund full net approve (changed status) | request `73f4e465…ccda`, approve `a5f425c4…264f` / `6320067` | Refund `6` `Approved`; payment `2` `Refunded` with `refunded=4,875,000`; merchant `-4,875,000` total, payer `+4,875,000` total, treasury fee `125,000` unchanged |
+| Escrow release | create `50d639a5…79ad`, release `92d16491…f492` / `6320070` | Escrow `3` `Released`; payer `-2,000,000`, payee `+2,000,000`, locked `2,000,000` → `0` |
+| Escrow dispute and resolve | create `2676e0b5…591b`, dispute `ca1f933f…074c`, resolve `c743160e…359` / `6320075` | Escrow `4` `Disputed` → `Released` to payee; payee `+1,500,000`, locked `0` |
+| Subscription subscribe, charge, cancel | plan `9cbce50a…3a47`, subscribe `c6e3d64b…deec`, charge `844c8e53…e1e6`, cancel `0279cadf…3a8f` / `6320081` | Plan `2`; subscription `2` `Active` → `Active` → `Cancelled`; `200,000` per cycle, fee `5,000`, net `195,000`; cycles charged `2`; cancel refunded `200,000`; held `0` → `400,000` → `200,000` → `0` |
+| Settlement window create/execute | open `7ba7d7cf…16cd`, entry `df7a02b4…97c1`, close `b555d26f…4e08`, fund `b97fa306…174d`, execute `a308c819…2b99` / `6320087` | Window `2` `Executed`; payee `+750,000`, pool `0`, `execute` event present; duplicate execution rejected in simulation with `Error(Contract, #8)` |
+
+Short hashes above are prefixes of the full 64-character hashes recorded in the
+JSON file.
+
+### API memo-binding confirmation (2026-12-18)
+
+A local API build (current `apps/api/dist`) was started against a fresh
+PostgreSQL 16 database with all migrations applied and Redis 7, configured with
+the 16 contract ids from the new record. Two off-chain invoices were seeded for
+merchant registry id `1`: `INV-20261218-APIBIND` with amount `2,500,000`, and a
+wrong-memo control `INV-20261218-APIBINDX` with the same merchant, token and
+amount.
+
+| Check | Result |
+| --- | --- |
+| `POST /v1/invoices/public/INV-20261218-APIBINDX/confirm` with tx `e1dee8c2…2dae` | `400 BAD_REQUEST` (`transaction does not contain a PaymentRouter payment with this invoice memo`); control invoice stayed `OPEN` |
+| `POST /v1/invoices/public/INV-20261218-APIBIND/confirm` with the same tx | `201`; invoice `PAID`, payment `SETTLED`, memo `INV-20261218-APIBIND`, `contractPaymentId=3`, `txHash=e1dee8c2…2dae` |
+| Repeat of the matching confirm | `201`; same `paymentId` and `txHash`, no duplicate payment row |
+| Database rows | Invoice `PAID`, payment `SETTLED` with `contractMerchantId=1`, `memo=INV-20261218-APIBIND`, fee `62,500`, net `2,437,500`, ledger `6320057` |
+
+Machine-readable record: [`deployments/testnet-2026-12-18-api-confirmation.json`](../deployments/testnet-2026-12-18-api-confirmation.json).
+This proves the memo-binding confirmation path end to end against Testnet for
+the current source. It is a local API and scratch database, not the hosted
+stack; the hosted API/Neon database are noted as stale below.
+
+### Boundary
+
+The 2026-12-18 deployment is a throwaway Testnet deployment. It does not
+change the hosted Vercel/Neon environment variables or database, which still
+reference the original 2026-11-12 contract ids and older API build until the
+owner updates `CONTRACT_*_ID` values from
+[`deployments/testnet-2026-12-18.json`](../deployments/testnet-2026-12-18.json)
+and redeploys. There is no mainnet deployment and no external audit.
 
 ## Isolated five-contract deployment (2026-11-22)
 
@@ -327,6 +463,10 @@ future CI execution without a funded-wallet secret.
 
 ## What is BLOCKED here
 
+- **Hosted API contract ids and redeploy:** the 2026-12-18 record is verified
+  on chain, but the hosted API/Neon deployment still needs `CONTRACT_*_ID`
+  values updated to the new record and the current API build redeployed (see
+  the hosted deployment notes above and in [DEPLOYMENTS.md](../DEPLOYMENTS.md)).
 - **Freighter workflow dispatch:** the available repository token lacks the
   Actions write scope (`403`), so `.github/workflows/freighter-e2e.yml` cannot
   be started from this workspace. The same real-extension suite was run locally

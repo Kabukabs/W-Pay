@@ -3,6 +3,13 @@
 Base URL: `${API_PUBLIC_URL}/v1` (local default `http://localhost:4000/v1`). Request
 and response bodies are JSON unless noted.
 
+The current source-matched Testnet contract ids (built = recorded = on-chain
+WASM hash) are in `deployments/testnet-2026-12-18.json`; configure them in
+`CONTRACT_*_ID` for the API. The hosted API still has the original 2026-11-12
+contract ids and older build until its environment is updated and redeployed.
+
+## Hosted status
+
 The hosted deployment has 7 migrations applied; migrations
 `0008_settlement_automation`, `0009_payment_links`,
 `0010_notification_events`, `0010_refresh_token_rotated_at`,
@@ -832,7 +839,7 @@ curl -s "$API/v1/assets?code=USDC"
 #### `POST /v1/subscriptions/plans`
 
 - **Auth:** Required; caller must have merchant access.
-- **Body:** [`CreatePlanSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `intervalSecs` (required, integer ≥ 60).
+- **Body:** [`CreatePlanSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`, at most `SUBSCRIPTION_MAX_PLAN_AMOUNT = 1000000000000000`), `intervalSecs` (required, integer 60–31536000).
 - **Success:** `201` — `SubscriptionPlanRecord & { "transaction": TransactionIntent | null }`. Requires an `ACTIVE` merchant; returns a create-plan intent when the merchant has a registry id, otherwise `transaction: null`. `planIdOnChain` is filled by the indexer.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`merchant is not active`).
 - **SDK:** [`api.subscriptions.createPlan`](../packages/sdk/src/api.ts).
@@ -868,6 +875,14 @@ curl -s "$API/v1/assets?code=USDC"
 - **Success:** `201` — `TransactionIntent` for the subscriber to cancel.
 - **Errors:** `404 NOT_FOUND`, `409 CONFLICT` (`only the subscriber can cancel`, `subscription has no on-chain id`, `unable to build cancellation`).
 - **SDK:** [`api.subscriptions.cancelIntent`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/subscriptions/:id/top-up`
+
+- **Auth:** Required (JWT bearer or API key); when a wallet is linked, it must match `subscriber`.
+- **Body:** [`TopUpSubscriptionSchema`](../packages/types/src/index.ts) — `cycles` (required, integer 1–120).
+- **Success:** `201` — `{ "subscription": SubscriptionRecord, "transaction": TransactionIntent }`. Adds `plan.amount * cycles` to `prepaid`; a `LAPSED` subscription returns to `ACTIVE` once prepaid covers the next cycle. Requires an active plan, active merchant and linked on-chain subscription id. The returned `top_up` intent must be signed and submitted by the subscriber; the indexer applies the `topup` event.
+- **Errors:** `400 VALIDATION_FAILED`, `404 NOT_FOUND` (`subscription not found`), `409 CONFLICT` (`only the subscriber can top up`, `cancelled subscriptions cannot be topped up`, `plan is not active`, `merchant is not active`, `subscription has no on-chain id`, `unable to build top-up`).
+- **SDK:** [`api.subscriptions.topUpIntent`](../packages/sdk/src/api.ts).
 
 ### Webhooks
 
@@ -1004,7 +1019,7 @@ must be treated as untrusted input.
 #### `POST /v1/settlements/batches`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks). Requires a linked `stellarAddress` on the principal.
-- **Body:** local `SettlementBatchSchema` in [`apps/api/src/modules/platform.ts`](../apps/api/src/modules/platform.ts) — `token` (required, contract id matching `/^C[A-Z2-7]{55}$/`), `periodStart` and `periodEnd` (required ISO datetime strings, `periodStart < periodEnd`), `entries` (required array 1–20 of `{ payee: /^G[A-Z2-7]{55}$/, amount: /^[1-9][0-9]*$/, merchantId?: string }`). Unique payees; positive amounts; when `merchantId` is present the merchant must exist and its `settlementAddress` must equal `payee`.
+- **Body:** local `SettlementBatchSchema` in [`apps/api/src/modules/platform.ts`](../apps/api/src/modules/platform.ts) — `token` (required, contract id matching `/^C[A-Z2-7]{55}$/`), `periodStart` and `periodEnd` (required ISO datetime strings; `periodStart < periodEnd`, `periodStart` not after current ledger time, and the period at most `SETTLEMENT_MAX_PERIOD_SECS = 7776000` seconds / 90 days), `entries` (required array 1–20 of `{ payee: /^G[A-Z2-7]{55}$/, amount: PositiveAmountSchema, merchantId?: string }`). Unique payees; positive i128 amounts with total within i128 range; when `merchantId` is present the merchant must exist and its `settlementAddress` must equal `payee`. The 20-entry cap matches `SettlementManager.MAX_ENTRIES`.
 - **Success:** `201` — `{ "window": SettlementWindowRecord, "intent": TransactionIntent }` where the window includes `id`, `token`, `periodStart`, `periodEnd`, `status`, `total`, `windowIdOnChain`, `txHash`, `createdAt`, `executedAt`, and `entries` (`payee`, `amount`, `merchantId`). The `intent` is `open_window` for the caller's wallet.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (missing wallet, invalid period, entry count, duplicate payee, payee mismatch, non-positive amount), `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found), `409 CONFLICT` (batch already exists for token and period).
 - **SDK:** [`api.settlements.createBatch`](../packages/sdk/src/api.ts) (typed `SettlementBatchCreatedResponse`).
@@ -1270,6 +1285,7 @@ curl -s "$API/v1/internal/maintenance" \
   required.
 - **Component schemas:** `openapi.ts` registers request inputs (`RegisterInput`,
   `LoginInput`, `CreatePaymentInput`, `CreateInvoiceInput`, `SubscribeInput`,
+  `TopUpSubscriptionInput`,
   `WithdrawInput`, `SettlementBatchInput`, webhook/API-key/refund/escrow inputs,
   …) and response records including `PaymentRecord`, `InvoiceRecord`,
   `PublicInvoiceRecord`, `PaymentLinkRecord`, `EscrowRecord`, `RefundRecord`,

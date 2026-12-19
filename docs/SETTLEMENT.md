@@ -7,7 +7,7 @@ Settlement has two layers in W-Pay. They are related but not the same operation:
    goes to the treasury. This happens when the payer signs and the network
    accepts the payment transaction.
 2. **Settlement windows.** `SettlementManager` executes a batched payout to
-   multiple payees (up to 20 entries through the API, 50 in the contract) from
+   multiple payees (up to 20 entries in both the API and the contract) from
    funds the contract holds. An operator opens a window, adds entries, closes it,
    and executes it.
 
@@ -26,8 +26,8 @@ Closed --execute--> Executed
 
 | Transition | Authorization | Preconditions |
 | --- | --- | --- |
-| `open_window` | `Operator` role | `period_start < period_end` |
-| `add_entry` | `Operator` role | Window is `Open`; positive amount; entry cap not reached |
+| `open_window` | `Operator` role | `period_start < period_end`; `period_start <= ledger time` (no future start); window span at most 90 days (`MAX_PERIOD_SECS = 7_776_000`) |
+| `add_entry` | `Operator` role | Window is `Open`; positive amount; payee not already present (`AlreadyExists`); entry count below `MAX_ENTRIES = 20` (`LimitExceeded`) |
 | `close_window` | `Operator` role | Window is `Open`; at least one entry |
 | `fund` | Any account (permissionless) | Positive amount; transfers into the contract pool |
 | `execute` | `Operator` role | Window is `Closed`; contract not paused; pool covers the full window |
@@ -36,7 +36,12 @@ Closed --execute--> Executed
 Invariants enforced by the contract:
 
 - Entries are immutable once the window is closed, so the payout list cannot
-  change between closing and execution.
+  change between closing and execution. A closed or executed window rejects
+  `add_entry` with `WindowClosed`.
+- Payees are unique within a window: `add_entry` rejects a duplicate payee with
+  `AlreadyExists` rather than merging or overpaying it.
+- The contract enforces the same 20-entry cap (`MAX_ENTRIES = 20`) and period
+  rules as the API so direct contract calls cannot bypass off-chain validation.
 - A window is all-or-nothing. If the pool cannot cover the total, `execute`
   reverts instead of paying some merchants first.
 - The pool is tracked per token and never pays more than it holds.
@@ -52,7 +57,7 @@ own merchants) and to operators; every other route below requires the
 
 | Step | Route | Notes |
 | --- | --- | --- |
-| 1. Create | `POST /v1/settlements/batches` | 1–20 entries; payees unique; positive amounts; an entry with `merchantId` must use that merchant's settlement address; duplicate `(token, period)` returns `409` |
+| 1. Create | `POST /v1/settlements/batches` | 1–20 entries; payees unique; positive i128 amounts with a total within i128 range; `periodStart < periodEnd`, `periodStart` not in the future and the window at most 90 days; an entry with `merchantId` must use that merchant's settlement address; duplicate `(token, period)` returns `409` |
 | 2. Open | `POST /v1/settlements/:id/intents` | Returns the `open_window` intent while `windowIdOnChain` is null |
 | 3. Link | `POST /v1/settlements/:id/link` | Records the on-chain window id if the indexer has not observed the open event yet; rejects reused ids |
 | 4. Populate and close | `POST /v1/settlements/:id/intents` | Returns one `add_entry` intent per payee (sorted by address) followed by `close_window` |
@@ -77,7 +82,7 @@ that catches up events also prepares and executes due batches.
 | --- | --- | --- |
 | `SETTLEMENT_AUTOMATION` | `off` | `off`, `prepare` (create batches only) or `execute` (also drive them on chain) |
 | `SETTLEMENT_HOLD_HOURS` | `24` | Minimum age of a settled payment before it can be claimed |
-| `SETTLEMENT_MAX_ENTRIES` | `20` | Payees per automatic batch (hard API/contract cap is 20/50) |
+| `SETTLEMENT_MAX_ENTRIES` | `20` | Payees per automatic batch (hard API/contract cap is 20) |
 | `SETTLEMENT_MAX_STEPS` | `5` | Soroban transactions per batch per worker run |
 | `SETTLEMENT_RETRY_MINUTES` | `30` | Base retry delay; doubles per failed attempt up to 24 hours |
 | `SETTLEMENT_DELAY_ALERT_MINUTES` | `120` | Age after which an unexecuted batch raises an in-app alert |

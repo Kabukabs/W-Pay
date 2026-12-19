@@ -52,8 +52,16 @@ export type {
   WebhookRecord,
 } from "./api";
 export type { NotificationRecord } from "@wpay/types";
-export { ApiError, HttpClient } from "./http";
-export type { ApiClientOptions, FetchLike, RequestOptions } from "./http";
+export { ApiError, HttpClient, parseRetryAfter } from "./http";
+export type {
+  ApiClientOptions,
+  ApiErrorMeta,
+  FetchLike,
+  RequestOptions,
+  RetryInfo,
+  RetryPolicy,
+  SleepLike,
+} from "./http";
 export { SorobanGateway, scv, transactionHashFromXdr } from "./soroban";
 export type {
   AwaitTransactionOptions,

@@ -312,9 +312,9 @@ review checklist; function names link to the source in
 | `settlement-manager` | `open_window`, `add_entry`, `close_window`, `fund`, `execute`, `cancel`, pause setters | Operator/Admin; payee and token validation |
 | `treasury-vault` | `deposit`, `withdraw`, `schedule_withdrawal`, `execute_withdrawal`, `cancel_withdrawal`, `set_threshold`, `execute_threshold_change`, `cancel_threshold_change`, pause setters | Admin; large withdrawals pass a fixed timelock; threshold increases are timelocked/cancellable and bounded by `MAX_THRESHOLD` (decreases immediate) |
 | `emergency-pause` | `register_target`, `unregister_target`, `pause_all`, `unpause_all`, `pause_target`, `unpause_target` | Pauser/Admin; each target must recognize the authority |
-| `upgrade-manager` | `propose`, `execute`, `consume_upgrade`, `upgrade_self`, `cancel` | Admin for propose/execute/upgrade_self/cancel; delay bounded to 1 hour–30 days; `consume_upgrade` requires the target contract address authorization and consumes a target/hash-bound approval |
-| `governance` | `add_member`, `remove_member`, `propose`, `vote`, `finalize`, `mark_executed`, `cancel` | Admin/member; quorum and voting period |
-| `configuration-manager` | `set` | Admin |
+| `upgrade-manager` | `propose`, `execute`, `upgrade_self`, `cancel` | Admin; delay bounded to 1 hour–30 days |
+| `governance` | `add_member`, `remove_member`, `propose`, `vote`, `finalize`, `mark_executed`, `cancel`, `set_voting_period`, `set_quorum` | Admin/member; bounded voting period/quorum, per-proposal quorum snapshot, `mark_executed` requires matching payload hash and emits `executed` |
+| `configuration-manager` | `set` | Admin; exact key/type/range validation, custom keys rejected without schema |
 | `price-oracle` | `set_price`, `set_max_age` | Admin/Oracle; freshness enforced on reads |
 | `impact-nft` | `mint`, `revoke` | Admin/Issuer |
 | `escrow-manager`, `refund-manager`, `subscription-manager` | lifecycle, dispute, resolve, approve/reject, charge/cancel, pause setters | role- and party-specific checks; escrow `create` requires `release_at` strictly in the future and within 365 days |
@@ -353,9 +353,10 @@ has to be configured and operated with multisig keys (see
   configurable delay within fixed bounds. Neither is a substitute for an
   external timelock on every admin action.
 - The governance contract implements member proposals and voting, but it is not
-  wired into the other contracts' authorization checks in this repository.
-  Treat cross-contract governance as unimplemented until an integration test and
-  deployment evidence exist.
+  wired into the other contracts' authorization checks in this repository. It
+  can bind an execution to the approved payload hash via `mark_executed`, but
+  cross-contract enforcement is still unimplemented until an integration test
+  and deployment evidence exist.
 
 ### Trust assumptions
 

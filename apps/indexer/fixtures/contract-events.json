@@ -234,6 +234,28 @@
       "value": "AAAAEAAAAAEAAAACAAAAEgAAAAHWXn7uiaL4hRB0GZlHoL0G63lQ3O8re8WBGTB8xT+5XAAAAAoAAAAAAAAAAAAAAAAAAAPo"
     },
     {
+      "id": "subscriptionManager.lapse",
+      "contract": "subscriptionManager",
+      "kind": "lapse",
+      "shape": "vec",
+      "topics": [
+        "AAAADwAAAAVsYXBzZQAAAA==",
+        "AAAABQAAAAAAAAAC"
+      ],
+      "value": "AAAAEAAAAAEAAAACAAAACgAAAAAAAAAAAAAAAAAAAAAAAAADAAAAAQ=="
+    },
+    {
+      "id": "subscriptionManager.topup",
+      "contract": "subscriptionManager",
+      "kind": "topup",
+      "shape": "vec",
+      "topics": [
+        "AAAADwAAAAV0b3B1cAAAAA==",
+        "AAAABQAAAAAAAAAC"
+      ],
+      "value": "AAAAEAAAAAEAAAADAAAAEgAAAAHWXn7uiaL4hRB0GZlHoL0G63lQ3O8re8WBGTB8xT+5XAAAAAMAAAABAAAACgAAAAAAAAAAAAAAAAAAA+g="
+    },
+    {
       "id": "settlementManager.open",
       "contract": "settlementManager",
       "kind": "open",

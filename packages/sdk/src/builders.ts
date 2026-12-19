@@ -203,6 +203,19 @@ export const calls = {
     };
   },
 
+  /** SubscriptionManager.top_up(subscriber, subscription_id, cycles) */
+  topUpSubscription(
+    subscriber: string,
+    subscriptionId: bigint | number,
+    cycles: number,
+  ): ContractCall {
+    return {
+      contract: "subscriptionManager",
+      method: "top_up",
+      args: [scv.address(subscriber), scv.u64(subscriptionId), scv.u32(cycles)],
+    };
+  },
+
   /** MerchantRegistry.update_settlement(owner, merchant_id, settlement) */
   updateMerchantSettlement(
     owner: string,

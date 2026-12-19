@@ -19,6 +19,7 @@ import {
   escrowReleaseAtError,
   RequestRefundSchema,
   SubscribeSchema,
+  TopUpSubscriptionSchema,
   type CreateEscrowInput,
   type EscrowAction,
   type EscrowParticipantRole,
@@ -27,6 +28,7 @@ import {
   type RefundRecord,
   type RequestRefundInput,
   type SubscribeInput,
+  type TopUpSubscriptionInput,
   type SubscriptionPlanRecord,
   type SubscriptionRecord,
   type TransactionIntent,
@@ -973,6 +975,47 @@ export class SubscriptionsService {
     await this.audit.record(user, "subscription.cancel_requested", "Subscription", id, {});
     return intent;
   }
+
+  async topUp(
+    user: AuthUser,
+    id: string,
+    input: TopUpSubscriptionInput,
+  ): Promise<{ subscription: SubscriptionRecord; transaction: TransactionIntent }> {
+    const row = await this.prisma.subscription.findUnique({
+      where: { id },
+      include: { plan: { include: { merchant: true } } },
+    });
+    if (!row) throw new NotFoundException("subscription not found");
+    if (user.stellarAddress && user.stellarAddress !== row.subscriber) {
+      throw new ConflictException("only the subscriber can top up");
+    }
+    if (row.status === "CANCELLED") {
+      throw new ConflictException("cancelled subscriptions cannot be topped up");
+    }
+    if (!row.plan.active) throw new ConflictException("plan is not active");
+    if (row.plan.merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
+    if (!row.contractSubId) throw new ConflictException("subscription has no on-chain id");
+    const intent = await this.soroban.topUpSubscriptionIntent(
+      row.subscriber,
+      row.contractSubId,
+      input.cycles,
+    );
+    if (!intent) throw new ConflictException("unable to build top-up");
+    const prepaid = row.prepaid + row.plan.amount * BigInt(input.cycles);
+    const updated = await this.prisma.subscription.update({
+      where: { id },
+      data: {
+        prepaid,
+        status:
+          row.status === "LAPSED" && prepaid >= row.plan.amount ? "ACTIVE" : row.status,
+      },
+    });
+    await this.audit.record(user, "subscription.top_up_requested", "Subscription", id, {
+      cycles: input.cycles,
+      prepaid: prepaid.toString(),
+    });
+    return { subscription: toSubscription(updated), transaction: intent };
+  }
 }
 
 @ApiTags("subscriptions")
@@ -1026,6 +1069,16 @@ export class SubscriptionsController {
   @Post(":id/cancel")
   cancel(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.subscriptions.cancelIntent(user, id);
+  }
+
+  @ApiRoute({"summary":"Top up a subscription","description":"Adds prepaid cycles and returns the wallet transaction intent. A lapsed subscription reactivates when prepaid covers the next cycle.","params":[{"name":"id","description":"Resource identifier"}],"body":"TopUpSubscriptionInput","status":201,"response":"TopUpSubscriptionResponse","errors":[400,404,409,503]})
+  @Post(":id/top-up")
+  topUp(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body(new ZodPipe(TopUpSubscriptionSchema)) input: TopUpSubscriptionInput,
+  ) {
+    return this.subscriptions.topUp(user, id, input);
   }
 }
 

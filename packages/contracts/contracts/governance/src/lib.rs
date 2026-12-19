@@ -4,6 +4,26 @@
 //! fixed electorate of members, one vote per member per proposal, an absolute
 //! quorum on yes votes and a strict majority over no votes.
 //!
+//! Parameters and semantics:
+//! * `voting_period_secs` is bounded to
+//!   `MIN_VOTING_PERIOD_SECS..=MAX_VOTING_PERIOD_SECS` (1 minute to 30 days).
+//!   Admins can update it through `set_voting_period`; the new value applies to
+//!   proposals created afterwards.
+//! * `quorum` is an absolute count of yes votes in `1..=MAX_MEMBERS`. It is
+//!   snapshotted into each proposal at `propose` time, so a later `set_quorum`
+//!   only affects future proposals. A quorum greater than the current member
+//!   count produces proposals that cannot pass (they finalize as `Rejected`);
+//!   admins must keep quorum achievable relative to membership.
+//! * Membership is live for voting eligibility: a removed member cannot cast
+//!   new votes. Votes already cast before removal remain counted toward the
+//!   proposal's totals.
+//! * Proposal `payload` is a 32-byte commitment to the exact action being
+//!   approved (for upgrades, the `UpgradeManager` wasm hash; for parameter
+//!   changes, a deterministic hash of the target contract, entry point and
+//!   arguments). `mark_executed` requires the admin to supply the executed
+//!   action hash, rejects any mismatch with `payload`, and emits an audit
+//!   `executed` event.
+//!
 //! Security assumptions:
 //! * Membership is admin-managed and capped at [`MAX_MEMBERS`]; the electorate
 //!   is defined on-chain and cannot be inflated by an attacker holding tokens.
@@ -11,9 +31,11 @@
 //! * Voting closes strictly after `voting_ends`; `finalize` cannot run before
 //!   that, and cannot run twice.
 //! * A passed proposal only becomes `Executed` through an explicit admin call to
-//!   `mark_executed`. Execution itself is out of scope (a timelock or the
-//!   `UpgradeManager` performs it), so the governance contract never moves funds
-//!   or installs code by itself.
+//!   `mark_executed` carrying the matching action hash. Execution itself is out
+//!   of scope (a timelock or the `UpgradeManager` performs it), so the
+//!   governance contract never moves funds or installs code by itself.
+//! * Governance is combined with, not a replacement for, the `UpgradeManager`
+//!   delay: a passed upgrade proposal must still go through `UpgradeManager`.
 
 #![no_std]
 // Events::publish is deprecated in SDK 29, but its tuple topics and data are
@@ -27,6 +49,9 @@ use wpay_common::{access, Error, Role};
 
 pub const MAX_MEMBERS: u32 = 100;
 pub const MAX_DESCRIPTION_LEN: u32 = 256;
+pub const MIN_VOTING_PERIOD_SECS: u64 = 60;
+pub const MAX_VOTING_PERIOD_SECS: u64 = 30 * 86_400;
+pub const MIN_QUORUM: u32 = 1;
 
 #[contracttype]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +72,7 @@ pub struct Proposal {
     pub description: String,
     pub created_at: u64,
     pub voting_ends: u64,
+    pub quorum: u32,
     pub for_votes: u32,
     pub against_votes: u32,
     pub status: ProposalStatus,
@@ -76,9 +102,8 @@ impl Governance {
         quorum: u32,
     ) -> Result<(), Error> {
         access::init_admin(&env, &admin)?;
-        if voting_period_secs == 0 || quorum == 0 {
-            return Err(Error::InvalidInput);
-        }
+        validate_voting_period(voting_period_secs)?;
+        validate_quorum(quorum)?;
         env.storage()
             .instance()
             .set(&DataKey::VotingPeriod, &voting_period_secs);
@@ -87,6 +112,34 @@ impl Governance {
         env.storage()
             .persistent()
             .set(&DataKey::Members, &Vec::<Address>::new(&env));
+        Ok(())
+    }
+
+    /// Updates the voting period for proposals created afterwards. Admin only.
+    pub fn set_voting_period(
+        env: Env,
+        caller: Address,
+        voting_period_secs: u64,
+    ) -> Result<(), Error> {
+        caller.require_auth();
+        access::require_role(&env, Role::Admin, &caller)?;
+        validate_voting_period(voting_period_secs)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::VotingPeriod, &voting_period_secs);
+        env.events()
+            .publish((symbol_short!("vperiod"),), (caller, voting_period_secs));
+        Ok(())
+    }
+
+    /// Updates the absolute quorum for proposals created afterwards. Admin only.
+    pub fn set_quorum(env: Env, caller: Address, quorum: u32) -> Result<(), Error> {
+        caller.require_auth();
+        access::require_role(&env, Role::Admin, &caller)?;
+        validate_quorum(quorum)?;
+        env.storage().instance().set(&DataKey::Quorum, &quorum);
+        env.events()
+            .publish((symbol_short!("quorum"),), (caller, quorum));
         Ok(())
     }
 
@@ -155,13 +208,16 @@ impl Governance {
         }
         let id: u64 = env.storage().instance().get(&DataKey::NextId).unwrap_or(1);
         let voting_period = Self::voting_period(env.clone());
+        let now = env.ledger().timestamp();
+        let voting_ends = now.checked_add(voting_period).ok_or(Error::InvalidInput)?;
         let proposal = Proposal {
             id,
             proposer: proposer.clone(),
             payload,
             description,
-            created_at: env.ledger().timestamp(),
-            voting_ends: env.ledger().timestamp() + voting_period,
+            created_at: now,
+            voting_ends,
+            quorum: Self::quorum(env.clone()),
             for_votes: 0,
             against_votes: 0,
             status: ProposalStatus::Active,
@@ -217,7 +273,7 @@ impl Governance {
         if env.ledger().timestamp() < proposal.voting_ends {
             return Err(Error::InvalidState);
         }
-        let quorum = Self::quorum(env.clone());
+        let quorum = proposal.quorum;
         proposal.status =
             if proposal.for_votes >= quorum && proposal.for_votes > proposal.against_votes {
                 ProposalStatus::Passed
@@ -232,19 +288,32 @@ impl Governance {
         Ok(proposal.status)
     }
 
-    /// Marks a passed proposal as executed, after the corresponding action has
-    /// been carried out elsewhere.
-    pub fn mark_executed(env: Env, caller: Address, proposal_id: u64) -> Result<(), Error> {
+    /// Marks a passed proposal as executed. The caller must supply the hash of
+    /// the action that was carried out; it must equal the proposal's approved
+    /// payload. Emits an `executed` event recording the caller and hash.
+    pub fn mark_executed(
+        env: Env,
+        caller: Address,
+        proposal_id: u64,
+        executed_action_hash: BytesN<32>,
+    ) -> Result<(), Error> {
         caller.require_auth();
         access::require_role(&env, Role::Admin, &caller)?;
         let mut proposal = Self::get(env.clone(), proposal_id)?;
         if proposal.status != ProposalStatus::Passed {
             return Err(Error::InvalidState);
         }
+        if executed_action_hash != proposal.payload {
+            return Err(Error::InvalidInput);
+        }
         proposal.status = ProposalStatus::Executed;
         env.storage()
             .persistent()
             .set(&DataKey::Proposal(proposal_id), &proposal);
+        env.events().publish(
+            (symbol_short!("executed"), proposal_id),
+            (caller, executed_action_hash),
+        );
         Ok(())
     }
 
@@ -351,6 +420,20 @@ impl Governance {
         }
         Ok(())
     }
+}
+
+fn validate_voting_period(voting_period_secs: u64) -> Result<(), Error> {
+    if !(MIN_VOTING_PERIOD_SECS..=MAX_VOTING_PERIOD_SECS).contains(&voting_period_secs) {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
+}
+
+fn validate_quorum(quorum: u32) -> Result<(), Error> {
+    if !(MIN_QUORUM..=MAX_MEMBERS).contains(&quorum) {
+        return Err(Error::InvalidInput);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
