@@ -992,11 +992,12 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     });
     created.payments.push(payment.id);
 
+    const retryHash = randomBytes(32).toString("hex");
     const failure = await prisma.indexerFailure.create({
       data: {
         contractId: "C_RETRY",
         eventIndex: `${run}-retry`,
-        txHash: "e".repeat(64),
+        txHash: retryHash,
         ledger: 700,
         kind: "settle",
         reason: "projection could not match a unique local record",
@@ -1008,7 +1009,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
           token: "native",
           amount: "2500",
           fee: "62",
-          txHash: "e".repeat(64),
+          txHash: retryHash,
           ledger: 700,
         },
       },
@@ -1228,14 +1229,7 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     expect(second.fromLedger).toBe(205);
   });
 
-  it("replays history from an earlier ledger without duplicating events", async () => {
-    const contractId = StrKey.encodeContract(randomBytes(32));
-    created.checkpoints.push(contractId);
-    await prisma.indexerCheckpoint.create({
-      data: { contractId, lastLedger: 500, cursor: "old-cursor" },
-    });
-
-    it("skips an archived event during replay without recreating a projection", async () => {
+  it("skips an archived event during replay without recreating a projection", async () => {
       const contractId = StrKey.encodeContract(randomBytes(32));
       created.checkpoints.push(contractId);
       const event = {
@@ -1296,6 +1290,13 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
       const consistency = await indexer.consistency();
       expect(consistency.events.total).toBeGreaterThanOrEqual(1);
       expect(consistency.events.byKind.unknown).toBeGreaterThanOrEqual(1);
+  });
+
+  it("replays history from an earlier ledger without duplicating events", async () => {
+    const contractId = StrKey.encodeContract(randomBytes(32));
+    created.checkpoints.push(contractId);
+    await prisma.indexerCheckpoint.create({
+      data: { contractId, lastLedger: 500, cursor: "old-cursor" },
     });
     const event = {
       id: "replay-event-1",

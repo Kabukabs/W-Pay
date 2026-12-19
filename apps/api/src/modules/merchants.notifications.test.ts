@@ -222,3 +222,51 @@ describe("MerchantsService status notifications", () => {
     expect(audit.record).toHaveBeenCalledWith(USER, "merchant.suspended", "Merchant", "m_1", {});
   });
 });
+
+describe("MerchantsService additional lifecycle coverage", () => {
+  it("reads visible merchants, rejects invalid status transitions, and enforces registry requirements", async () => {
+    const access = build();
+    await expect(access.service.get(USER, "m_1")).resolves.toMatchObject({ id: "m_1" });
+    await expect(
+      access.service.get({ ...USER, id: "someone_else" }, "m_1"),
+    ).rejects.toThrow();
+
+    const closed = build(row({ status: "CLOSED" }));
+    await expect(closed.service.setStatus(USER, "m_1", "ACTIVE")).rejects.toThrow();
+    const pending = build(row({ status: "PENDING" }));
+    await expect(pending.service.setStatus(USER, "m_1", "SUSPENDED")).rejects.toThrow();
+
+    const approved = build(row({ status: "PENDING" }));
+    await expect(approved.service.setStatus(USER, "m_1", "ACTIVE")).resolves.toMatchObject({
+      transaction: INTENT,
+    });
+    expect(approved.soroban.approveMerchantIntent).toHaveBeenCalled();
+
+    const reactivated = build(row({ status: "SUSPENDED" }));
+    await expect(reactivated.service.setStatus(USER, "m_1", "ACTIVE")).resolves.toMatchObject({
+      transaction: INTENT,
+    });
+    expect(reactivated.soroban.reactivateMerchantIntent).toHaveBeenCalled();
+
+    const unlinked = build(row({ registryId: null }));
+    await expect(
+      unlinked.service.settlementIntent(USER, "m_1", { settlementAddress: OWNER }),
+    ).rejects.toThrow(/not registered on chain/);
+
+    const missing = build();
+    missing.prisma.merchant.findUnique.mockResolvedValueOnce(null);
+    await expect(missing.service.settlementIntent(USER, "missing", { settlementAddress: OWNER }))
+      .rejects.toThrow(/merchant not found/);
+  });
+
+  it("delegates the effective fee controller route", async () => {
+    const { MerchantsController } = await import("./merchants");
+    const service = { effectiveFee: vi.fn(async () => ({ feeBps: 250, source: "database_fallback" })) };
+    const controller = new MerchantsController(service as never);
+    await expect(controller.effectiveFee(USER, "m_1")).resolves.toEqual({
+      feeBps: 250,
+      source: "database_fallback",
+    });
+    expect(service.effectiveFee).toHaveBeenCalledWith(USER, "m_1");
+  });
+});

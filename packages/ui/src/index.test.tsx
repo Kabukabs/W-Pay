@@ -3,7 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 const mockState = vi.hoisted(() => {
   const focus = vi.fn();
   const refs: Record<string, { focus: typeof focus }> = {};
-  return { focus, refs };
+  return {
+    focus,
+    refs,
+    states: [] as unknown[],
+    setters: [] as Array<ReturnType<typeof vi.fn>>,
+    effects: [] as Array<() => void>,
+  };
 });
 
 vi.mock("react", async (importOriginal) => {
@@ -11,12 +17,38 @@ vi.mock("react", async (importOriginal) => {
   return {
     ...actual,
     useId: () => "generated-id",
-    useRef: () => ({ current: mockState.refs }),
+    useRef: (initial?: unknown) =>
+      initial && typeof initial === "object"
+        ? { current: mockState.refs }
+        : { current: initial },
+    useState: (initial: unknown) => {
+      const value = mockState.states.length > 0 ? mockState.states.shift() : initial;
+      const setter = vi.fn();
+      mockState.setters.push(setter);
+      return [value, setter];
+    },
+    useEffect: (effect: () => void) => {
+      mockState.effects.push(effect);
+    },
   };
 });
 
+function withState<T>(states: unknown[], render: () => T): T {
+  mockState.states.length = 0;
+  mockState.states.push(...states);
+  mockState.setters.length = 0;
+  mockState.effects.length = 0;
+  try {
+    return render();
+  } finally {
+    mockState.states.length = 0;
+  }
+}
+
 import { createElement } from "react";
 import {
+  AccountPasswordChange,
+  AccountRecovery,
   Alert,
   AssetSummary,
   Badge,
@@ -26,6 +58,7 @@ import {
   EmptyState,
   Field,
   Input,
+  NotificationInbox,
   PageHeader,
   PaginationControls,
   Select,
@@ -41,6 +74,36 @@ type ElementLike = { props: Record<string, any>; type?: unknown };
 
 function element(value: unknown): ElementLike {
   return value as ElementLike;
+}
+
+function findAll(
+  value: unknown,
+  predicate: (value: ElementLike) => boolean,
+  found: ElementLike[] = [],
+): ElementLike[] {
+  if (Array.isArray(value)) {
+    for (const entry of value) findAll(entry, predicate, found);
+  } else if (value && typeof value === "object") {
+    const current = value as ElementLike;
+    if (current.props) {
+      if (predicate(current)) found.push(current);
+      findAll(current.props.children, predicate, found);
+    }
+  }
+  return found;
+}
+
+function textOf(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(textOf).join("");
+  if (value && typeof value === "object" && "props" in value) {
+    return textOf((value as ElementLike).props?.children);
+  }
+  return "";
+}
+
+async function flush(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 describe("Tabs", () => {
@@ -163,19 +226,29 @@ describe("shared primitives", () => {
     expect(input.type).toBe("input");
     input.props.onChange({ target: { value: "next" } });
 
-    const textarea = element(Textarea({ value: "note", onChange: vi.fn() }));
+    const onTextareaChange = vi.fn();
+    const textarea = element(Textarea({ value: "note", onChange: onTextareaChange }));
     expect(textarea.props.rows).toBe(3);
+    textarea.props.onChange({ target: { value: "updated" } });
+    expect(onTextareaChange).toHaveBeenCalledWith("updated");
 
+    const onSelectChange = vi.fn();
     const select = element(
       Select({
         value: "xlm",
-        onChange: vi.fn(),
+        onChange: onSelectChange,
         options: [{ value: "xlm", label: "Stellar" }],
         ariaLabel: "Asset",
       }),
     );
     expect(select.type).toBe("select");
     expect(select.props["aria-label"]).toBe("Asset");
+    select.props.onChange({ target: { value: "usdc" } });
+    expect(onSelectChange).toHaveBeenCalledWith("usdc");
+
+    const minimalField = Field({ label: "Name", children: "Plain control" });
+    const minimalChildren = element(minimalField).props.children as unknown[];
+    expect(minimalChildren).toEqual([expect.any(Object), "Plain control", null, null]);
 
     expect(element(Badge({ children: "Warn", tone: "warning" })).props.className).toBe(
       "wp-badge wp-badge-warning",
@@ -224,6 +297,34 @@ describe("shared primitives", () => {
       }),
     );
     expect(knownAsset.props.title).toBeUndefined();
+
+    const unverifiedAsset = element(
+      AssetSummary({
+        asset: {
+          token: "G".padEnd(56, "A"),
+          code: "USDC",
+          issuer: null,
+          network: "testnet",
+          verified: false,
+        },
+      }),
+    );
+    expect(unverifiedAsset.props.title).toContain("not verified");
+
+    const unknownWithoutMetadataState = element(
+      AssetSummary({
+        asset: {
+          token: "",
+          code: null,
+          issuer: null,
+          network: "mainnet",
+          verified: false,
+        },
+      }),
+    );
+    expect(unknownWithoutMetadataState.props.title).toBe(
+      "Unverified asset: this token is not in the W-Pay asset registry.",
+    );
   });
 
   it("hides pagination when empty and renders loading states when requested", () => {
@@ -246,5 +347,321 @@ describe("shared primitives", () => {
       }),
     );
     expect(loading.props.role).toBe("region");
+
+    const loadingState = element(
+      PaginationControls({
+        itemCount: 0,
+        hasMore: false,
+        loading: true,
+        onLoadMore: vi.fn(),
+      }),
+    );
+    const loadingStatus = findAll(
+      loadingState,
+      (node) => node.props.role === "status",
+    )[0];
+    expect(loadingStatus?.props.children).toBe("Loading…");
+
+    const single = element(
+      PaginationControls({
+        itemCount: 1,
+        hasMore: false,
+        endLabel: "That is all",
+        onLoadMore: vi.fn(),
+      }),
+    );
+    const singleStatus = findAll(single, (node) => node.props.role === "status")[0];
+    expect(singleStatus?.props.children).toBe("Showing 1 item");
+    expect(findAll(single, (node) => node.props.children === "That is all")).toHaveLength(1);
+
+    const errorWithoutRetry = element(
+      PaginationControls({
+        itemCount: 0,
+        hasMore: false,
+        error: "Boom",
+        onLoadMore: vi.fn(),
+      }),
+    );
+    expect(errorWithoutRetry.props.role).toBe("region");
+    const retryButton = findAll(errorWithoutRetry, (node) => node.props.children === "Retry");
+    expect(retryButton).toHaveLength(0);
+  });
+});
+
+describe("account recovery and password change", () => {
+  const recoveryProps = () => ({
+    onRequestPasswordReset: vi.fn().mockResolvedValue(undefined),
+    onRequestEmailVerification: vi.fn().mockResolvedValue(undefined),
+    onResetPassword: vi.fn().mockResolvedValue(undefined),
+    onVerifyEmail: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it("renders closed mode and switches into request modes", () => {
+    const props = recoveryProps();
+    const closed = element(withState([], () => AccountRecovery(props)));
+    expect(closed.type).toBe("div");
+    const forgot = findAll(closed, (node) => node.props.children === "Forgot password?")[0];
+    const resend = findAll(closed, (node) => node.props.children === "Resend verification email")[0];
+    forgot?.props.onClick();
+    resend?.props.onClick();
+    expect(mockState.setters.length).toBeGreaterThan(0);
+  });
+
+  it("submits password reset and verification requests", async () => {
+    const props = recoveryProps();
+    const resetMode = element(
+      withState(
+        ["request-reset", "owner@example.com", "", "", "", false, "old", null],
+        () => AccountRecovery(props),
+      ),
+    );
+    expect(findAll(resetMode, (node) => node.props.tone === "error")).toHaveLength(1);
+    const resetForm = findAll(resetMode, (node) => node.type === "form")[0];
+    await resetForm?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(props.onRequestPasswordReset).toHaveBeenCalledWith("owner@example.com");
+
+    const verifyMode = element(
+      withState(
+        ["request-verification", "owner@example.com", "", "", "", false, null, "sent"],
+        () => AccountRecovery(props),
+      ),
+    );
+    expect(findAll(verifyMode, (node) => node.props.tone === "success")).toHaveLength(1);
+    const verifyForm = findAll(verifyMode, (node) => node.type === "form")[0];
+    await verifyForm?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(props.onRequestEmailVerification).toHaveBeenCalledWith("owner@example.com");
+
+    const failingProps = recoveryProps();
+    failingProps.onRequestPasswordReset.mockRejectedValue(new Error("rate limited"));
+    const failing = element(
+      withState(
+        ["request-reset", "owner@example.com", "", "", "", false, null, null],
+        () => AccountRecovery(failingProps),
+      ),
+    );
+    const failingForm = findAll(failing, (node) => node.type === "form")[0];
+    await failingForm?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(failingProps.onRequestPasswordReset).toHaveBeenCalled();
+  });
+
+  it("validates and submits password resets", async () => {
+    const props = recoveryProps();
+    const mismatch = element(
+      withState(
+        ["reset", "", "reset-token", "new-password", "different-password", false, null, null],
+        () => AccountRecovery(props),
+      ),
+    );
+    const mismatchForm = findAll(mismatch, (node) => node.type === "form")[0];
+    await mismatchForm?.props.onSubmit({ preventDefault: vi.fn() });
+    expect(props.onResetPassword).not.toHaveBeenCalled();
+    expect(mockState.setters.length).toBeGreaterThan(0);
+
+    const matching = element(
+      withState(
+        ["reset", "", "reset-token", "new-password", "new-password", false, null, null],
+        () => AccountRecovery(props),
+      ),
+    );
+    const matchingForm = findAll(matching, (node) => node.type === "form")[0];
+    await matchingForm?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(props.onResetPassword).toHaveBeenCalledWith("reset-token", "new-password");
+
+    const failingProps = recoveryProps();
+    failingProps.onResetPassword.mockRejectedValue(new Error("expired token"));
+    const failing = element(
+      withState(
+        ["reset", "", "reset-token", "new-password", "new-password", false, null, null],
+        () => AccountRecovery(failingProps),
+      ),
+    );
+    const failingForm = findAll(failing, (node) => node.type === "form")[0];
+    await failingForm?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(failingProps.onResetPassword).toHaveBeenCalled();
+  });
+
+  it("changes passwords with confirmation and reports failures", async () => {
+    const onChangePassword = vi.fn().mockResolvedValue(undefined);
+    const onCancel = vi.fn();
+    const rendered = element(
+      withState(
+        ["current", "new-password", "new-password", false, null],
+        () => AccountPasswordChange({ onChangePassword, onCancel }),
+      ),
+    );
+    const form = findAll(rendered, (node) => node.type === "form")[0];
+    await form?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(onChangePassword).toHaveBeenCalledWith("current", "new-password");
+
+    const cancel = findAll(rendered, (node) => node.props.children === "Cancel")[0];
+    cancel?.props.onClick();
+    expect(onCancel).toHaveBeenCalled();
+
+    const mismatch = element(
+      withState(
+        ["current", "new-password", "different", false, null],
+        () => AccountPasswordChange({ onChangePassword, onCancel }),
+      ),
+    );
+    const mismatchForm = findAll(mismatch, (node) => node.type === "form")[0];
+    await mismatchForm?.props.onSubmit({ preventDefault: vi.fn() });
+    expect(onChangePassword).toHaveBeenCalledTimes(1);
+
+    const failingChange = vi.fn().mockRejectedValue(new Error("wrong password"));
+    const failing = element(
+      withState(
+        ["current", "new-password", "new-password", false, "existing error"],
+        () => AccountPasswordChange({ onChangePassword: failingChange, onCancel }),
+      ),
+    );
+    expect(findAll(failing, (node) => node.props.tone === "error")).toHaveLength(1);
+    const failingForm = findAll(failing, (node) => node.type === "form")[0];
+    await failingForm?.props.onSubmit({ preventDefault: vi.fn() });
+    await flush();
+    expect(failingChange).toHaveBeenCalled();
+  });
+});
+
+describe("NotificationInbox", () => {
+  const inboxProps = () => ({
+    items: [],
+    hasMore: false,
+    onLoadMore: vi.fn(),
+    onRetry: vi.fn(),
+    onRefresh: vi.fn(),
+    onMarkRead: vi.fn(),
+    onMarkAllRead: vi.fn(),
+  });
+
+  it("renders loading, empty, and error states", () => {
+    const loading = element(NotificationInbox({ ...inboxProps(), loading: true }));
+    expect(findAll(loading, (node) => node.props.children === "Loading notifications…")).toHaveLength(1);
+
+    const empty = element(
+      NotificationInbox({
+        ...inboxProps(),
+        emptyTitle: "All caught up",
+        emptyDescription: "Nothing to see",
+      }),
+    );
+    expect(findAll(empty, (node) => node.props.title === "All caught up")).toHaveLength(1);
+    expect(findAll(empty, (node) => node.props.description === "Nothing to see")).toHaveLength(1);
+
+    const defaultEmpty = element(NotificationInbox(inboxProps()));
+    expect(findAll(defaultEmpty, (node) => node.props.title === "No notifications yet")).toHaveLength(1);
+
+    const error = element(
+      NotificationInbox({ ...inboxProps(), error: "Could not load" }),
+    );
+    const retryButtons = findAll(error, (node) => node.props.children === "Retry");
+    expect(retryButtons).toHaveLength(1);
+    retryButtons[0]?.props.onClick();
+
+    const errorWithProps = element(
+      NotificationInbox({
+        ...inboxProps(),
+        error: "Could not load",
+        actionError: "Action failed",
+        notice: "Saved",
+        onRetry: vi.fn(),
+      }),
+    );
+    expect(findAll(errorWithProps, (node) => node.props.children === "Action failed")).toHaveLength(1);
+    expect(findAll(errorWithProps, (node) => node.props.children === "Saved")).toHaveLength(1);
+  });
+
+  it("renders notification items, metadata, and pagination", () => {
+    const props = inboxProps();
+    const items = [
+      {
+        id: "n1",
+        type: "payment.settled",
+        title: "Payment settled",
+        body: "Your payment settled.",
+        readAt: null,
+        entityType: "Payment",
+        entityId: "p1",
+        metadata: { amount: "100" },
+        createdAt: "2026-12-18T00:00:00.000Z",
+      },
+      {
+        id: "n2",
+        type: "refund.approved",
+        title: "Refund approved",
+        body: "Your refund was approved.",
+        readAt: "2026-12-18T01:00:00.000Z",
+        metadata: "raw-note",
+        createdAt: "2026-12-18T01:00:00.000Z",
+      },
+    ];
+    const rendered = element(
+      NotificationInbox({
+        ...props,
+        items,
+        hasMore: true,
+        loadingMore: true,
+        error: "Load more failed",
+        markingId: "n1",
+        markingAll: false,
+        title: "Inbox",
+        description: "Custom description",
+      }),
+    );
+    expect(findAll(rendered, (node) => node.props.title === "Inbox")).toHaveLength(1);
+    expect(findAll(rendered, (node) => node.props.description === "Custom description")).toHaveLength(1);
+    expect(findAll(rendered, (node) => textOf(node.props.children) === "1 unread").length).toBeGreaterThan(0);
+    expect(
+      findAll(rendered, (node) => node.props["data-notification-id"] === "n1"),
+    ).toHaveLength(1);
+    expect(
+      findAll(rendered, (node) => node.props["data-notification-id"] === "n2"),
+    ).toHaveLength(1);
+    expect(
+      findAll(rendered, (node) => node.props["aria-label"] === "Payment settled, unread"),
+    ).toHaveLength(1);
+    expect(
+      findAll(rendered, (node) => node.props["aria-label"] === "Refund approved, read"),
+    ).toHaveLength(1);
+    expect(findAll(rendered, (node) => node.props.children === "Mark read")).toHaveLength(1);
+    expect(findAll(rendered, (node) => textOf(node.props.children) === "Showing 2 notifications").length).toBeGreaterThan(0);
+    expect(
+      findAll(rendered, (node) => node.props.endLabel === "All notifications loaded"),
+    ).toHaveLength(1);
+
+    const markAll = findAll(rendered, (node) => node.props.children === "Mark all read")[0];
+    markAll?.props.onClick();
+    expect(props.onMarkAllRead).toHaveBeenCalled();
+
+    const singleRead = element(
+      NotificationInbox({
+        ...props,
+        items: [
+          {
+            id: "n3",
+            type: "invoice.paid",
+            title: "Invoice paid",
+            body: "Paid",
+            readAt: "2026-12-18T02:00:00.000Z",
+            entityId: "inv1",
+            metadata: null,
+            createdAt: "2026-12-18T02:00:00.000Z",
+          },
+        ],
+        markingAll: true,
+        loading: false,
+      }),
+    );
+    expect(
+      findAll(singleRead, (node) => textOf(node.props.children) === "Showing 1 notification").length,
+    ).toBeGreaterThan(0);
+    expect(findAll(singleRead, (node) => textOf(node.props.children) === "0 unread").length).toBeGreaterThan(0);
+    const markRead = findAll(singleRead, (node) => node.props.children === "Mark read");
+    expect(markRead).toHaveLength(0);
   });
 });

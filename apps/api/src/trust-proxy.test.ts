@@ -14,6 +14,9 @@ const base = {
   API_PUBLIC_URL: "https://api.wpay.test",
   WEB_PUBLIC_URL: "https://wpay.test",
   STELLAR_NETWORK: "testnet",
+  WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
+  AUTH_EMAIL_API_KEY: "re_test_email_provider_key",
+  AUTH_EMAIL_FROM: "auth@wpay.test",
 };
 
 @Controller()

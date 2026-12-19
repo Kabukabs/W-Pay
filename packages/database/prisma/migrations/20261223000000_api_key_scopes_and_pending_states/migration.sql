@@ -19,6 +19,10 @@ ADD COLUMN "scopes" TEXT[] NOT NULL DEFAULT ARRAY[
   'analytics:read'
 ]::TEXT[];
 
+-- The default exists only to backfill existing keys; new keys always set their
+-- scopes explicitly, matching the Prisma schema.
+ALTER TABLE "ApiKey" ALTER COLUMN "scopes" DROP DEFAULT;
+
 -- Pending lifecycle states: rows are created only after an intent is built and
 -- become usable/open only when the indexer confirms the on-chain event.
 ALTER TYPE "SubscriptionStatus" ADD VALUE IF NOT EXISTS 'PENDING';

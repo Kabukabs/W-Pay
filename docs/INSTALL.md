@@ -42,7 +42,7 @@ the environment or `.env`.
 
 ```bash
 pnpm db:generate
-pnpm db:migrate          # applies all 13 migrations (0001_init … 20261218000000_settlement_terminal_and_indexer_gap)
+pnpm db:migrate          # applies all 19 migrations (0001_init … 20261223000000_api_key_scopes_and_pending_states)
 pnpm db:seed             # creates roles, fee config, admin; prints generated password
 ```
 

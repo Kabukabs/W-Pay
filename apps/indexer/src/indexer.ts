@@ -1119,6 +1119,7 @@ async function applyPaymentSettled(
           : payment.contractMerchantId,
         fee,
         net: amount - fee,
+        feeDrift,
         settledAt: payment.settledAt ?? new Date(),
       },
     });
@@ -1439,7 +1440,11 @@ export async function applyProjection(
           },
         });
       }
-      return existing !== null;
+      if (existing !== null) return true;
+      const decided = await tx.refund.count({
+        where: { contractRefundId, status: { in: ["APPROVED", "REJECTED"] } },
+      });
+      return decided > 0;
     }
 
     case "escrow.created": {

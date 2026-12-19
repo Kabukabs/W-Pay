@@ -155,18 +155,27 @@ pnpm db:migrate     # prisma migrate deploy
 
 Run migrations before rolling pods. Take a backup first; a failed migration is
 not automatically reversible. Seed only the first time. The repository currently
-has 14 migrations: `0008_settlement_automation` adds settlement batch/entry
+has 19 migrations: `0008_settlement_automation` adds settlement batch/entry
 columns and indexes, `0009_payment_links` adds payment links plus the nullable
 `Invoice.paymentLinkId` link, `0010_notification_events` adds notification
 event metadata, the dedupe key and inbox indexes (`type`, `entityType`,
 `entityId`, `metadata`, `dedupeKey`), `0010_refresh_token_rotated_at` adds
 `RefreshToken.rotatedAt`, `0011_settlement_terminal_at` adds
-`SettlementWindow.terminalAt` and a retry index, and
+`SettlementWindow.terminalAt` and a retry index,
 `20261218000000_settlement_terminal_and_indexer_gap` adds
-`SettlementWindow.autoRetryable` plus the `IndexerGap` table. These migrations
-and `20261219000000_webhook_secret_encryption` (which adds versioned encrypted
-secret fields and soft-delete metadata) are additive. The hosted Vercel/Neon
-deployment was last migrated at 7, so all seven post-0007 migrations are
+`SettlementWindow.autoRetryable` plus the `IndexerGap` table,
+`20261219000000_webhook_delivery_deduplication` adds a unique
+`WebhookDelivery.dedupeKey`, `20261219000000_webhook_secret_encryption` adds
+versioned encrypted webhook-secret fields, nullable plaintext `secret` and
+soft-delete metadata, `20261220000000_data_retention_archives` adds the
+`IndexedEventArchive` table and retention indexes,
+`20261221000000_authoritative_fee_tracking` adds `Payment.quotedFee` and
+`Payment.feeDrift`, `20261222000000_account_lifecycle` adds
+`User.emailVerifiedAt` and the `AccountToken` table, and
+`20261223000000_api_key_scopes_and_pending_states` backfills `ApiKey.scopes`
+with read-only defaults and adds `PENDING` subscription/settlement states.
+These migrations are additive. The hosted Vercel/Neon
+deployment was last migrated at 7, so all twelve post-0007 migrations are
 pending; run `pnpm db:migrate` against Neon before deploying the API code that
 uses them. The API encrypts legacy webhook secrets and clears their plaintext
 values in bounded startup batches. For this migration, configure the active key
@@ -195,7 +204,7 @@ authorization that are not available in this workspace:
 DATABASE_URL='postgresql://<owner>@<neon-host>/<db>?sslmode=require' pnpm db:migrate
 ```
 
-Then confirm 13 applied migrations and redeploy the API before calling any
+Then confirm 19 applied migrations and redeploy the API before calling any
 settlement-automation or payment-link/asset endpoint. Do not mark the hosted
 migration complete until that command succeeds and the deployed API stops
 returning `404` for the new routes.

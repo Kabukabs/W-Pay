@@ -16,7 +16,7 @@ import {
   Tabs,
   statusTone,
 } from "@wpay/ui";
-import { useSession, type SessionUser } from "@wpay/hooks/session";
+import { useSession } from "@wpay/hooks/session";
 import { clearPanelState } from "@wpay/hooks/tabs";
 import { LazyPanel, PanelLoading } from "../components/LazyPanel";
 import Login from "../features/login";
@@ -87,8 +87,15 @@ export default function MerchantDashboard(): React.ReactElement {
     if (!session.token) return;
     setError(null);
     try {
-      const user = await session.api.auth.me();
-      session.setUser(user as SessionUser);
+      const principal = await session.api.auth.me();
+      session.setUser({
+        id: principal.id,
+        email: principal.email,
+        role: principal.role,
+        stellarAddress: principal.stellarAddress,
+        displayName: session.user?.displayName ?? null,
+        emailVerified: session.user?.emailVerified ?? false,
+      });
       const page = await session.api.merchants.list({ limit: 100 });
       setMerchants(page.items);
       setMerchantId((current) => current || page.items[0]?.id || "");

@@ -13,6 +13,10 @@ const base = {
   JWT_SECRET: "test-secret-that-is-long-enough-for-validation",
 };
 
+const VALID_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+const VALID_CONTRACT = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+const VALID_SECRET = "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB33V";
+
 function parse(overrides: Record<string, string | undefined>) {
   return parseServerEnv({ ...base, ...overrides }).env;
 }
@@ -194,6 +198,50 @@ describe("runtime setting validation", () => {
     expect(result.success).toBe(false);
   });
 
+  it("treats blank optional secrets and email settings as unset", () => {
+    const env = parse({
+      AUTH_EMAIL_API_KEY: "",
+      AUTH_EMAIL_FROM: "",
+      WEBHOOK_SECRET_ENCRYPTION_KEY: "",
+      WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "",
+      WEBHOOK_SECRET_PREVIOUS_KEY_VERSION: "",
+    });
+    expect(env.AUTH_EMAIL_API_KEY).toBeUndefined();
+    expect(env.AUTH_EMAIL_FROM).toBeUndefined();
+    expect(env.WEBHOOK_SECRET_ENCRYPTION_KEY).toBeUndefined();
+    expect(env.WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY).toBeUndefined();
+    expect(env.WEBHOOK_SECRET_PREVIOUS_KEY_VERSION).toBeUndefined();
+  });
+
+  it("validates settlement automation operator requirements", () => {
+    expect(() => parseServerEnv({ ...base, SETTLEMENT_AUTOMATION: "prepare" })).toThrow(
+      /requires SOROBAN_SOURCE_SECRET or SETTLEMENT_OPERATOR_ADDRESS/,
+    );
+    expect(
+      parse({
+        SETTLEMENT_AUTOMATION: "prepare",
+        SETTLEMENT_OPERATOR_ADDRESS: VALID_ACCOUNT,
+      }).SETTLEMENT_AUTOMATION,
+    ).toBe("prepare");
+    expect(() =>
+      parseServerEnv({
+        ...base,
+        SETTLEMENT_AUTOMATION: "execute",
+        SETTLEMENT_OPERATOR_ADDRESS: VALID_ACCOUNT,
+      }),
+    ).toThrow(/requires a dedicated SOROBAN_SOURCE_SECRET/);
+    expect(
+      parse({
+        SETTLEMENT_AUTOMATION: "execute",
+        SOROBAN_SOURCE_SECRET: VALID_SECRET,
+      }).SETTLEMENT_AUTOMATION,
+    ).toBe("execute");
+  });
+
+  it("maps empty resilience overrides to documented defaults", () => {
+    expect(rpcResilienceFromEnv({})).toEqual(DEFAULT_RPC_RESILIENCE);
+  });
+
   it("reports the variable name in the startup error", () => {
     expect(() => parseServerEnv({ ...base, INDEXER_BATCH_SIZE: "abc" })).toThrow(
       /INDEXER_BATCH_SIZE/,
@@ -203,10 +251,6 @@ describe("runtime setting validation", () => {
     );
   });
 });
-
-const VALID_ACCOUNT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
-const VALID_CONTRACT = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
-const VALID_SECRET = "SAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB33V";
 
 describe("Stellar network and endpoint validation", () => {
   const prodBase = {
@@ -274,11 +318,14 @@ describe("multi-endpoint Stellar RPC configuration", () => {
     ]);
     expect(parseRpcUrlList(undefined)).toEqual([]);
     expect(parseRpcUrlList("  ")).toEqual([]);
+    expect(parseRpcUrlList("[not-json")).toEqual(["[not-json"]);
+    expect(() => parseServerEnv({ ...base, STELLAR_RPC_URLS: "[]" })).toThrow(/STELLAR_RPC_URLS/);
   });
 
   it("prefers STELLAR_RPC_URLS, appends fallback URLs, deduplicates and falls back to the network default", () => {
     const network = { rpcUrl: "https://testnet-default.example" };
     expect(resolveRpcUrls({}, network)).toEqual(["https://testnet-default.example"]);
+    expect(resolveRpcUrls({})).toEqual([]);
     expect(resolveRpcUrls({ STELLAR_RPC_URL: "https://primary.example" }, network)).toEqual([
       "https://primary.example",
     ]);

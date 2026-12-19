@@ -41,7 +41,16 @@ function report(ok: boolean): ConsistencyReport {
       paidInvoicesWithoutPayment: ok ? 0 : 2,
       executedWindowsWithoutTx: 0,
       unknownEvents: 0,
+      feeDriftPayments: 0,
     },
+    pending: {
+      escrows: 0,
+      subscriptionPlans: 0,
+      subscriptions: 0,
+      settlementWindows: 0,
+      stale: 0,
+    },
+    feeDriftPayments: { count: 0, items: [] },
   };
 }
 

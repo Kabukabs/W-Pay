@@ -324,3 +324,23 @@ describe("InvoicesService lifecycle notifications", () => {
     });
   });
 });
+
+describe("InvoicesService serialization helpers", () => {
+  it("serializes nullable and present on-chain invoice identifiers", async () => {
+    const { toInvoiceRecord, isInvoiceNumberConflict } = await import("./invoices");
+    const base = invoiceRow();
+    expect(
+      toInvoiceRecord({
+        ...(base as never),
+        contractInvoiceId: 12n,
+        contractPaymentId: 34n,
+      } as never),
+    ).toMatchObject({ contractInvoiceId: "12", contractPaymentId: "34" });
+    expect(toInvoiceRecord(base as never)).toMatchObject({
+      contractInvoiceId: null,
+      contractPaymentId: null,
+    });
+    expect(isInvoiceNumberConflict({ code: "P2002", meta: { target: ["number"] } })).toBe(true);
+    expect(isInvoiceNumberConflict({ code: "P2002", meta: { target: "slug" } })).toBe(false);
+  });
+});

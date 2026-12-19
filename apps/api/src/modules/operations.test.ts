@@ -347,3 +347,24 @@ describe("EscrowsService action authorization", () => {
     expect(soroban.resolveEscrowIntent).not.toHaveBeenCalled();
   });
 });
+
+describe("Operations controller delegation", () => {
+  it("delegates escrow refund, dispute, resolve, and subscription top-up routes", async () => {
+    const { EscrowsController, SubscriptionsController } = await import("./operations");
+    const escrows = {
+      action: vi.fn(async () => ({ xdr: "x" })),
+    };
+    const escrowController = new EscrowsController(escrows as never);
+    await escrowController.refund(payer, "esc_1");
+    await escrowController.dispute(payer, "esc_1");
+    await escrowController.resolve(arbiter, "esc_1", { releaseToPayee: false });
+    expect(escrows.action).toHaveBeenNthCalledWith(1, payer, "esc_1", "refund");
+    expect(escrows.action).toHaveBeenNthCalledWith(2, payer, "esc_1", "dispute");
+    expect(escrows.action).toHaveBeenNthCalledWith(3, arbiter, "esc_1", "resolve", false);
+
+    const subscriptions = { topUp: vi.fn(async () => ({ subscription: {}, transaction: {} })) };
+    const subscriptionController = new SubscriptionsController(subscriptions as never);
+    await subscriptionController.topUp(payer, "sub_1", { cycles: 2 });
+    expect(subscriptions.topUp).toHaveBeenCalledWith(payer, "sub_1", { cycles: 2 });
+  });
+});

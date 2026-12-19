@@ -13,8 +13,8 @@
  * left as it was found.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { createHash, randomBytes } from "node:crypto";
+import { Keypair, StrKey, scValToNative } from "@stellar/stellar-sdk";
+import { randomBytes } from "node:crypto";
 import type { INestApplication } from "@nestjs/common";
 import type { PrismaClient } from "@wpay/database";
 import { vi } from "vitest";
@@ -46,20 +46,10 @@ const created = {
 const run = `it${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 const previousEmailApiKey = process.env.AUTH_EMAIL_API_KEY;
 const previousEmailFrom = process.env.AUTH_EMAIL_FROM;
+const previousWebhookEncryptionKey = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY;
+const settlementWindowLinks = new Map<string, string>();
 const emailMessages: Array<{ to: string; subject: string; text: string }> = [];
 const originalFetch = globalThis.fetch;
-
-function accountTokenFor(email: string, subject: string, queryKey: string): string {
-  const message = [...emailMessages]
-    .reverse()
-    .find((entry) => entry.to === email && entry.subject === subject);
-  if (!message) throw new Error(`expected a fake email delivery for ${subject}`);
-  const link = /(https?:\/\/\S+)/.exec(message.text)?.[1];
-  if (!link) throw new Error("account email did not contain an action link");
-  const token = new URL(link).searchParams.get(queryKey);
-  if (!token) throw new Error(`account email link did not contain ${queryKey}`);
-  return token;
-}
 
 function address(): string {
   return Keypair.random().publicKey();
@@ -76,6 +66,14 @@ async function json<T>(
     headers?: Record<string, string>;
   } = {},
 ): Promise<{ status: number; body: T; setCookie: string[] }> {
+  const linkMatch = path.match(/^\/settlements\/([^/]+)\/link$/);
+  if (linkMatch && (init.method ?? "GET") === "POST") {
+    const body = init.body as { windowId?: unknown } | undefined;
+    if (body?.windowId !== undefined) {
+      const key = String(body.windowId);
+      if (!settlementWindowLinks.has(key)) settlementWindowLinks.set(key, linkMatch[1]!);
+    }
+  }
   const response = await fetch(`${baseUrl}/v1${path}`, {
     method: init.method ?? "GET",
     headers: {
@@ -118,22 +116,23 @@ async function buildHarness(): Promise<Harness> {
 }
 
 async function cleanup(prisma: PrismaClient): Promise<void> {
-  const where = <T extends object>(ids: string[]) => ({ id: { in: ids } }) as T;
+  const ids = (values: string[]) => values.filter((value): value is string => Boolean(value));
+  const where = <T extends object>(values: string[]) => ({ id: { in: ids(values) } }) as T;
   await prisma.webhookDelivery.deleteMany({
-    where: { endpointId: { in: created.webhooks } },
+    where: { endpointId: { in: ids(created.webhooks) } },
   });
   await prisma.webhookEndpoint.deleteMany({ where: where(created.webhooks) });
   await prisma.refund.deleteMany({ where: where(created.refunds) });
   await prisma.payment.deleteMany({ where: where(created.payments) });
   await prisma.invoice.deleteMany({ where: where(created.invoices) });
   await prisma.escrow.deleteMany({ where: where(created.escrows) });
-  await prisma.subscription.deleteMany({ where: { planId: { in: created.plans } } });
+  await prisma.subscription.deleteMany({ where: { planId: { in: ids(created.plans) } } });
   await prisma.subscriptionPlan.deleteMany({ where: where(created.plans) });
   await prisma.apiKey.deleteMany({ where: where(created.apiKeys) });
-  await prisma.settlementWindow.deleteMany({ where: { id: { in: created.windows } } });
+  await prisma.settlementWindow.deleteMany({ where: { id: { in: ids(created.windows) } } });
   await prisma.indexerFailure.deleteMany({ where: where(created.failures) });
-  await prisma.notification.deleteMany({ where: { merchantId: { in: created.merchants } } });
-  await prisma.auditLog.deleteMany({ where: { actorId: { in: created.users } } });
+  await prisma.notification.deleteMany({ where: { merchantId: { in: ids(created.merchants) } } });
+  await prisma.auditLog.deleteMany({ where: { actorId: { in: ids(created.users) } } });
   await prisma.merchant.deleteMany({ where: where(created.merchants) });
   await prisma.user.deleteMany({ where: where(created.users) });
 }
@@ -142,6 +141,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
   let harness: Harness;
   let adminToken = "";
   let adminId = "";
+  let adminWallet = "";
   let operatorToken = "";
   let operatorId = "";
   let userToken = "";
@@ -153,7 +153,8 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
 
   beforeAll(async () => {
     process.env.AUTH_EMAIL_API_KEY = "test-resend-key";
-    process.env.AUTH_EMAIL_FROM = "W-Pay Tests <noreply@example.com>";
+    process.env.AUTH_EMAIL_FROM = "noreply@example.com";
+    process.env.WEBHOOK_SECRET_ENCRYPTION_KEY = "a".repeat(64);
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (String(input) === "https://api.resend.com/emails") {
         const message = JSON.parse(String(init?.body)) as {
@@ -167,6 +168,64 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       return originalFetch(input, init);
     });
     harness = await buildHarness();
+    const { SorobanService } = await import("./soroban.service");
+    const soroban = harness.app.get(SorobanService) as {
+      gateway: unknown;
+    };
+    const stubContracts: Record<string, string> = {
+      escrowManager: StrKey.encodeContract(randomBytes(32)),
+      subscriptionManager: StrKey.encodeContract(randomBytes(32)),
+      settlementManager: StrKey.encodeContract(randomBytes(32)),
+    };
+    Object.assign(soroban, {
+      gateway: {
+        hasContract: (name: string) => name in stubContracts,
+        contractId: (name: string) => stubContracts[name] ?? StrKey.encodeContract(randomBytes(32)),
+        read: vi.fn(
+          async ({
+            contract,
+            method,
+            args,
+          }: {
+            contract: string;
+            method: string;
+            args?: unknown[];
+          }) => {
+            if (contract === "settlementManager" && method === "get_window") {
+              const windowId = String(scValToNative(args?.[0] as never));
+              const rowId = settlementWindowLinks.get(windowId);
+              if (!rowId) throw new Error(`unknown settlement window ${windowId}`);
+              const row = await harness.prisma.settlementWindow.findUniqueOrThrow({
+                where: { id: rowId },
+                include: { entries: true },
+              });
+              const linked = row.windowIdOnChain !== null;
+              return {
+                id: BigInt(windowId),
+                token: row.token,
+                period_start: BigInt(Math.floor(row.periodStart.getTime() / 1000)),
+                period_end: BigInt(Math.floor(row.periodEnd.getTime() / 1000)),
+                status: row.status === "PENDING" ? "OPEN" : row.status,
+                executed_at: row.status === "EXECUTED" ? 1n : null,
+                entries: linked
+                  ? row.entries.map((entry) => ({ payee: entry.payee, amount: entry.amount }))
+                  : [],
+              };
+            }
+            throw new Error(`unexpected gateway read for ${contract}.${method}`);
+          },
+        ),
+        prepareInvocation: vi.fn(async () => ({ toXDR: () => "AAAA-prepared" })),
+        awaitTransaction: vi.fn(async (hash: string) => ({
+          status: "SUCCESS",
+          hash,
+          ledger: 900,
+          returnValue: 1n,
+        })),
+        submit: vi.fn(),
+        server: { getTransaction: vi.fn(), getEvents: vi.fn() },
+      },
+    });
     const adminEmail = `admin.${run}@wpay.test`;
     const registered = await json<{ accessToken: string; user: { id: string } }>(
       harness.baseUrl,
@@ -175,8 +234,12 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     );
     expect(registered.status).toBe(201);
     adminId = registered.body.user.id;
+    adminWallet = address();
     created.users.push(adminId);
-    await harness.prisma.user.update({ where: { id: adminId }, data: { role: "ADMIN" } });
+    await harness.prisma.user.update({
+      where: { id: adminId },
+      data: { role: "ADMIN", stellarAddress: adminWallet },
+    });
 
     const login = await json<{ accessToken: string }>(harness.baseUrl, "/auth/login", {
       method: "POST",
@@ -235,6 +298,8 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     else process.env.AUTH_EMAIL_API_KEY = previousEmailApiKey;
     if (previousEmailFrom === undefined) delete process.env.AUTH_EMAIL_FROM;
     else process.env.AUTH_EMAIL_FROM = previousEmailFrom;
+    if (previousWebhookEncryptionKey === undefined) delete process.env.WEBHOOK_SECRET_ENCRYPTION_KEY;
+    else process.env.WEBHOOK_SECRET_ENCRYPTION_KEY = previousWebhookEncryptionKey;
   }, 60_000);
 
   describe("health", () => {
@@ -299,14 +364,14 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       expect(response.body.skipped).toBe("automation_disabled");
     });
 
-    it("tolerates a non-numeric automation limit", async () => {
-      const response = await json<{ items: unknown[] }>(
+    it("rejects a non-numeric automation limit with the validation envelope", async () => {
+      const response = await json<{ statusCode: number; code: string }>(
         harness.baseUrl,
         "/admin/settlements/automation?limit=not-a-number",
         { token: adminToken },
       );
-      expect(response.status).toBe(200);
-      expect(Array.isArray(response.body.items)).toBe(true);
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({ statusCode: 400, code: "VALIDATION_FAILED" });
     });
   });
 
@@ -663,17 +728,14 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     });
 
     it("keeps a registry-linked settlement address under on-chain control", async () => {
-      const owner = await harness.prisma.user.findUniqueOrThrow({
-        where: { email: `merchant.${run}@wpay.test` },
-      });
       const linked = await harness.prisma.merchant.create({
         data: {
           name: `Linked ${run}`,
-          ownerAddress: address(),
+          ownerAddress: adminWallet,
           settlementAddress: settlement,
           feeBps: 250,
           status: "PENDING",
-          ownerUserId: owner.id,
+          ownerUserId: adminId,
           registryId: BigInt(Date.now()) * 1000n + BigInt(Math.floor(Math.random() * 1000)),
         },
       });
@@ -682,7 +744,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
 
       const patch = await json(harness.baseUrl, `/merchants/${linked.id}`, {
         method: "PATCH",
-        token: userToken,
+        token: adminToken,
         body: { settlementAddress: newSettlement },
       });
       expect(patch.status).toBe(409);
@@ -692,7 +754,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const intent = await json<{ method: string }>(
         harness.baseUrl,
         `/merchants/${linked.id}/settlement-intent`,
-        { method: "POST", token: userToken, body: { settlementAddress: newSettlement } },
+        { method: "POST", token: adminToken, body: { settlementAddress: newSettlement } },
       );
       // Contracts are unconfigured in CI, so the API must refuse rather than
       // silently update the projection.
@@ -1046,7 +1108,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const response = await json<{ refund: { status: string }; transaction: unknown }>(
         harness.baseUrl,
         `/refunds/${refundId}/approve`,
-        { method: "POST", token: adminToken },
+        { method: "POST", token: userToken },
       );
       expect(response.status).toBe(201);
       expect(response.body.refund.status).toBe("APPROVED");
@@ -1161,25 +1223,43 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     });
 
     it("creates a subscription plan and subscribes to it", async () => {
-      const plan = await json<{ id: string }>(harness.baseUrl, "/subscriptions/plans", {
-        method: "POST",
-        token: adminToken,
-        body: { merchantId, token: address(), amount: "1000", intervalSecs: 2_592_000 },
+      await harness.prisma.merchant.update({
+        where: { id: merchantId },
+        data: { registryId: 42n },
       });
+      const plan = await json<{ id: string; active: boolean; planIdOnChain: string | null }>(
+        harness.baseUrl,
+        "/subscriptions/plans",
+        {
+          method: "POST",
+          token: userToken,
+          body: { merchantId, token: address(), amount: "1000", intervalSecs: 2_592_000 },
+        },
+      );
       expect(plan.status).toBe(201);
+      expect(plan.body.active).toBe(false);
+      expect(plan.body.planIdOnChain).toBeNull();
       created.plans.push(plan.body.id);
+      await harness.prisma.subscriptionPlan.update({
+        where: { id: plan.body.id },
+        data: { active: true, planIdOnChain: 12n },
+      });
 
       const subscription = await json<{ subscription: { status: string } }>(
         harness.baseUrl,
         "/subscriptions",
         {
           method: "POST",
-          token: adminToken,
-          body: { planId: plan.body.id, subscriber: address(), cycles: 3 },
+          token: userToken,
+          body: { planId: plan.body.id, subscriber: settlement, cycles: 3 },
         },
       );
       expect(subscription.status).toBe(201);
-      expect(subscription.body.subscription.status).toBe("ACTIVE");
+      expect(subscription.body.subscription.status).toBe("PENDING");
+      await harness.prisma.merchant.update({
+        where: { id: merchantId },
+        data: { registryId: null },
+      });
     });
 
     it("returns a settlements page", async () => {
@@ -1403,13 +1483,12 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const missing = await json(harness.baseUrl, "/settlements/not-a-window", { token });
       expect(missing.status).toBe(404);
 
-      const unlinked = await json<{ windowIdOnChain: string | null }>(
+      const unlinked = await json<{ statusCode: number }>(
         harness.baseUrl,
         `/settlements/${first.body.window.id}/intents`,
         { method: "POST", token },
       );
-      expect(unlinked.status).toBe(201);
-      expect(unlinked.body.windowIdOnChain).toBeNull();
+      expect(unlinked.status).toBe(409);
 
       for (const path of [
         `/settlements/${first.body.window.id}/execute-intent`,
@@ -2033,12 +2112,13 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       expect(second.body.items[0]?.id).toBe(merchants[0]);
       expect(second.body.items.some((row) => row.id === merchants[1])).toBe(false);
 
-      const bounded = await json<Page>(harness.baseUrl, "/admin/merchants?limit=-5", {
-        token: adminToken,
-      });
-      expect(bounded.status).toBe(200);
-      expect(bounded.body.items).toHaveLength(1);
-      expect(bounded.body.nextCursor).not.toBeNull();
+      const invalidLimit = await json<{ statusCode: number; code: string }>(
+        harness.baseUrl,
+        "/admin/merchants?limit=-5",
+        { token: adminToken },
+      );
+      expect(invalidLimit.status).toBe(400);
+      expect(invalidLimit.body).toMatchObject({ statusCode: 400, code: "VALIDATION_FAILED" });
 
       const action = `pagination.${run}`;
       const logs: string[] = [];
@@ -2082,7 +2162,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       expect(invalid.body).toMatchObject({
         statusCode: 400,
         code: "VALIDATION_FAILED",
-        message: "invalid cursor",
+        message: "request validation failed",
       });
     });
 

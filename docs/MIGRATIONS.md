@@ -6,7 +6,7 @@ post-migration verification checklist. Operational docs (`INSTALL.md`,
 
 ## Repository state
 
-The repository contains **13 migrations** in
+The repository contains **19 migrations** in
 `packages/database/prisma/migrations/`:
 
 | Migration | Purpose |
@@ -24,21 +24,35 @@ The repository contains **13 migrations** in
 | `0010_refresh_token_rotated_at` | Nullable `RefreshToken.rotatedAt` timestamp for concurrency-safe refresh-token rotation (`#119`) |
 | `0011_settlement_terminal_at` | Nullable `SettlementWindow.terminalAt` to park non-retryable settlement failures and a matching retry index |
 | `20261218000000_settlement_terminal_and_indexer_gap` | `SettlementWindow.autoRetryable` with retry index and the durable `IndexerGap` table for RPC retention gaps |
+| `20261219000000_webhook_delivery_deduplication` | Nullable `WebhookDelivery.dedupeKey` with a unique index for idempotent delivery creation |
+| `20261219000000_webhook_secret_encryption` | Versioned encrypted webhook-secret columns (`secretCiphertext`, `secretIv`, `secretTag`, `secretKeyVersion`, `previousSecret*`, `previousSecretExpiresAt`), nullable legacy `secret` and `WebhookEndpoint.deletedAt` soft-delete index |
+| `20261220000000_data_retention_archives` | Durable `IndexedEventArchive` table and retention indexes on `RefreshToken`, `WebhookDelivery`, `IndexedEvent`, `Notification` and `WalletNonce` |
+| `20261221000000_authoritative_fee_tracking` | `Payment.quotedFee` and `Payment.feeDrift` to record the captured quote and settlement fee divergence |
+| `20261222000000_account_lifecycle` | `User.emailVerifiedAt` (backfilled from `createdAt`) and the `AccountToken` table for email-verification and password-reset tokens |
+| `20261223000000_api_key_scopes_and_pending_states` | `ApiKey.scopes` backfilled with read-only defaults and `PENDING` added to `SubscriptionStatus` and `SettlementStatus` |
 
 Migrations after 0007 are additive (`0008_settlement_automation`,
 `0009_payment_links`, `0010_notification_events`, `0010_refresh_token_rotated_at`,
-`0011_settlement_terminal_at`, `20261218000000_settlement_terminal_and_indexer_gap`):
-they add nullable columns, columns with defaults, tables, indexes and foreign
-keys; they do not drop or rename existing data. The two settlement migrations
-replace the `SettlementWindow` retry index with equivalent broader indexes.
+`0011_settlement_terminal_at`, `20261218000000_settlement_terminal_and_indexer_gap`,
+`20261219000000_webhook_delivery_deduplication`, `20261219000000_webhook_secret_encryption`,
+`20261220000000_data_retention_archives`, `20261221000000_authoritative_fee_tracking`,
+`20261222000000_account_lifecycle` and `20261223000000_api_key_scopes_and_pending_states`):
+they add nullable columns, columns with defaults, tables, indexes, enum values and
+foreign keys; they do not drop or rename existing data. The two settlement migrations
+replace the `SettlementWindow` retry index with equivalent broader indexes. The
+account-lifecycle migration backfills `User.emailVerifiedAt` from `createdAt`, and
+the API-key migration backfills existing keys with the read-only scope defaults.
 
 ## Hosted rollout status
 
 The hosted Neon database was last migrated at **7 migrations**
-(`0001`–`0007`). All six migrations after it — `0008_settlement_automation`,
+(`0001`–`0007`). All twelve migrations after it — `0008_settlement_automation`,
 `0009_payment_links`, `0010_notification_events`,
-`0010_refresh_token_rotated_at`, `0011_settlement_terminal_at` and
-`20261218000000_settlement_terminal_and_indexer_gap` — are **pending** on hosted
+`0010_refresh_token_rotated_at`, `0011_settlement_terminal_at`,
+`20261218000000_settlement_terminal_and_indexer_gap`,
+`20261219000000_webhook_delivery_deduplication`, `20261219000000_webhook_secret_encryption`,
+`20261220000000_data_retention_archives`, `20261221000000_authoritative_fee_tracking`,
+`20261222000000_account_lifecycle` and `20261223000000_api_key_scopes_and_pending_states` — are **pending** on hosted
 until the owner runs `pnpm db:migrate` against the unpooled Neon connection
 string and redeploys the Vercel API. The hosted API currently predates the
 settlement-automation, payment-link, asset-registry and notification-event
@@ -57,7 +71,7 @@ Always take a backup/snapshot first. On a fresh checkout:
 
 ```bash
 pnpm db:generate
-pnpm db:migrate          # prisma migrate deploy: applies all 13 migrations
+pnpm db:migrate          # prisma migrate deploy: applies all 19 migrations
 ```
 
 To migrate a hosted database (owner credentials required; never commit them):
@@ -72,13 +86,13 @@ Run every step after `prisma migrate deploy` and before exposing traffic or
 calling smoke tests. Replace `$DATABASE_URL` and `$API` (for example
 `https://wpay-api-six.vercel.app`) with the target environment.
 
-### 1. Confirm `prisma migrate deploy` applied all 13 migrations
+### 1. Confirm `prisma migrate deploy` applied all 19 migrations
 
 ```bash
 pnpm --filter @wpay/database exec prisma migrate status
 ```
 
-Expected: `Database schema is up to date!` and all 13 migrations listed as
+Expected: `Database schema is up to date!` and all 19 migrations listed as
 applied (no pending migrations).
 
 For a direct database check (works against Neon or local PostgreSQL):
@@ -88,13 +102,13 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 SELECT count(*) AS applied_migrations
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;
--- expected: 13
+-- expected: 19
 
 SELECT migration_name, finished_at
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
 ORDER BY migration_name;
--- expected: 0001_init through 20261218000000_settlement_terminal_and_indexer_gap
+-- expected: 0001_init through 20261223000000_api_key_scopes_and_pending_states
 SQL
 ```
 
@@ -272,7 +286,7 @@ Also confirm the hosted `GET /v1/admin/settlements/automation` route and
 `/v1/health/metrics` return `200` (not `404`) as recorded in
 [DEPLOYMENT_VERIFICATION.md](DEPLOYMENT_VERIFICATION.md). Once all checks pass,
 record the deployment date and evidence in `DEPLOYMENTS.md` and update the
-hosted row from 7 applied migrations to 13.
+hosted row from 7 applied migrations to 19.
 
 ## Adding a new migration
 

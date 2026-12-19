@@ -6,6 +6,7 @@ import {
   normalizeSettlementStatus,
   parseOnChainEntries,
   parseWindowId,
+  readSettlementWindow,
   SettlementExecutionError,
   SorobanSettlementExecutor,
   type SettlementExecutionWindow,
@@ -253,20 +254,20 @@ describe("SorobanSettlementExecutor", () => {
   it("rejects token, payee and amount mismatches as non-retryable", async () => {
     const run = (window: FakeGateway["window"]) => {
       const gateway = new FakeGateway();
-      gateway.window = window;
+      gateway.window = { id: 42n, ...window };
       return new SorobanSettlementExecutor(fakeSoroban(gateway), 5).execute(
         makeWindow([{ payee: payeeA, amount: 1_000n }], 42n),
       );
     };
 
     await expect(
-      run({ token: Keypair.random().publicKey(), status: "OPEN", entries: [] }),
+      run({ id: 42n, token: Keypair.random().publicKey(), status: "OPEN", entries: [] }),
     ).rejects.toMatchObject({ retryable: false });
     await expect(
-      run({ token, status: "OPEN", entries: [{ payee: payeeB, amount: 1_000n }] }),
+      run({ id: 42n, token, status: "OPEN", entries: [{ payee: payeeB, amount: 1_000n }] }),
     ).rejects.toMatchObject({ retryable: false });
     await expect(
-      run({ token, status: "OPEN", entries: [{ payee: payeeA, amount: 2_000n }] }),
+      run({ id: 42n, token, status: "OPEN", entries: [{ payee: payeeA, amount: 2_000n }] }),
     ).rejects.toMatchObject({ retryable: false });
   });
 
@@ -279,13 +280,13 @@ describe("SorobanSettlementExecutor", () => {
       );
     };
 
-    await expect(run({ token, status: "CANCELLED", entries: [] })).rejects.toMatchObject({
+    await expect(run({ id: 42n, token, status: "CANCELLED", entries: [] })).rejects.toMatchObject({
       retryable: false,
     });
-    await expect(run({ token, status: "CLOSED", entries: [] })).rejects.toMatchObject({
+    await expect(run({ id: 42n, token, status: "CLOSED", entries: [] })).rejects.toMatchObject({
       retryable: false,
     });
-    await expect(run({ token, status: "MYSTERY", entries: [] })).rejects.toMatchObject({
+    await expect(run({ id: 42n, token, status: "MYSTERY", entries: [] })).rejects.toMatchObject({
       retryable: false,
     });
   });
@@ -302,5 +303,129 @@ describe("SorobanSettlementExecutor", () => {
 
     expect(error).toBeInstanceOf(SettlementExecutionError);
     expect((error as SettlementExecutionError).retryable).toBe(true);
+  });
+});
+
+describe("settlement executor edge cases", () => {
+  it("decodes remaining status, id, and amount shapes", () => {
+    expect(normalizeSettlementStatus([])).toBeNull();
+    expect(normalizeSettlementStatus({ tag: "?" })).toBeNull();
+    expect(parseWindowId({ id: "abc" })).toBeNull();
+    expect(parseOnChainEntries([{ payee: payeeA, amount: { amount: "not-a-number" } }])).toBeNull();
+    expect(parseOnChainEntries([{ payee: payeeA, amount: 5 }])).toEqual([
+      { payee: payeeA, amount: 5n },
+    ]);
+    expect(parseOnChainEntries([{ payee: payeeA, amount: "7" }])).toEqual([
+      { payee: payeeA, amount: 7n },
+    ]);
+  });
+
+  it("surfaces read failures and malformed windows", async () => {
+    const soroban = (read: (...args: unknown[]) => Promise<unknown>) =>
+      ({ gateway: { read } }) as unknown as SorobanService;
+
+    await expect(
+      readSettlementWindow(
+        soroban(async () => {
+          throw new Error("rpc down");
+        }),
+        42n,
+        operator,
+      ),
+    ).rejects.toThrow("rpc down");
+
+    await expect(readSettlementWindow(soroban(async () => null), 42n, operator)).rejects.toThrow(
+      /returned no state/,
+    );
+    await expect(
+      readSettlementWindow(soroban(async () => ({ id: 99n, entries: [] })), 42n, operator),
+    ).rejects.toThrow(/mismatched on-chain state/);
+    await expect(
+      readSettlementWindow(soroban(async () => ({ id: 42n, entries: "bad" })), 42n, operator),
+    ).rejects.toThrow(/entries could not be decoded/);
+  });
+
+  it("handles budget exhaustion before opening and unreadable open results", async () => {
+    const gateway = new FakeGateway();
+    const zeroBudget = new SorobanSettlementExecutor(fakeSoroban(gateway), 0);
+    await expect(zeroBudget.execute(makeWindow([]))).rejects.toMatchObject({ retryable: true });
+
+    class BadOpenGateway extends FakeGateway {
+      override async awaitTransaction(hash: string) {
+        const result = await super.awaitTransaction(hash);
+        if (this.calls.some((call) => call.method === "open_window")) {
+          return { ...result, returnValue: null };
+        }
+        return result;
+      }
+    }
+    const badGateway = new BadOpenGateway();
+    const executor = new SorobanSettlementExecutor(fakeSoroban(badGateway), 5);
+    await expect(executor.execute(makeWindow([]))).rejects.toMatchObject({ retryable: false });
+  });
+
+  it("rejects duplicate local payees and mismatched on-chain state", async () => {
+    const gateway = new FakeGateway();
+    const executor = new SorobanSettlementExecutor(fakeSoroban(gateway), 5);
+    await expect(
+      executor.execute(
+        makeWindow(
+          [
+            { payee: payeeA, amount: 1n },
+            { payee: payeeA, amount: 2n },
+          ],
+          42n,
+        ),
+      ),
+    ).rejects.toThrow(/duplicate payee/);
+
+    gateway.window = { id: 42n, token, status: "OPEN", entries: [] };
+    await expect(executor.execute(makeWindow([{ payee: payeeA, amount: 1n }], 42n))).resolves.toMatchObject({
+      status: "EXECUTED",
+    });
+
+    const mismatchGateway = new FakeGateway();
+    mismatchGateway.window = {
+      id: 42n,
+      token,
+      status: "OPEN",
+      entries: [{ payee: Keypair.random().publicKey(), amount: 1n }],
+    };
+    const mismatch = new SorobanSettlementExecutor(fakeSoroban(mismatchGateway), 5);
+    await expect(
+      mismatch.execute(makeWindow([{ payee: payeeA, amount: 1n }], 42n)),
+    ).rejects.toMatchObject({ retryable: false });
+
+    const amountGateway = new FakeGateway();
+    amountGateway.window = {
+      id: 42n,
+      token,
+      status: "OPEN",
+      entries: [{ payee: payeeA, amount: 2n }],
+    };
+    const amountMismatch = new SorobanSettlementExecutor(fakeSoroban(amountGateway), 5);
+    await expect(
+      amountMismatch.execute(makeWindow([{ payee: payeeA, amount: 1n }], 42n)),
+    ).rejects.toMatchObject({ retryable: false });
+  });
+
+  it("returns early when a refreshed window was executed concurrently", async () => {
+    class ConcurrentGateway extends FakeGateway {
+      private reads = 0;
+      override async read<T>(): Promise<T> {
+        this.reads += 1;
+        if (this.reads === 1) {
+          this.window = { id: 42n, token, status: "OPEN", entries: [] };
+        } else {
+          this.window = { id: 42n, token, status: "EXECUTED", entries: [{ payee: payeeA, amount: 1n }] };
+        }
+        return this.window as T;
+      }
+    }
+    const gateway = new ConcurrentGateway();
+    const executor = new SorobanSettlementExecutor(fakeSoroban(gateway), 5);
+    const result = await executor.execute(makeWindow([{ payee: payeeA, amount: 1n }], 42n));
+    expect(result).toMatchObject({ status: "EXECUTED", entriesOnChain: 1 });
+    expect(gateway.calls.map((call) => call.method)).toEqual(["add_entry"]);
   });
 });

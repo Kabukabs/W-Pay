@@ -25,6 +25,8 @@ import {
   RequestPasswordResetSchema,
   ResetPasswordSchema,
   RequestRefundSchema,
+  SettlementBatchSchema,
+  SettlementLinkInputSchema,
   SETTLEMENT_MAX_ENTRIES,
   SETTLEMENT_MAX_PERIOD_SECS,
   StellarAddressSchema,
@@ -257,6 +259,60 @@ describe("escrow, refund, subscription and webhook schemas", () => {
     });
     expect(far.success).toBe(false);
     expect(far.error?.issues[0]?.message).toContain(`${ESCROW_MAX_RELEASE_HORIZON_DAYS} days`);
+  });
+
+  it("bounds settlement batches by period, unique payees, and i128 total", () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const iso = (secs: number) => new Date(secs * 1000).toISOString();
+    const payeeA = address("G");
+    const payeeB = `G${"B".repeat(55)}`;
+    const valid = {
+      token: address("C"),
+      periodStart: iso(nowSecs - 3_600),
+      periodEnd: iso(nowSecs),
+      entries: [{ payee: payeeA, amount: "100" }],
+    };
+
+    expect(SettlementBatchSchema.safeParse(valid).success).toBe(true);
+    expect(
+      SettlementBatchSchema.safeParse({ ...valid, periodEnd: valid.periodStart }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({ ...valid, periodStart: iso(nowSecs + 60) }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({
+        ...valid,
+        periodStart: iso(nowSecs - SETTLEMENT_MAX_PERIOD_SECS - 60),
+      }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({
+        ...valid,
+        entries: [
+          { payee: payeeA, amount: "100" },
+          { payee: payeeA, amount: "200" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({
+        ...valid,
+        entries: [
+          { payee: payeeA, amount: I128_MAX.toString() },
+          { payee: payeeB, amount: I128_MAX.toString() },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates settlement link window ids within u64", () => {
+    expect(SettlementLinkInputSchema.parse({ windowId: "1" }).windowId).toBe("1");
+    expect(SettlementLinkInputSchema.safeParse({ windowId: "0" }).success).toBe(false);
+    expect(SettlementLinkInputSchema.safeParse({ windowId: "01" }).success).toBe(false);
+    expect(
+      SettlementLinkInputSchema.safeParse({ windowId: "18446744073709551616" }).success,
+    ).toBe(false);
   });
 
   it("requires a reason for refund requests", () => {

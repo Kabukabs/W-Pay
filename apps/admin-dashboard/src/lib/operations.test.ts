@@ -146,6 +146,7 @@ describe("invariant flags", () => {
       paidInvoicesWithoutPayment: 3,
       executedWindowsWithoutTx: 0,
       unknownEvents: 4,
+      feeDriftPayments: 0,
     } satisfies ConsistencyReport["invariants"]);
     expect(failingFlags(flags).map((flag) => flag.key)).toEqual([
       "paidInvoicesWithoutPayment",

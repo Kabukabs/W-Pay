@@ -365,29 +365,15 @@ export class WebhooksService implements OnModuleInit {
     dedupeKey: string,
   ): Promise<void> {
     try {
-      const endpoints = await this.prisma.webhookEndpoint.findMany({
-        where: { merchantId, active: true, deletedAt: null, events: { has: event } },
-      });
-      if (endpoints.length === 0) return;
-      await this.prisma.webhookDelivery.createMany({
-        data: endpoints.map((endpoint) => ({
-          endpointId: endpoint.id,
-          event,
-          payload: payload as object,
-          status: "PENDING",
-          attempts: 0,
-          nextAttemptAt: new Date(),
-        })),
+      await createWebhookDeliveries(this.prisma, {
+        merchantId,
+        event,
+        payload,
+        dedupeKey,
       });
     } catch (error) {
       this.logger.warn(`failed to enqueue ${event}: ${String(error)}`);
     }
-    await createWebhookDeliveries(this.prisma, {
-      merchantId,
-      event,
-      payload,
-      dedupeKey,
-    });
   }
 
   /** Attempts all due deliveries. Safe to call repeatedly. */

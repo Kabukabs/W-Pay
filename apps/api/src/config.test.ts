@@ -207,3 +207,31 @@ describe("page size bounds", () => {
     expect(clampPageSize(500)).toBe(100);
   });
 });
+
+describe("additional production validation", () => {
+  it("validates RPC and fallback URL lists and accepts explicit endpoints", () => {
+    const config = loadConfig({
+      ...base,
+      STELLAR_RPC_URL: "https://rpc.wpay.test",
+      STELLAR_HORIZON_URL: "https://horizon.wpay.test",
+      STELLAR_RPC_URLS: "https://rpc1.wpay.test,https://rpc2.wpay.test",
+      STELLAR_RPC_FALLBACK_URLS: "https://rpc3.wpay.test",
+    });
+    expect(config.env.STELLAR_RPC_URLS).toContain("https://rpc1.wpay.test");
+    expect(() =>
+      loadConfig({ ...base, STELLAR_RPC_URLS: "http://rpc1.wpay.test" }),
+    ).toThrow(/STELLAR_RPC_URLS/);
+    expect(() =>
+      loadConfig({ ...base, STELLAR_RPC_FALLBACK_URLS: "https://rpc.example.com" }),
+    ).toThrow(/STELLAR_RPC_FALLBACK_URLS/);
+  });
+
+  it("requires both email delivery settings in production", () => {
+    expect(() => loadConfig({ ...base, AUTH_EMAIL_API_KEY: undefined })).toThrow(
+      /AUTH_EMAIL_API_KEY and AUTH_EMAIL_FROM/,
+    );
+    expect(() => loadConfig({ ...base, AUTH_EMAIL_FROM: undefined })).toThrow(
+      /AUTH_EMAIL_API_KEY and AUTH_EMAIL_FROM/,
+    );
+  });
+});

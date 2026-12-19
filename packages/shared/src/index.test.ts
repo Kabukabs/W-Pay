@@ -1,16 +1,58 @@
 import { describe, expect, it } from "vitest";
 import {
   WPayError,
+  assertNever,
   backoffDelayMs,
   buildWalletAuthMessage,
   decodeCursor,
   encodeCursor,
+  err,
   isPositiveAmount,
+  newIdempotencyKey,
   normalizeAmount,
+  ok,
+  randomToken,
   shortAddress,
   signWebhook,
+  sleep,
   verifyWebhook,
 } from "./index";
+
+describe("results and errors", () => {
+  it("constructs ok and err results", () => {
+    expect(ok(7)).toEqual({ ok: true, value: 7 });
+    expect(err("boom")).toEqual({ ok: false, error: "boom" });
+  });
+
+  it("builds typed errors with status codes and optional details", () => {
+    expect(WPayError.unauthorized().statusCode).toBe(401);
+    expect(WPayError.forbidden().statusCode).toBe(403);
+    expect(WPayError.notFound().statusCode).toBe(404);
+    expect(WPayError.conflict("taken").statusCode).toBe(409);
+    expect(WPayError.notConfigured("missing").statusCode).toBe(503);
+    expect(new WPayError("BAD_REQUEST", "bad").toJSON()).toEqual({
+      code: "BAD_REQUEST",
+      message: "bad",
+    });
+    expect(new WPayError("BAD_REQUEST", "bad", 400, { field: "x" }).toJSON()).toEqual({
+      code: "BAD_REQUEST",
+      message: "bad",
+      details: { field: "x" },
+    });
+  });
+});
+
+describe("tokens and utilities", () => {
+  it("creates random hex tokens and idempotency keys", () => {
+    expect(randomToken(4)).toMatch(/^[0-9a-f]{8}$/);
+    expect(newIdempotencyKey()).toMatch(/^idem_[0-9a-f]{32}$/);
+  });
+
+  it("sleeps and throws on impossible values", async () => {
+    await expect(sleep(0)).resolves.toBeUndefined();
+    expect(() => assertNever("nope" as never)).toThrow("unexpected value: nope");
+  });
+});
 
 describe("amounts", () => {
   it("accepts positive integer strings only", () => {
@@ -103,6 +145,47 @@ describe("webhooks", () => {
         now,
       }),
     ).resolves.toBe(false);
+  });
+
+  it("rejects an empty secret list", async () => {
+    await expect(signWebhook("{}", [])).rejects.toThrow("at least one webhook signing secret is required");
+  });
+
+  it("rejects malformed timestamps and mismatched signature lengths", async () => {
+    const body = "{}";
+    await expect(
+      verifyWebhook({
+        body,
+        secret,
+        signature: "sha256=abc",
+        timestamp: "not-a-number",
+        now: 1_700_000_000,
+      }),
+    ).resolves.toBe(false);
+
+    const headers = await signWebhook(body, secret, 1_700_000_000);
+    await expect(
+      verifyWebhook({
+        body,
+        secret,
+        signature: "sha256=short",
+        timestamp: headers["x-wpay-timestamp"],
+        now: 1_700_000_000,
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it("uses the current clock when no timestamp is supplied", async () => {
+    const body = "{}";
+    const headers = await signWebhook(body, secret);
+    await expect(
+      verifyWebhook({
+        body,
+        secret,
+        signature: headers["x-wpay-signature"],
+        timestamp: headers["x-wpay-timestamp"],
+      }),
+    ).resolves.toBe(true);
   });
 
   it("verifies either signature during a webhook secret overlap window", async () => {

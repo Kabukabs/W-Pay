@@ -55,6 +55,11 @@ describe("Stellar asset registry", () => {
     expect(info.contractId).toBe(impostor);
     expect(info.verified).toBe(false);
     expect(info.label).toBe("Unverified asset");
+
+    const accountLike = `G${"A".repeat(55)}`;
+    const unknownIssuer = describeAsset("testnet", accountLike);
+    expect(unknownIssuer.contractId).toBeNull();
+    expect(unknownIssuer.verified).toBe(false);
   });
 
   it("matches asset code and issuer case-insensitively", () => {

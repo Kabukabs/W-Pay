@@ -18,4 +18,13 @@ regexes = [
   '''test-secret-that-is-long-enough-for-validation''',
   # Retired fake JWT fixture from config.test.ts (digits + abcdef, not a key).
   '''0123456789abcdef0123456789abcdef''',
+  # Public Stellar asset/contract addresses used in docs/API.md examples and
+  # the indexer fixture tests; these are public addresses, not credentials.
+  '''CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC''',
+  '''CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA''',
+  '''CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL''',
+  '''CCABDO7UZXYE4W6GVSEGSNNZTKSLFQGKXXQTH6OX7M7GKZ4Z6CUJNGZN''',
+  # Documentation placeholders for webhook secrets and idempotency keys.
+  '''whsec_6c1f0d1e2b3a49588776655443322110aabbccddeeff00112233445566778899''',
+  '''pay_5f2c1b9e4a''',
 ]

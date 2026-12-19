@@ -163,16 +163,6 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
 
   it("blocks delivery when the stored target is no longer safe", async () => {
     const target = await endpoint(["payment.settled"], "http://10.0.0.5/hook");
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "ssrf" });
-    const target = await prisma.webhookEndpoint.create({
-      data: {
-        merchantId,
-        url: "http://10.0.0.5/hook",
-        secret: `whsec_${run}private`,
-        events: ["payment.settled"],
-        active: true,
-      },
-    });
     await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "ssrf" }, "ssrf");
 
     delete process.env.WEBHOOK_ALLOW_PRIVATE_TARGETS;
@@ -283,7 +273,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     const oldSecret = secretService.decrypt(target);
     const rotated = await service.rotateSecret(owner as never, target.id);
     responses = [200];
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "rotate" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "rotate" }, "rotate");
     expect(await service.drain()).toBe(1);
     const last = captured[captured.length - 1]!;
 
@@ -312,7 +302,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
 
   it("soft-deletes endpoints and retains delivery history with an audit record", async () => {
     const target = await endpoint();
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "history" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "history" }, "history");
     const before = await prisma.webhookDelivery.count({ where: { endpointId: target.id } });
     const owner = { id: userId, role: "USER" as const, viaApiKey: false };
     await service.remove(owner as never, target.id);
@@ -512,17 +502,6 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   it("records a connection error as the failure reason", async () => {
     // Port 1 is reserved and refuses connections.
     const target = await endpoint(["payment.settled"], "http://127.0.0.1:1/hook");
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "down" });
-    const target = await prisma.webhookEndpoint.create({
-      data: {
-        merchantId,
-        // Port 1 is reserved and refuses connections.
-        url: "http://127.0.0.1:1/hook",
-        secret: `whsec_${run}dead`,
-        events: ["payment.settled"],
-        active: true,
-      },
-    });
     await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "down" }, "down");
     await service.drain();
 
