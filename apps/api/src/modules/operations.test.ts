@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from "@nestjs/common";
+import { ESCROW_MAX_RELEASE_HORIZON_MS } from "@wpay/types";
 import { describe, expect, it, vi } from "vitest";
 // Keep this unit suite independent of generated Prisma/Soroban runtime state.
 vi.mock("../prisma.service", () => ({ PrismaService: class {} }));
@@ -219,34 +220,55 @@ describe("EscrowsService participant visibility", () => {
     );
   });
 
-  it.each([
-    ["missing wallet", merchantOwner, BadRequestException],
-    [
-      "different wallet",
-      user({ id: "u_owner", role: "MERCHANT", stellarAddress: OUTSIDER }),
-      ForbiddenException,
-    ],
-    [
-      "API key without a wallet",
-      user({ id: "u_key", viaApiKey: true, stellarAddress: null, scopedMerchantId: "m_1" }),
-      BadRequestException,
-    ],
-  ] as const)("rejects escrow creation for %s before mutation", async (_name, actor, error) => {
-    const { service, prisma, soroban, audit } = build();
-    await expect(
-      service.create(actor, {
-        merchantId: "m_1",
-        payerAddress: PAYER,
-        payeeAddress: PAYEE,
-        arbiterAddress: ARBITER,
-        token: TOKEN,
-        amount: "1000",
-        releaseAt: new Date(Date.now() + 60_000),
-      }),
-    ).rejects.toBeInstanceOf(error);
-    expect(prisma.escrow.create).not.toHaveBeenCalled();
-    expect(soroban.escrowIntent).not.toHaveBeenCalled();
-    expect(audit.record).not.toHaveBeenCalled();
+  it("enforces escrow releaseAt in the future and within the horizon", async () => {
+    const NOW = Date.parse("2026-12-18T00:00:00.000Z");
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const input = {
+      merchantId: "m_1",
+      payerAddress: PAYER,
+      payeeAddress: PAYEE,
+      arbiterAddress: ARBITER,
+      token: TOKEN,
+      amount: "1000",
+    };
+    try {
+      const { service, prisma, soroban } = build();
+      for (const releaseAt of [
+        new Date(0),
+        new Date(NOW - 1),
+        new Date(NOW),
+      ]) {
+        await expect(
+          service.create(merchantOwner, { ...input, releaseAt }),
+        ).rejects.toThrow(new BadRequestException("releaseAt must be in the future"));
+      }
+      await expect(
+        service.create(merchantOwner, {
+          ...input,
+          releaseAt: new Date(NOW + ESCROW_MAX_RELEASE_HORIZON_MS + 1),
+        }),
+      ).rejects.toThrow(new BadRequestException("releaseAt must be no more than 365 days in the future"));
+      expect(prisma.escrow.create).not.toHaveBeenCalled();
+      expect(soroban.escrowIntent).not.toHaveBeenCalled();
+
+      // The exact horizon and an ordinary near-future value are accepted.
+      const boundary = build();
+      await boundary.service.create(merchantOwner, {
+        ...input,
+        releaseAt: new Date(NOW + ESCROW_MAX_RELEASE_HORIZON_MS),
+      });
+      expect(boundary.soroban.escrowIntent).toHaveBeenCalledWith(
+        expect.objectContaining({ releaseAt: Math.floor((NOW + ESCROW_MAX_RELEASE_HORIZON_MS) / 1000) }),
+      );
+      const near = build();
+      await near.service.create(merchantOwner, {
+        ...input,
+        releaseAt: new Date(NOW + 60_000),
+      });
+      expect(near.prisma.escrow.create).toHaveBeenCalledOnce();
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });
 

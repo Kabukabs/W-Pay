@@ -579,6 +579,27 @@ export interface PublicPaymentLinkRecord extends PaymentLinkRecord {
   redeemable: boolean;
 }
 
+/** Maximum window between creating an escrow and its `releaseAt` timestamp. */
+export const ESCROW_MAX_RELEASE_HORIZON_DAYS = 365;
+export const ESCROW_MAX_RELEASE_HORIZON_MS =
+  ESCROW_MAX_RELEASE_HORIZON_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * Returns why `releaseAt` is invalid for a new escrow, or `null` when it is
+ * strictly in the future and within the release horizon. Mirrors
+ * `validation::require_future_within` in `wpay-common`.
+ */
+export function escrowReleaseAtError(releaseAt: Date, nowMs: number = Date.now()): string | null {
+  const releaseMs = releaseAt.getTime();
+  if (releaseMs <= nowMs) {
+    return "releaseAt must be in the future";
+  }
+  if (releaseMs - nowMs > ESCROW_MAX_RELEASE_HORIZON_MS) {
+    return `releaseAt must be no more than ${ESCROW_MAX_RELEASE_HORIZON_DAYS} days in the future`;
+  }
+  return null;
+}
+
 export const CreateEscrowSchema = z.object({
   merchantId: z.string().min(1),
   payerAddress: StellarAddressSchema,
@@ -587,6 +608,11 @@ export const CreateEscrowSchema = z.object({
   token: StellarAddressSchema,
   amount: PositiveAmountSchema,
   releaseAt: z.coerce.date(),
+}).superRefine((value, ctx) => {
+  const message = escrowReleaseAtError(value.releaseAt);
+  if (message) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["releaseAt"], message });
+  }
 });
 export type CreateEscrowInput = z.infer<typeof CreateEscrowSchema>;
 

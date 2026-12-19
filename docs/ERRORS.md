@@ -18,7 +18,12 @@ include a request id field. Send your own `x-request-id` header if you want to
 correlate logs, or read the response header.
 
 The SDK maps errors to `ApiError` with `statusCode`, `code`, `message` and
-optional `details`.
+optional `details`. `ApiError` also exposes `requestId` (from the body or the
+`x-request-id` header), `retryAfterMs` (parsed `Retry-After` seconds or HTTP
+date) and `headers`. The client retries idempotent GET/HEAD requests on 429,
+5xx and network/timeout failures with bounded exponential backoff and jitter,
+honors `Retry-After` on 429/503, and single-flights concurrent 401 refreshes;
+see [SDK retries, timeouts and auth refresh](DEVELOPER_PORTAL.md#sdk-retries-timeouts-and-auth-refresh).
 
 ## Status codes and default codes
 
@@ -80,6 +85,8 @@ The message text is human-readable and may change; branch on `statusCode` and
 | Soroban contracts not configured on invoice intent or link redeem | 409 | `CONFLICT` | `Soroban contracts are not configured` |
 | Soroban contracts not configured on confirm/intent endpoints using 503 | 503 | `NOT_CONFIGURED` | `Soroban contracts are not configured` |
 | Refund not linked on chain | 409 | `REFUND_NOT_LINKED` | `the on-chain refund id is not indexed yet; retry after the indexer catches up` |
+| Escrow `releaseAt` zero, past or equal to now | 400 | `BAD_REQUEST` / `VALIDATION_FAILED` | `releaseAt must be in the future` |
+| Escrow `releaseAt` beyond the 365-day horizon | 400 | `BAD_REQUEST` / `VALIDATION_FAILED` | `releaseAt must be no more than 365 days in the future` |
 | Payment link token is `native` or a `G...` issuer | 400 | `BAD_REQUEST` | `token must be a Stellar Asset Contract id (C...); use the native XLM SAC address for XLM` |
 | Transaction not successful or does not match invoice | 400 | `BAD_REQUEST` | `transaction is not successful (FAILED)` or `transaction does not match this invoice` |
 | Payment submitted after invoice expiry (judged at ledger time) | 400 | `BAD_REQUEST` | `payment was submitted after the invoice expired` |

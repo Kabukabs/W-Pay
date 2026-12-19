@@ -7,9 +7,15 @@ export interface AdminCapabilities {
   settlementCancellation: boolean;
   settlementBatchPrep: boolean;
   settlementExecutionSigning: boolean;
+  settlementAutomationRead: boolean;
+  settlementAutomationPrepare: boolean;
+  settlementAutomationExecute: boolean;
+  settlementRetry: boolean;
+  settlementReconciliationRead: boolean;
   merchantReview: boolean;
   auditRead: boolean;
   indexerReadAndResolve: boolean;
+  indexerConsistencyRead: boolean;
   indexerReplay: boolean;
   notificationsRead: boolean;
 }
@@ -24,9 +30,15 @@ export function adminCapabilities(role: UserRole | string | null | undefined): A
     settlementCancellation: admin,
     settlementBatchPrep: staff,
     settlementExecutionSigning: admin,
+    settlementAutomationRead: staff,
+    settlementAutomationPrepare: staff,
+    settlementAutomationExecute: admin,
+    settlementRetry: admin,
+    settlementReconciliationRead: staff,
     merchantReview: staff,
     auditRead: staff,
     indexerReadAndResolve: staff,
+    indexerConsistencyRead: staff,
     indexerReplay: admin,
     notificationsRead: staff,
   };
