@@ -602,6 +602,14 @@ curl -s -X PATCH "$API/v1/merchants/$MERCHANT_ID" \
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (invalid current status or registry contracts not configured).
 - **SDK:** [`api.merchants.suspend`](../packages/sdk/src/api.ts).
 
+#### `POST /v1/merchants/:id/registration-intent`
+
+- **Auth:** Required; the authenticated wallet must be the merchant owner.
+- **Body:** none.
+- **Success:** `201` — `TransactionIntent` (`merchant_registry.register`) for the owner to sign and submit through `/v1/transactions/submit`. The database `registryId` stays `null` until the indexer observes the registry `register` event for the owner address; an operator then approves the merchant.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (merchant already has a `registryId`, or registry contracts are not configured).
+- **SDK:** [`api.merchants.registrationIntent`](../packages/sdk/src/api.ts).
+
 #### `POST /v1/merchants/:id/settlement-intent`
 
 - **Auth:** Required; caller must have merchant access.

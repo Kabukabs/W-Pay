@@ -93,6 +93,24 @@ describe("contract call builders", () => {
     expect(cleared.args[2]?.switch().name).toBe("scvVoid");
   });
 
+  it("encodes merchant registration in contract argument order", () => {
+    const call = calls.registerMerchant({
+      owner: Keypair.random().publicKey(),
+      settlement: Keypair.random().publicKey(),
+      name: "Acme",
+      feeBps: 250,
+    });
+
+    expect(call.contract).toBe("merchantRegistry");
+    expect(call.method).toBe("register");
+    expect(call.args.map((arg) => arg.switch().name)).toEqual([
+      "scvAddress",
+      "scvAddress",
+      "scvString",
+      "scvU32",
+    ]);
+  });
+
   it("rejects a malformed bytes32", () => {
     expect(() => scv.bytes32("not-hex")).toThrow(/bytes32/);
   });

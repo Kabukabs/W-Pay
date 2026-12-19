@@ -242,6 +242,25 @@ export const calls = {
     };
   },
 
+  /** MerchantRegistry.register(owner, settlement, name, fee_bps) — signed by the owner wallet. */
+  registerMerchant(input: {
+    owner: string;
+    settlement: string;
+    name: string;
+    feeBps: number;
+  }): ContractCall {
+    return {
+      contract: "merchantRegistry",
+      method: "register",
+      args: [
+        scv.address(input.owner),
+        scv.address(input.settlement),
+        scv.string(input.name),
+        scv.u32(input.feeBps),
+      ],
+    };
+  },
+
   /** MerchantRegistry.update_settlement(owner, merchant_id, settlement) */
   updateMerchantSettlement(
     owner: string,

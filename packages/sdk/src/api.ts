@@ -622,6 +622,8 @@ export class WPayApi {
         "POST",
         `/v1/merchants/${id}/suspend`,
       ),
+    registrationIntent: (id: string) =>
+      this.http.request<TransactionIntent>("POST", `/v1/merchants/${id}/registration-intent`),
     settlementIntent: (id: string, settlementAddress: string) =>
       this.http.request<TransactionIntent>("POST", `/v1/merchants/${id}/settlement-intent`, {
         settlementAddress,

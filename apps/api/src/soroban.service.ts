@@ -449,6 +449,20 @@ export class SorobanService {
     );
   }
 
+  registerMerchantIntent(input: {
+    owner: string;
+    settlement: string;
+    name: string;
+    feeBps: number;
+  }): Promise<TransactionIntent | null> {
+    return this.intent(
+      "merchantRegistry",
+      input.owner,
+      calls.registerMerchant(input),
+      "Register merchant on chain",
+    );
+  }
+
   updateMerchantSettlementIntent(
     owner: string,
     merchantId: bigint,
