@@ -6,7 +6,7 @@ post-migration verification checklist. Operational docs (`INSTALL.md`,
 
 ## Repository state
 
-The repository contains **19 migrations** in
+The repository contains **21 migrations** in
 `packages/database/prisma/migrations/`:
 
 | Migration | Purpose |
@@ -30,13 +30,16 @@ The repository contains **19 migrations** in
 | `20261221000000_authoritative_fee_tracking` | `Payment.quotedFee` and `Payment.feeDrift` to record the captured quote and settlement fee divergence |
 | `20261222000000_account_lifecycle` | `User.emailVerifiedAt` (backfilled from `createdAt`) and the `AccountToken` table for email-verification and password-reset tokens |
 | `20261223000000_api_key_scopes_and_pending_states` | `ApiKey.scopes` backfilled with read-only defaults and `PENDING` added to `SubscriptionStatus` and `SettlementStatus` |
+| `20261224000000_indexer_failure_resolution` | Nullable `IndexerFailure.resolvedBy` and `IndexerFailure.resolutionNote` so resolving a failure no longer overwrites the original `reason` |
+| `20261224000100_user_token_version` | `User.tokenVersion` (default `0`) embedded in access tokens and incremented on logout-all, refresh-token reuse and password change |
 
 Migrations after 0007 are additive (`0008_settlement_automation`,
 `0009_payment_links`, `0010_notification_events`, `0010_refresh_token_rotated_at`,
 `0011_settlement_terminal_at`, `20261218000000_settlement_terminal_and_indexer_gap`,
 `20261219000000_webhook_delivery_deduplication`, `20261219000000_webhook_secret_encryption`,
 `20261220000000_data_retention_archives`, `20261221000000_authoritative_fee_tracking`,
-`20261222000000_account_lifecycle` and `20261223000000_api_key_scopes_and_pending_states`):
+`20261222000000_account_lifecycle`, `20261223000000_api_key_scopes_and_pending_states`,
+`20261224000000_indexer_failure_resolution` and `20261224000100_user_token_version`):
 they add nullable columns, columns with defaults, tables, indexes, enum values and
 foreign keys; they do not drop or rename existing data. The two settlement migrations
 replace the `SettlementWindow` retry index with equivalent broader indexes. The
@@ -46,13 +49,14 @@ the API-key migration backfills existing keys with the read-only scope defaults.
 ## Hosted rollout status
 
 The hosted Neon database was last migrated at **7 migrations**
-(`0001`–`0007`). All twelve migrations after it — `0008_settlement_automation`,
+(`0001`–`0007`). All fourteen migrations after it — `0008_settlement_automation`,
 `0009_payment_links`, `0010_notification_events`,
 `0010_refresh_token_rotated_at`, `0011_settlement_terminal_at`,
 `20261218000000_settlement_terminal_and_indexer_gap`,
 `20261219000000_webhook_delivery_deduplication`, `20261219000000_webhook_secret_encryption`,
 `20261220000000_data_retention_archives`, `20261221000000_authoritative_fee_tracking`,
-`20261222000000_account_lifecycle` and `20261223000000_api_key_scopes_and_pending_states` — are **pending** on hosted
+`20261222000000_account_lifecycle`, `20261223000000_api_key_scopes_and_pending_states`,
+`20261224000000_indexer_failure_resolution` and `20261224000100_user_token_version` — are **pending** on hosted
 until the owner runs `pnpm db:migrate` against the unpooled Neon connection
 string and redeploys the Vercel API. The hosted API currently predates the
 settlement-automation, payment-link, asset-registry and notification-event
@@ -71,7 +75,7 @@ Always take a backup/snapshot first. On a fresh checkout:
 
 ```bash
 pnpm db:generate
-pnpm db:migrate          # prisma migrate deploy: applies all 19 migrations
+pnpm db:migrate          # prisma migrate deploy: applies all 21 migrations
 ```
 
 To migrate a hosted database (owner credentials required; never commit them):
@@ -86,13 +90,13 @@ Run every step after `prisma migrate deploy` and before exposing traffic or
 calling smoke tests. Replace `$DATABASE_URL` and `$API` (for example
 `https://wpay-api-six.vercel.app`) with the target environment.
 
-### 1. Confirm `prisma migrate deploy` applied all 19 migrations
+### 1. Confirm `prisma migrate deploy` applied all 21 migrations
 
 ```bash
 pnpm --filter @wpay/database exec prisma migrate status
 ```
 
-Expected: `Database schema is up to date!` and all 19 migrations listed as
+Expected: `Database schema is up to date!` and all 21 migrations listed as
 applied (no pending migrations).
 
 For a direct database check (works against Neon or local PostgreSQL):
@@ -102,13 +106,13 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 SELECT count(*) AS applied_migrations
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL;
--- expected: 19
+-- expected: 21
 
 SELECT migration_name, finished_at
 FROM "_prisma_migrations"
 WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
 ORDER BY migration_name;
--- expected: 0001_init through 20261223000000_api_key_scopes_and_pending_states
+-- expected: 0001_init through 20261224000100_user_token_version
 SQL
 ```
 
@@ -286,7 +290,7 @@ Also confirm the hosted `GET /v1/admin/settlements/automation` route and
 `/v1/health/metrics` return `200` (not `404`) as recorded in
 [DEPLOYMENT_VERIFICATION.md](DEPLOYMENT_VERIFICATION.md). Once all checks pass,
 record the deployment date and evidence in `DEPLOYMENTS.md` and update the
-hosted row from 7 applied migrations to 19.
+hosted row from 7 applied migrations to 21.
 
 ## Adding a new migration
 

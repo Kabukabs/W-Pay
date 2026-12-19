@@ -166,6 +166,7 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
     };
 
     const prisma = {
+      user: { update: vi.fn(async () => ({})) },
       refreshToken: txClient.refreshToken,
       auditLog: { create: vi.fn(async () => ({})) },
       $transaction: async <T>(fn: (tx: typeof txClient) => Promise<T>): Promise<T> => {

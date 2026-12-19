@@ -45,6 +45,7 @@ function guard(record: Record<string, unknown> = {}) {
     ),
   } as unknown as Reflector;
   const prisma = {
+    user: { findUnique: vi.fn().mockResolvedValue({ tokenVersion: 0 }) },
     apiKey: {
       findFirst: vi.fn().mockResolvedValue({
         id: "key_1",

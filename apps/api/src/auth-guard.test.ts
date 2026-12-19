@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { UnauthorizedException } from "@nestjs/common";
 import type { ExecutionContext } from "@nestjs/common";
 import { JwtService } from "@nestjs/jwt";
@@ -25,7 +25,10 @@ function context(authorization?: string): ExecutionContext {
 function guard(): AuthGuard {
   const reflector = { getAllAndOverride: () => false } as unknown as Reflector;
   const jwt = new JwtService({ secret, signOptions: { algorithm: "HS256" } });
-  return new AuthGuard(reflector, jwt, {} as never, {
+  const prisma = {
+    user: { findUnique: vi.fn(async () => ({ tokenVersion: 0 })) },
+  };
+  return new AuthGuard(reflector, jwt, prisma as never, {
     adminAddresses: [],
   } as unknown as AppConfig);
 }

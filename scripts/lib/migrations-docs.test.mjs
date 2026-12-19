@@ -25,10 +25,10 @@ const operationalDocs = [
   "docs/MIGRATIONS.md",
 ];
 
-test("repository has the documented nineteen migrations", () => {
-  assert.equal(migrationNames.length, 19, `unexpected migration set: ${migrationNames.join(", ")}`);
+test("repository has the documented twenty-one migrations", () => {
+  assert.equal(migrationNames.length, 21, `unexpected migration set: ${migrationNames.join(", ")}`);
   assert.equal(migrationNames[0], "0001_init");
-  assert.equal(migrationNames.at(-1), "20261223000000_api_key_scopes_and_pending_states");
+  assert.equal(migrationNames.at(-1), "20261224000100_user_token_version");
 });
 
 test("operational docs reference 0010 and avoid stale counts", () => {
@@ -48,11 +48,15 @@ test("operational docs reference 0010 and avoid stale counts", () => {
     /\b14 migrations\b/i,
     /has 14 migrations/i,
     /confirm 14 applied migrations/i,
+    /\b19 migrations\b/i,
+    /has 19 migrations/i,
+    /confirm 19 applied migrations/i,
+    /0001_init\s+…\s+20261223000000_api_key_scopes_and_pending_states/,
   ];
   for (const doc of operationalDocs) {
     const contents = read(doc);
     assert.match(contents, /0010_notification_events/, `${doc} must mention migration 0010_notification_events`);
-    assert.match(contents, /\b19\b/, `${doc} must state the current 19-migration count`);
+    assert.match(contents, /\b21\b/, `${doc} must state the current 21-migration count`);
     for (const pattern of stalePatterns) {
       assert.doesNotMatch(contents, pattern, `${doc} still contains stale migration text: ${pattern}`);
     }

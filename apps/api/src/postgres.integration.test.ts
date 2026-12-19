@@ -566,16 +566,17 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     it("revokes a refresh token on logout", async () => {
       const session = await json<{ csrfToken: string; user: { id: string } }>(
         harness.baseUrl,
-        "/auth/login",
+        "/auth/register",
         {
           method: "POST",
           body: {
-            email: `admin.${run}@wpay.test`,
+            email: `logout.${run}@wpay.test`,
             password: "correct-horse-battery",
           },
         },
       );
       expect(session.status).toBe(201);
+      created.users.push(session.body.user.id);
       const cookies = cookieHeader(session.setCookie);
       const logout = await json<{ revoked: boolean }>(harness.baseUrl, "/auth/logout", {
         method: "POST",

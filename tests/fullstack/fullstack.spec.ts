@@ -457,7 +457,8 @@ test("operator approves a pending merchant and resolves an indexer failure", asy
 
   const resolved = await prisma.indexerFailure.findUnique({ where: { id: failure.id } });
   expect(resolved?.resolvedAt).not.toBeNull();
-  expect(resolved?.reason).toBe("manually resolved by operator");
+  expect(resolved?.reason).toBe(INDEXER_FAILURE_REASON);
+  expect(resolved?.resolutionNote).toBeNull();
   const failureAudit = await prisma.auditLog.findFirst({
     where: { action: "indexer.failure.resolve", entityId: failure.id },
   });

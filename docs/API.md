@@ -20,8 +20,10 @@ The hosted deployment has 7 migrations applied; migrations
 `20261220000000_data_retention_archives`,
 `20261221000000_authoritative_fee_tracking`,
 `20261222000000_account_lifecycle` and
-`20261223000000_api_key_scopes_and_pending_states` are pending on hosted,
-while the repository contains 19 migrations. Every amount is a decimal string of
+`20261223000000_api_key_scopes_and_pending_states`,
+`20261224000000_indexer_failure_resolution` and
+`20261224000100_user_token_version` are pending on hosted,
+while the repository contains 21 migrations. Every amount is a decimal string of
 base units (stroops for 7-decimal assets); for example `"10000000"` is `1.0000000`
 XLM. Amounts are strings because Soroban uses `i128`, which exceeds JavaScript's
 safe integer range.
@@ -38,7 +40,7 @@ safe integer range.
 - **Pagination, errors, idempotency, auth:** see the sections below. All paths in
   this document include the `/v1` global prefix.
 - **Hosted migration status:** this reference describes the repository code,
-  which has 19 migrations. The hosted database baseline is 7 migrations;
+  which has 21 migrations. The hosted database baseline is 7 migrations;
   `0008_settlement_automation`, `0009_payment_links`,
   `0010_notification_events`, `0010_refresh_token_rotated_at`,
   `0011_settlement_terminal_at`,
@@ -48,10 +50,12 @@ safe integer range.
   `20261220000000_data_retention_archives`,
   `20261221000000_authoritative_fee_tracking`,
   `20261222000000_account_lifecycle` and
-  `20261223000000_api_key_scopes_and_pending_states` are pending and not
+  `20261223000000_api_key_scopes_and_pending_states`,
+  `20261224000000_indexer_failure_resolution` and
+  `20261224000100_user_token_version` are pending and not
   applied there, so hosted behavior may lag this reference until redeployed.
 
-> **Hosted database:** the repository contains 19 migrations, including
+> **Hosted database:** the repository contains 21 migrations, including
 > `0008_settlement_automation`, `0009_payment_links`,
 > `0010_notification_events`, `0010_refresh_token_rotated_at`,
 > `0011_settlement_terminal_at`,
@@ -61,8 +65,10 @@ safe integer range.
 > `20261220000000_data_retention_archives`,
 > `20261221000000_authoritative_fee_tracking`,
 > `20261222000000_account_lifecycle` and
-> `20261223000000_api_key_scopes_and_pending_states`. The hosted Neon database
-> was last migrated at 7 migrations; all twelve are pending there until
+> `20261223000000_api_key_scopes_and_pending_states`,
+> `20261224000000_indexer_failure_resolution` and
+> `20261224000100_user_token_version`. The hosted Neon database
+> was last migrated at 7 migrations; all fourteen are pending there until
 > `pnpm db:migrate` runs against the unpooled URL.
 
 ## Authentication

@@ -44,6 +44,8 @@ const MIGRATIONS = [
   "20261221000000_authoritative_fee_tracking",
   "20261222000000_account_lifecycle",
   "20261223000000_api_key_scopes_and_pending_states",
+  "20261224000000_indexer_failure_resolution",
+  "20261224000100_user_token_version",
 ] as const;
 
 const ID = {
@@ -1943,6 +1945,74 @@ describe.skipIf(!connectionString)("PostgreSQL migration regression", () => {
         pending.map((entry) => entry.typname),
         ["SettlementStatus", "SubscriptionStatus"],
       );
+    });
+  });
+
+  it("20261224000000_indexer_failure_resolution keeps the original failure reason", async () => {
+    const stage = "20261224000000_indexer_failure_resolution";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("resolution metadata columns exist and preserve the reason", async () => {
+      await assertColumn("IndexerFailure", "resolvedBy", { dataType: "text", nullable: true });
+      await assertColumn("IndexerFailure", "resolutionNote", { dataType: "text", nullable: true });
+      await insertRow("IndexerFailure", {
+        id: "temp_failure_resolution",
+        contractId: "CSEEDCONTRACT",
+        eventIndex: "seed-event-1",
+        txHash: "seed-failure-tx",
+        ledger: 12345,
+        kind: "projection",
+        reason: "original projection failure",
+        createdAt: T,
+        updatedAt: T,
+      });
+      await prisma.$executeRawUnsafe(
+        `UPDATE "IndexerFailure"
+            SET "resolvedAt" = $1::timestamp(3), "resolvedBy" = 'operator', "resolutionNote" = 'replayed'
+          WHERE "id" = 'temp_failure_resolution'`,
+        T,
+      );
+      const resolved = await rows<{
+        reason: string;
+        resolvedBy: string;
+        resolutionNote: string;
+      }>(
+        `SELECT "reason", "resolvedBy", "resolutionNote"
+           FROM "IndexerFailure"
+          WHERE "id" = 'temp_failure_resolution'`,
+      );
+      assert.equal(resolved[0]?.reason, "original projection failure");
+      assert.equal(resolved[0]?.resolvedBy, "operator");
+      assert.equal(resolved[0]?.resolutionNote, "replayed");
+    });
+  });
+
+  it("20261224000100_user_token_version defaults existing users to zero", async () => {
+    const stage = "20261224000100_user_token_version";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("existing users receive token version zero and can be incremented", async () => {
+      await assertColumn("User", "tokenVersion", {
+        dataType: "integer",
+        nullable: false,
+        defaultIncludes: "0",
+      });
+      const existing = await rows<{ tokenVersion: number }>(
+        `SELECT "tokenVersion" FROM "User" WHERE "id" = $1`,
+        ID.user,
+      );
+      assert.equal(existing[0]?.tokenVersion, 0);
+      await prisma.$executeRawUnsafe(
+        `UPDATE "User" SET "tokenVersion" = "tokenVersion" + 1 WHERE "id" = $1`,
+        ID.user,
+      );
+      const bumped = await rows<{ tokenVersion: number }>(
+        `SELECT "tokenVersion" FROM "User" WHERE "id" = $1`,
+        ID.user,
+      );
+      assert.equal(bumped[0]?.tokenVersion, 1);
     });
   });
 
