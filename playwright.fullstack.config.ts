@@ -6,6 +6,7 @@ const require = createRequire(path.join(process.cwd(), "package.json"));
 const constants = require("./tests/fullstack/constants.cjs") as {
   PAYMENT_ROUTER_ID: string;
   MERCHANT_REGISTRY_ID: string;
+  FEE_MANAGER_ID: string;
 };
 
 const apiUrl = "http://localhost:4100";
@@ -32,6 +33,7 @@ const apiEnv = {
   STELLAR_RPC_URL: "http://127.0.0.1:4200",
   CONTRACT_PAYMENT_ROUTER_ID: constants.PAYMENT_ROUTER_ID,
   CONTRACT_MERCHANT_REGISTRY_ID: constants.MERCHANT_REGISTRY_ID,
+  CONTRACT_FEE_MANAGER_ID: constants.FEE_MANAGER_ID,
   API_PORT: "4100",
   API_PUBLIC_URL: apiUrl,
   WEB_PUBLIC_URL: "http://localhost:3100",

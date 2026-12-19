@@ -12,7 +12,8 @@ ARG NEXT_PUBLIC_API_URL
 RUN test -n "$NEXT_PUBLIC_API_URL" || { echo "NEXT_PUBLIC_API_URL build argument is required"; exit 1; }
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json vitest.coverage.ts ./
+COPY scripts/bundle-budget.json scripts/check-bundle-budget.mjs ./scripts/
 COPY packages ./packages
 COPY apps/${APP} ./apps/${APP}
 RUN pnpm install --frozen-lockfile --filter @wpay/${APP}...

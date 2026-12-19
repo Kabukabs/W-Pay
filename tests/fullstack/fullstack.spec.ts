@@ -66,9 +66,12 @@ test("registers a merchant through wallet sign-in and onboarding", async ({ page
   await expect(page.getByRole("heading", { name: "Merchant operations" })).toBeVisible();
   await expect(page.getByText("PENDING", { exact: true })).toBeVisible();
   await expect(page.getByText(ONBOARDING_WALLET.address)).toBeVisible();
-  await expect(page.getByText("250 bps fee")).toBeVisible();
+  await expect(page.getByText("250 bps fallback fee", { exact: true })).toBeVisible();
   await expect(page.getByText("not on chain")).toBeVisible();
-  await expect(page.getByText("Gross volume (30d)")).toBeVisible();
+  await expect(page.getByText("No payment activity yet")).toBeVisible();
+  await expect(
+    page.getByText("Per-token analytics appear once payments are created."),
+  ).toBeVisible();
 
   const user = await prisma.user.findUnique({
     where: { stellarAddress: ONBOARDING_WALLET.address },
@@ -124,7 +127,7 @@ test("signs in as a seeded merchant and creates an invoice and payment link", as
   await expect(page.getByRole("heading", { name: "Merchant operations" })).toBeVisible();
   await expect(page.getByText("ACTIVE", { exact: true })).toBeVisible();
   await expect(page.getByText("registry #6801")).toBeVisible();
-  await expect(page.getByText("250 bps fee")).toBeVisible();
+  await expect(page.getByText("250 bps on-chain fee", { exact: true })).toBeVisible();
   await expect(page.getByText(MERCHANT_WALLET.address)).toBeVisible();
 
   await page.getByRole("tab", { name: "Invoices", exact: true }).click();
@@ -442,7 +445,11 @@ test("operator approves a pending merchant and resolves an indexer failure", asy
 
   await page.getByRole("tab", { name: "Indexer", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Indexer status" })).toBeVisible();
-  await expect(page.getByText(String(INDEXER_CHECKPOINT_LEDGER))).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Indexer checkpoints table" })
+      .getByText(String(INDEXER_CHECKPOINT_LEDGER)),
+  ).toBeVisible();
   await expect(page.getByText(INDEXER_FAILURE_REASON)).toBeVisible();
   const failureRow = page.locator("tbody tr", { hasText: INDEXER_FAILURE_REASON });
   await failureRow.getByRole("button", { name: "Mark resolved" }).click();

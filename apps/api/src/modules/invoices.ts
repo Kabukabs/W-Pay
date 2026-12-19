@@ -30,7 +30,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize, describeAsset, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma, createNotification } from "@wpay/database";
+import { Prisma, createNotification, createWebhookDeliveries } from "@wpay/database";
 import { expireInvoiceAndQueueWebhook } from "../invoice-expiry";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
@@ -422,7 +422,13 @@ export class InvoicesService {
           tx,
         ): Promise<{
           invoice: InvoiceRow;
-          settledPayment: { id: string; merchantId: string; amount: bigint } | null;
+          settledPayment: {
+            id: string;
+            merchantId: string;
+            amount: bigint;
+            fee: bigint;
+            net: bigint;
+          } | null;
         }> => {
         let payment = await tx.payment.findFirst({
           where: {
@@ -441,7 +447,13 @@ export class InvoicesService {
         if (payment?.status === "SETTLED" && payment.txHash !== txHash) {
           throw new ConflictException("transaction is already linked to another payment");
         }
-        let settledPayment: { id: string; merchantId: string; amount: bigint } | null = null;
+        let settledPayment: {
+          id: string;
+          merchantId: string;
+          amount: bigint;
+          fee: bigint;
+          net: bigint;
+        } | null = null;
         if (!payment) {
           const candidates = await tx.payment.findMany({
             where: {
@@ -480,6 +492,8 @@ export class InvoicesService {
               id: payment.id,
               merchantId: payment.merchantId,
               amount: payment.amount,
+              fee: payment.fee,
+              net: payment.net,
             };
           }
         } else if (!payment) {
@@ -504,6 +518,8 @@ export class InvoicesService {
             id: payment.id,
             merchantId: payment.merchantId,
             amount: payment.amount,
+            fee: payment.fee,
+            net: payment.net,
           };
         }
         const marked = await tx.invoice.updateMany({
@@ -522,6 +538,40 @@ export class InvoicesService {
             return { invoice: current, settledPayment: null };
           }
           throw new ConflictException("invoice was finalised by another transaction");
+        }
+        await createWebhookDeliveries(tx, {
+          merchantId: row.merchantId,
+          event: "invoice.paid",
+          dedupeKey: `${row.id}:${txHash}`,
+          payload: {
+            invoiceId: row.id,
+            number: row.number,
+            merchantId: row.merchantId,
+            amount: row.amount.toString(),
+            paymentId: payment.id,
+            txHash,
+            ...(row.contractInvoiceId != null
+              ? { contractInvoiceId: row.contractInvoiceId.toString() }
+              : {}),
+            contractPaymentId: verified.contractPaymentId.toString(),
+          },
+        });
+        if (settledPayment) {
+          await createWebhookDeliveries(tx, {
+            merchantId: settledPayment.merchantId,
+            event: "payment.settled",
+            dedupeKey: `${settledPayment.id}:${txHash}`,
+            payload: {
+              paymentId: settledPayment.id,
+              merchantId: settledPayment.merchantId,
+              txHash,
+              contractPaymentId: verified.contractPaymentId.toString(),
+              ledger: outcome.ledger,
+              amount: settledPayment.amount.toString(),
+              fee: settledPayment.fee.toString(),
+              net: settledPayment.net.toString(),
+            },
+          });
         }
         return {
           invoice: await tx.invoice.findUniqueOrThrow({ where: { id: row.id } }),

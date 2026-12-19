@@ -25,7 +25,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma, createNotification } from "@wpay/database";
+import { Prisma, createNotification, createWebhookDeliveries } from "@wpay/database";
 import { runIdempotent } from "../idempotency";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
@@ -342,6 +342,52 @@ export class PaymentsService {
             txHash,
           },
         });
+        await createWebhookDeliveries(tx, {
+          merchantId: payment.merchantId,
+          event: "payment.settled",
+          dedupeKey: `${payment.id}:${txHash}`,
+          payload: {
+            paymentId: payment.id,
+            merchantId: payment.merchantId,
+            txHash,
+            contractPaymentId: verified.contractPaymentId.toString(),
+            ledger: outcome.ledger,
+            amount: payment.amount.toString(),
+            fee: payment.fee.toString(),
+            net: payment.net.toString(),
+          },
+        });
+        if (typeof tx.invoice.findMany === "function") {
+          const paidInvoices = await tx.invoice.findMany({
+            where: { OR: [{ paymentId: payment.id }, { txHash }] },
+            select: {
+              id: true,
+              number: true,
+              merchantId: true,
+              amount: true,
+              contractInvoiceId: true,
+            },
+          });
+          for (const invoice of paidInvoices) {
+            await createWebhookDeliveries(tx, {
+              merchantId: invoice.merchantId,
+              event: "invoice.paid",
+              dedupeKey: `${invoice.id}:${txHash}`,
+              payload: {
+                invoiceId: invoice.id,
+                number: invoice.number,
+                merchantId: invoice.merchantId,
+                amount: invoice.amount.toString(),
+                paymentId: payment.id,
+                txHash,
+                ...(invoice.contractInvoiceId != null
+                  ? { contractInvoiceId: invoice.contractInvoiceId.toString() }
+                  : {}),
+                contractPaymentId: verified.contractPaymentId.toString(),
+              },
+            });
+          }
+        }
         return payment;
       });
 

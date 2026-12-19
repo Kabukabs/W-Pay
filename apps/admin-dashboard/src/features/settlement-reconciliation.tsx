@@ -64,7 +64,7 @@ function TokenReconciliation({ report }: { report: SettlementReconciliationToken
         </div>
         {report.merchants.length > 0 ? (
           <TableRegion
-            label={`Reconciliation merchants for ${report.token}`}
+            label={`Reconciliation merchants table for ${report.token}`}
             caption={`Per-merchant reconciliation for ${report.token}`}
           >
             <thead>

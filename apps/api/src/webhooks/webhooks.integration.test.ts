@@ -268,6 +268,9 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
       service.update(owner as never, created.id, { url: "http://127.0.0.1/private" }),
     ).rejects.toMatchObject({ status: 400 });
     await service.update(owner as never, created.id, { active: true });
+    // Keep the external placeholder endpoint out of the delivery queue so this
+    // test only exercises the local target's rotated signing secrets.
+    await service.update(owner as never, created.id, { active: false });
 
     const target = await endpoint();
     const oldSecret = secretService.decrypt(target);

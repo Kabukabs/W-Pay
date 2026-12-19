@@ -55,6 +55,10 @@ function address(): string {
   return Keypair.random().publicKey();
 }
 
+function contractAddress(): string {
+  return StrKey.encodeContract(randomBytes(32));
+}
+
 async function json<T>(
   baseUrl: string,
   path: string,
@@ -859,7 +863,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
           token: adminToken,
           body: {
             merchantId,
-            token: address(),
+            token: contractAddress(),
             amount: "25000000",
             memo: "integration invoice",
             dueAt: new Date(Date.now() + 86_400_000).toISOString(),
@@ -894,7 +898,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
         token: adminToken,
         body: {
           merchantId,
-          token: address(),
+          token: contractAddress(),
           amount: "100",
           dueAt: new Date(Date.now() - 86_400_000).toISOString(),
         },
@@ -933,7 +937,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       }>(harness.baseUrl, "/payments", {
         method: "POST",
         token: adminToken,
-        body: { merchantId, token: address(), amount: "10000000", payerAddress: payer },
+        body: { merchantId, token: contractAddress(), amount: "10000000", payerAddress: payer },
       });
       expect(response.status).toBe(201);
       expect(response.body.payment.status).toBe("PENDING");
@@ -949,7 +953,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
 
     it("replays an idempotent create instead of double-charging", async () => {
       const key = `idem-${run}`;
-      const body = { merchantId, token: address(), amount: "5000", payerAddress: payer };
+      const body = { merchantId, token: contractAddress(), amount: "5000", payerAddress: payer };
       const first = await json<{ payment: { id: string } }>(harness.baseUrl, "/payments", {
         method: "POST",
         token: adminToken,
@@ -979,7 +983,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const first = await json(harness.baseUrl, "/payments", {
         method: "POST",
         token: adminToken,
-        body: { merchantId, token: address(), amount: "7000", payerAddress: payer },
+        body: { merchantId, token: contractAddress(), amount: "7000", payerAddress: payer },
         headers: { "idempotency-key": key },
       });
       expect(first.status).toBe(201);
@@ -992,7 +996,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const second = await json(harness.baseUrl, "/payments", {
         method: "POST",
         token: adminToken,
-        body: { merchantId, token: address(), amount: "8000", payerAddress: payer },
+        body: { merchantId, token: contractAddress(), amount: "8000", payerAddress: payer },
         headers: { "idempotency-key": key },
       });
       expect(second.status).toBe(409);
@@ -1006,7 +1010,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const response = await json<{ message: string }>(harness.baseUrl, "/payments", {
         method: "POST",
         token: adminToken,
-        body: { merchantId, token: address(), amount: "1000", payerAddress: payer },
+        body: { merchantId, token: contractAddress(), amount: "1000", payerAddress: payer },
       });
       expect(response.status).toBe(409);
       await json(harness.baseUrl, `/merchants/${merchantId}/approve`, {
@@ -1203,7 +1207,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
             payerAddress: payer,
             payeeAddress: address(),
             arbiterAddress: address(),
-            token: address(),
+            token: contractAddress(),
             amount: "3000000",
             releaseAt: new Date(Date.now() + 3_600_000).toISOString(),
           },
@@ -1233,7 +1237,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
         {
           method: "POST",
           token: userToken,
-          body: { merchantId, token: address(), amount: "1000", intervalSecs: 2_592_000 },
+          body: { merchantId, token: contractAddress(), amount: "1000", intervalSecs: 2_592_000 },
         },
       );
       expect(plan.status).toBe(201);
@@ -1649,7 +1653,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       });
       created.merchants.push(other.id);
       const plan = await harness.prisma.subscriptionPlan.create({
-        data: { merchantId: other.id, token: address(), amount: 100n, intervalSecs: 30 },
+        data: { merchantId: other.id, token: contractAddress(), amount: 100n, intervalSecs: 30 },
       });
       created.plans.push(plan.id);
       const notification = await harness.prisma.notification.create({
@@ -1779,7 +1783,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const response = await json(harness.baseUrl, "/treasury/withdraw-intent", {
         method: "POST",
         token: adminToken,
-        body: { token: address(), to: address(), amount: "1000" },
+        body: { token: contractAddress(), to: address(), amount: "1000" },
       });
       expect([400, 503]).toContain(response.status);
     });
@@ -2295,7 +2299,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
       const base = {
         merchantId,
         payerAddress: payer,
-        token: address(),
+        token: contractAddress(),
         amount: 1n,
         fee: 0n,
         net: 1n,

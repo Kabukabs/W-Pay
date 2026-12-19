@@ -72,7 +72,10 @@ function build(options: { outcome?: { status: string; ledger?: number }; linkedI
     },
     invoice: {
       updateMany: vi.fn(async () => ({ count: 1 })),
+      findMany: vi.fn(async () => options.linkedInvoices ?? []),
     },
+    webhookEndpoint: { findMany: vi.fn(async () => [{ id: "wh_1" }]) },
+    webhookDelivery: { createMany: vi.fn(async () => ({ count: 1 })) },
   };
   const prisma = {
     payment: {
@@ -148,8 +151,9 @@ describe("PaymentsService lifecycle notifications", () => {
       number: "INV-202612-ABC123",
       merchantId: "m_1",
       amount: 5000n,
+      contractInvoiceId: 55n,
     };
-    const { service, notification, audit, prisma } = build({
+    const { service, notification, audit, prisma, tx } = build({
       linkedInvoices: [linkedInvoice],
     });
     const result = await service.confirm(USER, "pay_1", TX_HASH);
@@ -200,6 +204,50 @@ describe("PaymentsService lifecycle notifications", () => {
         }),
       }),
     });
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "payment.settled",
+            dedupeKey: `payment.settled:pay_1:${TX_HASH}:wh_1`,
+            payload: {
+              paymentId: "pay_1",
+              merchantId: "m_1",
+              txHash: TX_HASH,
+              contractPaymentId: "99",
+              ledger: 100,
+              amount: "5000",
+              fee: "125",
+              net: "4875",
+            },
+          }),
+        ],
+      }),
+    );
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "invoice.paid",
+            dedupeKey: `invoice.paid:inv_1:${TX_HASH}:wh_1`,
+            payload: {
+              invoiceId: "inv_1",
+              number: "INV-202612-ABC123",
+              merchantId: "m_1",
+              amount: "5000",
+              paymentId: "pay_1",
+              txHash: TX_HASH,
+              contractInvoiceId: "55",
+              contractPaymentId: "99",
+            },
+          }),
+        ],
+      }),
+    );
   });
 
   it("does not fail payment confirmation when notification storage is down", async () => {

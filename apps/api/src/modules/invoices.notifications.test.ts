@@ -253,6 +253,8 @@ describe("InvoicesService lifecycle notifications", () => {
         updateMany: vi.fn(async () => ({ count: 1 })),
         findUniqueOrThrow: vi.fn(async () => paidInvoice),
       },
+      webhookEndpoint: { findMany: vi.fn(async () => [{ id: "wh_1" }]) },
+      webhookDelivery: { createMany: vi.fn(async () => ({ count: 1 })) },
     };
     const { service, prisma, notification, soroban, audit } = build({
       invoice: { findUnique: vi.fn(async () => invoiceRow()) },
@@ -322,6 +324,49 @@ describe("InvoicesService lifecycle notifications", () => {
         }),
       }),
     });
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "invoice.paid",
+            dedupeKey: `invoice.paid:inv_1:${txHash}:wh_1`,
+            payload: {
+              invoiceId: "inv_1",
+              number: "INV-202612-ABC123",
+              merchantId: "m_1",
+              amount: "5000",
+              paymentId: "pay_1",
+              txHash,
+              contractPaymentId: "99",
+            },
+          }),
+        ],
+      }),
+    );
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "payment.settled",
+            dedupeKey: `payment.settled:pay_1:${txHash}:wh_1`,
+            payload: {
+              paymentId: "pay_1",
+              merchantId: "m_1",
+              txHash,
+              contractPaymentId: "99",
+              ledger: 100,
+              amount: "5000",
+              fee: "125",
+              net: "4875",
+            },
+          }),
+        ],
+      }),
+    );
   });
 });
 

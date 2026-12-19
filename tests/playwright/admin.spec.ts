@@ -386,7 +386,7 @@ test("signs in, shows health and exposes indexer failures to the operator", asyn
   const indexerTab = page.getByRole("tab", { name: "Indexer", exact: true });
   await expectTouchTarget(indexerTab, "Indexer tab");
   await indexerTab.click();
-  await expect(page.getByText("Unresolved failures")).toBeVisible();
+  await expect(page.getByText("Unresolved failures", { exact: true })).toBeVisible();
   await expect(page.getByText("5698164")).toBeVisible();
   await expect(page.getByText(/could not match a unique local record/)).toBeVisible();
   await expectNoHorizontalOverflow(page, "admin indexer");
@@ -538,7 +538,7 @@ test("OPERATOR can inspect automation, reconciliation and consistency without ad
   await expect(page.getByRole("button", { name: "Run execute pass" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Retry batch" })).toBeDisabled();
   await expect(
-    page.getByText(/Signed settlement execution and batch retries are restricted to ADMIN/),
+    page.getByText(/Signed settlement execution and batch retries is restricted to ADMIN/),
   ).toBeVisible();
 
   await page.getByRole("button", { name: "Run prepare pass" }).click();

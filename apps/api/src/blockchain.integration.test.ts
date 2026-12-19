@@ -122,7 +122,7 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
   let settlement = "";
   let walletToken = "";
   let walletAddress = "";
-  const token = address();
+  const token = StrKey.encodeContract(randomBytes(32));
 
   const getTransaction = vi.fn();
   const getEvents = vi.fn();

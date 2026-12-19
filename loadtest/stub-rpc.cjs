@@ -27,7 +27,7 @@ const {
   xdr,
 } = apiRequire("@stellar/stellar-sdk");
 
-const { PAYMENT_ROUTER_ID } = require("./constants.cjs");
+const { FEE_MANAGER_ID, PAYMENT_ROUTER_ID, SETTLEMENT_MANAGER_ID } = require("./constants.cjs");
 
 const PORT = Number(process.env.STUB_RPC_PORT ?? 4200);
 const PASS_PHRASE = Networks.TESTNET;
@@ -40,10 +40,86 @@ let contractPaymentId = 1000n;
 let preparedSequence = 1;
 const transactions = new Map();
 const events = [];
+const settlementWindows = new Map();
 const log = (...args) => console.log("[stub-rpc]", ...args);
 
 function unixNow() {
   return Math.floor(Date.now() / 1000);
+}
+
+function normalizeSettlementStatus(value) {
+  const lower = String(value ?? "Open").toLowerCase();
+  if (lower.includes("executed")) return "Executed";
+  if (lower.includes("cancelled") || lower.includes("canceled")) return "Cancelled";
+  if (lower.includes("closed")) return "Closed";
+  return "Open";
+}
+
+function upsertSettlementWindow(input) {
+  const id = BigInt(input?.id ?? 0);
+  if (id <= 0n) throw new Error("window id must be positive");
+  const token = String(input?.token ?? "");
+  if (!/^[GC][A-Z2-7]{55}$/.test(token)) throw new Error("token must be a Stellar address");
+  const entries = (Array.isArray(input?.entries) ? input.entries : []).map((entry) => ({
+    payee: new Address(String(entry.payee)).toString(),
+    amount: BigInt(entry.amount),
+  }));
+  const existing = settlementWindows.get(id.toString());
+  const executedAt =
+    input?.executedAt !== undefined && input?.executedAt !== null
+      ? BigInt(input.executedAt)
+      : existing?.executed_at ?? null;
+  const window = {
+    id,
+    token,
+    period_start: BigInt(input?.periodStart ?? input?.period_start ?? 0),
+    period_end: BigInt(input?.periodEnd ?? input?.period_end ?? 0),
+    entries,
+    status: normalizeSettlementStatus(input?.status),
+    created_at: existing?.created_at ?? BigInt(unixNow()),
+    executed_at: executedAt,
+  };
+  settlementWindows.set(id.toString(), window);
+  return window;
+}
+
+function settlementWindowScVal(window) {
+  const scMap = (fields) =>
+    xdr.ScVal.scvMap(
+      fields.map(
+        ([key, val]) =>
+          new xdr.ScMapEntry({
+            key: nativeToScVal(key, { type: "symbol" }),
+            val,
+          }),
+      ),
+    );
+  const entries = window.entries.map((entry) =>
+    scMap([
+      ["payee", new Address(entry.payee).toScVal()],
+      ["amount", nativeToScVal(entry.amount, { type: "i128" })],
+    ]),
+  );
+  const total = window.entries.reduce((sum, entry) => sum + entry.amount, 0n);
+  return scMap([
+    ["id", nativeToScVal(window.id, { type: "u64" })],
+    ["token", new Address(window.token).toScVal()],
+    ["period_start", nativeToScVal(window.period_start, { type: "u64" })],
+    ["period_end", nativeToScVal(window.period_end, { type: "u64" })],
+    ["entries", xdr.ScVal.scvVec(entries)],
+    ["total", nativeToScVal(total, { type: "i128" })],
+    [
+      "status",
+      xdr.ScVal.scvVec([nativeToScVal(window.status, { type: "symbol" })]),
+    ],
+    ["created_at", nativeToScVal(window.created_at, { type: "u64" })],
+    [
+      "executed_at",
+      window.executed_at === null
+        ? xdr.ScVal.scvVoid()
+        : nativeToScVal(window.executed_at, { type: "u64" }),
+    ],
+  ]);
 }
 
 function buildLedgerHeader(seq) {
@@ -136,7 +212,33 @@ function getLedgerEntries(params) {
   return { latestLedger, entries };
 }
 
-function simulationResult() {
+function simulationValueXdr(params) {
+  if (!params?.transaction) return xdr.ScVal.scvVoid().toXDR("base64");
+  try {
+    const transaction = TransactionBuilder.fromXDR(params.transaction, PASS_PHRASE);
+    const invocation = extractInvocation(transaction);
+    if (
+      invocation &&
+      invocation.contractId === FEE_MANAGER_ID &&
+      invocation.functionName === "fee_bps_for"
+    ) {
+      return nativeToScVal(Number(PAYMENT_FEE_BPS), { type: "u32" }).toXDR("base64");
+    }
+    if (
+      invocation &&
+      invocation.contractId === SETTLEMENT_MANAGER_ID &&
+      invocation.functionName === "get_window"
+    ) {
+      const window = settlementWindows.get(String(invocation.args[0]));
+      if (window) return settlementWindowScVal(window).toXDR("base64");
+    }
+  } catch (error) {
+    log("ignoring undecodable simulation transaction", error.message);
+  }
+  return xdr.ScVal.scvVoid().toXDR("base64");
+}
+
+function simulationResult(params) {
   const sorobanData = new xdr.SorobanTransactionData({
     resources: new xdr.SorobanResources({
       footprint: new xdr.LedgerFootprint({ readOnly: [], readWrite: [] }),
@@ -151,7 +253,7 @@ function simulationResult() {
     latestLedger,
     transactionData: sorobanData.toXDR("base64"),
     minResourceFee: "100",
-    results: [{ auth: [], xdr: xdr.ScVal.scvVoid().toXDR("base64") }],
+    results: [{ auth: [], xdr: simulationValueXdr(params) }],
     events: [],
   };
 }
@@ -335,7 +437,7 @@ function dispatch(method, params) {
     case "getLedgerEntries":
       return getLedgerEntries(params);
     case "simulateTransaction":
-      return simulationResult();
+      return simulationResult(params);
     case "sendTransaction":
       return sendTransaction(params);
     case "getTransaction":
@@ -378,6 +480,7 @@ const server = http.createServer(async (request, response) => {
   if (request.method === "POST" && request.url === "/__reset") {
     transactions.clear();
     events.length = 0;
+    settlementWindows.clear();
     latestLedger = 1000;
     contractPaymentId = 1000n;
     preparedSequence = 1;
@@ -388,6 +491,16 @@ const server = http.createServer(async (request, response) => {
     try {
       const body = JSON.parse((await readBody(request)) || "{}");
       writeJson(response, 200, preparePayment(body));
+    } catch (error) {
+      writeJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+  if (request.method === "POST" && request.url === "/__settlement-window") {
+    try {
+      const body = JSON.parse((await readBody(request)) || "{}");
+      const window = upsertSettlementWindow(body);
+      writeJson(response, 200, { ok: true, id: window.id.toString() });
     } catch (error) {
       writeJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
     }

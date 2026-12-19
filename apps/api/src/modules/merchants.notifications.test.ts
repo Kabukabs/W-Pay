@@ -72,6 +72,7 @@ function build(merchantRow = row()) {
     notification,
   };
   const soroban = {
+    registerMerchantIntent: vi.fn(async () => INTENT),
     approveMerchantIntent: vi.fn(async () => INTENT),
     suspendMerchantIntent: vi.fn(async () => INTENT),
     reactivateMerchantIntent: vi.fn(async () => INTENT),
@@ -257,6 +258,55 @@ describe("MerchantsService additional lifecycle coverage", () => {
     missing.prisma.merchant.findUnique.mockResolvedValueOnce(null);
     await expect(missing.service.settlementIntent(USER, "missing", { settlementAddress: OWNER }))
       .rejects.toThrow(/merchant not found/);
+  });
+
+  it("builds merchant registration intents for unregistered owners and rejects invalid cases", async () => {
+    const unregistered = build(row({ registryId: null, status: "PENDING" }));
+    await expect(unregistered.service.registrationIntent(USER, "m_1")).resolves.toEqual(INTENT);
+    expect(unregistered.soroban.registerMerchantIntent).toHaveBeenCalledWith({
+      owner: OWNER,
+      settlement: OWNER,
+      name: "Acme",
+      feeBps: 250,
+    });
+    expect(unregistered.audit.record).toHaveBeenCalledWith(
+      USER,
+      "merchant.registration_requested",
+      "Merchant",
+      "m_1",
+      { callerAddress: OWNER },
+    );
+
+    const registered = build();
+    await expect(registered.service.registrationIntent(USER, "m_1")).rejects.toThrow(
+      /already registered on chain/,
+    );
+
+    const missing = build();
+    missing.prisma.merchant.findUnique.mockResolvedValueOnce(null);
+    await expect(missing.service.registrationIntent(USER, "missing")).rejects.toThrow(
+      /merchant not found/,
+    );
+
+    const apiKey = build(row({ registryId: null, status: "PENDING" }));
+    await expect(
+      apiKey.service.registrationIntent({ ...USER, stellarAddress: null, viaApiKey: true }, "m_1"),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(apiKey.soroban.registerMerchantIntent).not.toHaveBeenCalled();
+
+    const unconfigured = build(row({ registryId: null, status: "PENDING" }));
+    unconfigured.soroban.registerMerchantIntent.mockResolvedValueOnce(null);
+    await expect(unconfigured.service.registrationIntent(USER, "m_1")).rejects.toThrow(
+      /registry is not configured/,
+    );
+  });
+
+  it("delegates the registration intent controller route", async () => {
+    const { MerchantsController } = await import("./merchants");
+    const service = { registrationIntent: vi.fn(async () => INTENT) };
+    const controller = new MerchantsController(service as never);
+    await expect(controller.registrationIntent(USER, "m_1")).resolves.toEqual(INTENT);
+    expect(service.registrationIntent).toHaveBeenCalledWith(USER, "m_1");
   });
 
   it("delegates the effective fee controller route", async () => {
