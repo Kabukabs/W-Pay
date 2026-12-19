@@ -123,7 +123,7 @@ describe("PlatformService settlement actions", () => {
     await service.linkSettlementWindow(OPERATOR, row.id, "42");
 
     expect(prisma.settlementWindow.update).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: row.id }, data: { windowIdOnChain: 42n } }),
+      expect.objectContaining({ where: { id: row.id }, data: { windowIdOnChain: 42n, status: "OPEN" } }),
     );
     expect(audit.record).toHaveBeenCalledOnce();
   });

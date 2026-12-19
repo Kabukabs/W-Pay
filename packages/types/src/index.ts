@@ -200,7 +200,7 @@ export const refundStatuses = ["PENDING", "APPROVED", "REJECTED"] as const;
 export const RefundStatusSchema = z.enum(refundStatuses);
 export type RefundStatus = z.infer<typeof RefundStatusSchema>;
 
-export const subscriptionStatuses = ["ACTIVE", "CANCELLED", "LAPSED"] as const;
+export const subscriptionStatuses = ["PENDING", "ACTIVE", "CANCELLED", "LAPSED"] as const;
 export const SubscriptionStatusSchema = z.enum(subscriptionStatuses);
 export type SubscriptionStatus = z.infer<typeof SubscriptionStatusSchema>;
 
@@ -712,11 +712,78 @@ export const UpdateWebhookSchema = z
   .refine((value) => Object.keys(value).length > 0, "at least one field must be provided");
 export type UpdateWebhookInput = z.infer<typeof UpdateWebhookSchema>;
 
+/**
+ * Canonical API key scopes. Resource endpoints require `<resource>:read` for
+ * GET/HEAD and `<resource>:write` for mutations. Staff APIs use admin:read and
+ * admin:write. The wildcard `*` is reserved for migration backfills and is
+ * never accepted from callers.
+ */
+export const apiKeyScopes = [
+  "profile:read",
+  "profile:write",
+  "merchants:read",
+  "merchants:write",
+  "payments:read",
+  "payments:write",
+  "invoices:read",
+  "invoices:write",
+  "payment-links:read",
+  "payment-links:write",
+  "escrows:read",
+  "escrows:write",
+  "refunds:read",
+  "refunds:write",
+  "subscriptions:read",
+  "subscriptions:write",
+  "settlements:read",
+  "settlements:write",
+  "treasury:read",
+  "treasury:write",
+  "webhooks:read",
+  "webhooks:write",
+  "notifications:read",
+  "notifications:write",
+  "analytics:read",
+  "api-keys:read",
+  "api-keys:write",
+  "admin:read",
+  "admin:write",
+] as const;
+export const ApiKeyScopeSchema = z.enum(apiKeyScopes);
+export type ApiKeyScope = z.infer<typeof ApiKeyScopeSchema>;
+
+/** Least-privilege default granted to keys created without explicit scopes. */
+export const DEFAULT_API_KEY_SCOPES: readonly ApiKeyScope[] = [
+  "profile:read",
+  "merchants:read",
+  "payments:read",
+  "invoices:read",
+  "payment-links:read",
+  "escrows:read",
+  "refunds:read",
+  "subscriptions:read",
+  "settlements:read",
+  "treasury:read",
+  "webhooks:read",
+  "notifications:read",
+  "analytics:read",
+];
+
+export const IdempotencyKeySchema = z
+  .string()
+  .min(1, "Idempotency-Key must be 1-255 characters")
+  .max(255, "Idempotency-Key must be 1-255 characters")
+  .regex(/^[A-Za-z0-9._:-]+$/, "Idempotency-Key contains invalid characters");
+
 export const CreateApiKeySchema = z.object({
   name: z.string().min(1).max(60),
   merchantId: z.string().optional(),
+  scopes: z.array(ApiKeyScopeSchema).min(1).max(apiKeyScopes.length).optional(),
 });
 export type CreateApiKeyInput = z.infer<typeof CreateApiKeySchema>;
+
+/** Allow-all marker for a wildcard scope check; callers can never request it. */
+export const API_KEY_WILDCARD_SCOPE = "*";
 
 export interface MerchantRecord {
   id: string;

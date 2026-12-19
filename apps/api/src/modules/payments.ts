@@ -26,6 +26,7 @@ import {
 import { clampPageSize, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
 import { Prisma, createNotification } from "@wpay/database";
+import { runIdempotent } from "../idempotency";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -91,117 +92,63 @@ export class PaymentsService {
     input: CreatePaymentInput,
     idempotencyKey?: string,
   ): Promise<{ payment: PaymentRecord; transaction: TransactionIntent | null }> {
-    const scope = `payment.create:${user.id}`;
-    const requestHash = JSON.stringify(input);
-    let idempotencyId: string | null = null;
-
-    if (idempotencyKey) {
-      const existing = await this.prisma.idempotencyKey.findUnique({
-        where: { scope_key: { scope, key: idempotencyKey } },
-      });
-      if (existing) {
-        if (existing.expiresAt.getTime() > Date.now()) {
-          if (existing.requestHash !== requestHash) {
-            throw new ConflictException(
-              "idempotency key was already used for a different request body",
-            );
-          }
-          if (existing.response) {
-            return existing.response as unknown as {
-              payment: PaymentRecord;
-              transaction: TransactionIntent | null;
-            };
-          }
-          throw new ConflictException("an identical request is still being processed");
+    return runIdempotent(this.prisma, {
+      scope: `payment.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        if (merchant.status !== "ACTIVE") {
+          throw new ConflictException("merchant is not active");
         }
-        await this.prisma.idempotencyKey.deleteMany({
-          where: { id: existing.id, expiresAt: { lte: new Date() } },
-        });
-      }
-      try {
-        const claimed = await this.prisma.idempotencyKey.create({
+
+        const amount = BigInt(input.amount);
+        const payer = input.payerAddress ?? user.stellarAddress;
+        if (!payer) {
+          throw new BadRequestException("payerAddress is required when the account has no wallet");
+        }
+        const feeBps = await this.soroban.effectiveFeeBps(merchant);
+        const { fee, net } = splitAmount(amount, feeBps);
+
+        const row = await this.prisma.payment.create({
           data: {
-            key: idempotencyKey,
-            scope,
-            requestHash,
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            merchantId: merchant.id,
+            payerAddress: payer,
+            token: input.token,
+            amount,
+            fee,
+            net,
+            quotedFee: fee,
+            memo: input.memo ?? null,
+            status: "PENDING",
           },
         });
-        idempotencyId = claimed.id;
-      } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-          throw new ConflictException("an identical request is still being processed");
-        }
-        throw error;
-      }
-    }
 
-    try {
-      const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-      if (!merchant) throw new NotFoundException("merchant not found");
-      requireMerchantAccess(user, merchant);
-      if (merchant.status !== "ACTIVE") {
-        throw new ConflictException("merchant is not active");
-      }
+        const transaction =
+          merchant.registryId && this.soroban.has("paymentRouter")
+            ? await this.soroban
+                .paymentIntent({
+                  payer,
+                  merchantId: merchant.registryId,
+                  token: input.token,
+                  amount,
+                  memo: input.memo ?? "",
+                })
+                .catch(async (error: unknown) => {
+                  // Do not leave a PENDING record for a payment the customer was
+                  // never given a transaction to sign.
+                  await this.prisma.payment.delete({ where: { id: row.id } }).catch(() => undefined);
+                  throw error;
+                })
+            : null;
 
-      const amount = BigInt(input.amount);
-      const payer = input.payerAddress ?? user.stellarAddress;
-      if (!payer) {
-        throw new BadRequestException("payerAddress is required when the account has no wallet");
-      }
-      const feeBps = await this.soroban.effectiveFeeBps(merchant);
-      const { fee, net } = splitAmount(amount, feeBps);
-
-      const row = await this.prisma.payment.create({
-        data: {
-          merchantId: merchant.id,
-          payerAddress: payer,
-          token: input.token,
-          amount,
-          fee,
-          net,
-          quotedFee: fee,
-          memo: input.memo ?? null,
-          status: "PENDING",
-        },
-      });
-
-      const transaction =
-        merchant.registryId && this.soroban.has("paymentRouter")
-          ? await this.soroban
-              .paymentIntent({
-                payer,
-                merchantId: merchant.registryId,
-                token: input.token,
-                amount,
-                memo: input.memo ?? "",
-              })
-              .catch(async (error: unknown) => {
-                // Do not leave a PENDING record for a payment the customer was
-                // never given a transaction to sign.
-                await this.prisma.payment.delete({ where: { id: row.id } }).catch(() => undefined);
-                throw error;
-              })
-          : null;
-
-      const result = { payment: toPaymentRecord(row), transaction };
-      if (idempotencyId) {
-        await this.prisma.idempotencyKey.update({
-          where: { id: idempotencyId },
-          data: {
-            response: JSON.parse(JSON.stringify(result)) as object,
-            statusCode: 201,
-          },
-        });
-      }
-      await this.audit.record(user, "payment.created", "Payment", row.id, { amount: input.amount });
-      return result;
-    } catch (error) {
-      if (idempotencyId) {
-        await this.prisma.idempotencyKey.delete({ where: { id: idempotencyId } }).catch(() => {});
-      }
-      throw error;
-    }
+        const result = { payment: toPaymentRecord(row), transaction };
+        await this.audit.record(user, "payment.created", "Payment", row.id, { amount: input.amount });
+        return result;
+      },
+    });
   }
 
   async list(

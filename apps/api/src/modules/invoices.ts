@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  Headers,
   Inject,
   ConflictException,
   Controller,
@@ -46,6 +47,7 @@ import {
 } from "../common";
 import { ApiRoute } from "../openapi";
 import { txWaitMs } from "../tx-wait";
+import { runIdempotent } from "../idempotency";
 
 type InvoiceRow = {
   id: string;
@@ -123,35 +125,46 @@ export class InvoicesService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  async create(user: AuthUser, input: CreateInvoiceInput): Promise<InvoiceRecord> {
-    const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-    if (!merchant) throw new NotFoundException("merchant not found");
-    requireMerchantAccess(user, merchant);
-    if (input.dueAt.getTime() <= Date.now()) {
-      throw new ConflictException("dueAt must be in the future");
-    }
-    let row: InvoiceRow | null = null;
-    for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS && !row; attempt += 1) {
-      try {
-        row = await this.prisma.invoice.create({
-          data: {
-            number: invoiceNumber(),
-            merchantId: merchant.id,
-            token: input.token,
-            amount: BigInt(input.amount),
-            memo: input.memo ?? null,
-            dueAt: input.dueAt,
-            customerEmail: input.customerEmail ?? null,
-            status: "OPEN",
-          },
-        });
-      } catch (error) {
-        if (!isInvoiceNumberConflict(error)) throw error;
-      }
-    }
-    if (!row) throw new ConflictException("could not allocate a unique invoice number; retry");
-    await this.audit.record(user, "invoice.created", "Invoice", row.id, { number: row.number });
-    return toInvoiceRecord(row);
+  async create(
+    user: AuthUser,
+    input: CreateInvoiceInput,
+    idempotencyKey?: string,
+  ): Promise<InvoiceRecord> {
+    return runIdempotent(this.prisma, {
+      scope: `invoice.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        if (input.dueAt.getTime() <= Date.now()) {
+          throw new ConflictException("dueAt must be in the future");
+        }
+        let row: InvoiceRow | null = null;
+        for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS && !row; attempt += 1) {
+          try {
+            row = await this.prisma.invoice.create({
+              data: {
+                number: invoiceNumber(),
+                merchantId: merchant.id,
+                token: input.token,
+                amount: BigInt(input.amount),
+                memo: input.memo ?? null,
+                dueAt: input.dueAt,
+                customerEmail: input.customerEmail ?? null,
+                status: "OPEN",
+              },
+            });
+          } catch (error) {
+            if (!isInvoiceNumberConflict(error)) throw error;
+          }
+        }
+        if (!row) throw new ConflictException("could not allocate a unique invoice number; retry");
+        await this.audit.record(user, "invoice.created", "Invoice", row.id, { number: row.number });
+        return toInvoiceRecord(row);
+      },
+    });
   }
 
   async list(
@@ -572,13 +585,14 @@ export class InvoicesService {
 export class InvoicesController {
   constructor(private readonly invoices: InvoicesService) {}
 
-  @ApiRoute({"summary":"Create an invoice","body":"CreateInvoiceInput","status":201,"response":"InvoiceRecord","errors":[404,503]})
+  @ApiRoute({"summary":"Create an invoice","body":"CreateInvoiceInput","status":201,"response":"InvoiceRecord","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,404,409]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(CreateInvoiceSchema)) input: CreateInvoiceInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.invoices.create(user, input);
+    return this.invoices.create(user, input, idempotencyKey);
   }
 
   @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage","errors":[400]})

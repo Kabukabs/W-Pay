@@ -55,7 +55,7 @@ safe integer range.
 | Credential | Header / flow | Notes |
 | --- | --- | --- |
 | Access token | `Authorization: Bearer <jwt>` | HS256 JWT from register, login, refresh or wallet verify. Expires per `JWT_EXPIRES_IN` (default 3600 s). |
-| API key | `X-API-Key: wpay_<secret>` | Stored as a SHA-256 hash with a 12-character searchable prefix. Scoped to one merchant when `merchantId` is set. Shown once at creation. |
+| API key | `X-API-Key: wpay_<43 base64url chars>` | Stored as a SHA-256 hash; the searchable prefix is the first 12 characters (including `wpay_`). Carries an explicit scope list and is scoped to one merchant when `merchantId` is set. Shown once at creation; revoke to invalidate immediately. |
 | Refresh session | HttpOnly cookies `wpay_refresh` (path `/v1/auth`) and `wpay_csrf` (path `/`) | Refresh/logout also require the `x-csrf-token` header matching the CSRF cookie. The refresh token never appears in a response body. |
 | Wallet sign-in | `POST /v1/auth/wallet/challenge`, then `POST /v1/auth/wallet/verify` | SEP-53-compatible challenge (`Stellar Signed Message:\n` prefix) or a raw message signature; both are accepted. |
 
@@ -73,6 +73,17 @@ use one ownership rule: `ADMIN`/`OPERATOR` may access any merchant; a scoped API
 key may access only its `scopedMerchantId`; any other user may access only
 merchants whose `ownerUserId` matches the authenticated user. Violations return
 `403 FORBIDDEN` with `merchant access denied`.
+
+API keys also enforce **scopes** in addition to roles and merchant ownership.
+Every resource route requires `<resource>:read` for `GET`/`HEAD` and
+`<resource>:write` for mutations (for example `payments:read` and
+`payments:write`); staff routes under `/v1/admin` require `admin:read` or
+`admin:write`. An API key missing a required scope returns
+`403 INSUFFICIENT_SCOPE` (`API key is missing required scope: <scope>`), even
+when its owner is an `ADMIN`. JWT users are not scope-restricted; `/v1/auth/me`
+returns `scopes: ["*"]` for them and the key's granted scopes for an API key.
+Canonical scopes are defined in the `apiKeyScopes` list in
+[`packages/types/src/index.ts`](../packages/types/src/index.ts).
 
 List endpoints for merchants, payments and invoices apply the same rule through
 `merchantScopeWhere` in `apps/api/src/common.ts`, so a merchant-scoped key never
@@ -112,7 +123,8 @@ key metadata instead of session tokens:
   "role": "USER",
   "stellarAddress": "GBRPYHIL2CI3FNQ4BXLFMNDLFJUNPU2HY3ZMFSHONUCEOASW7QC7OX2H",
   "scopedMerchantId": "clx0merchant0000000000000000",
-  "viaApiKey": true
+  "viaApiKey": true,
+  "scopes": ["payments:read", "payments:write", "merchants:read"]
 }
 ```
 
@@ -144,7 +156,8 @@ stateless and remain valid until expiry after logout; clients must discard them.
   `GET /v1/health/metrics` also exposes `wpay_http_requests_total`,
   `wpay_http_request_duration_seconds` and `wpay_http_rate_limited_total`, with
   labels limited to method, route pattern and status class. Error bodies use the flat envelope shown
-  below and do not embed a request id; correlate with the header.
+  below and include the same `requestId`; failures set `code` on the log entry so
+  a client error can be matched to the server log without exposing secrets.
 - Login has a separate per-email failure throttle that returns
   `429 ACCOUNT_LOCKED` (`too many failed sign-in attempts; try again later`).
 - Password-reset and email-verification requests return the same `202
@@ -173,11 +186,15 @@ object:
 {
   "statusCode": 404,
   "code": "NOT_FOUND",
-  "message": "payment not found"
+  "message": "payment not found",
+  "requestId": "9f2c1b9e4a5d6c7e"
 }
 ```
 
-Validation failures from `ZodPipe` use `400` with `code: "VALIDATION_FAILED"`,
+`requestId` is present on **every** error response and matches the
+`x-request-id` response header. An incoming `x-request-id` is kept only when it
+is 8–128 characters of `A-Z a-z 0-9 . _ : -`; otherwise a new 16-character hex
+id is generated. Validation failures from `ZodPipe` use `400` with `code: "VALIDATION_FAILED"`,
 message `request validation failed`, and Zod's flattened error details:
 
 ```json
@@ -202,7 +219,8 @@ indexed returns:
 {
   "statusCode": 409,
   "code": "REFUND_NOT_LINKED",
-  "message": "the on-chain refund id is not indexed yet; retry after the indexer catches up"
+  "message": "the on-chain refund id is not indexed yet; retry after the indexer catches up",
+  "requestId": "9f2c1b9e4a5d6c7e"
 }
 ```
 
@@ -216,14 +234,16 @@ Default status-to-code mapping when an exception supplies no code:
 | 404 | `NOT_FOUND` |
 | 409 | `CONFLICT` (or endpoint-specific codes such as `REFUND_NOT_LINKED`) |
 | 413 | `PAYLOAD_TOO_LARGE` |
+| 422 | `UNPROCESSABLE_ENTITY` |
 | 429 | `RATE_LIMITED` (or `ACCOUNT_LOCKED` for login throttling) |
+| 500 | `INTERNAL` |
 | 502 | `BAD_GATEWAY` (or `MAINTENANCE_DEGRADED` from internal maintenance) |
-| 500 / other statuses without a custom code | `INTERNAL` |
+| 503 | `NOT_CONFIGURED` |
 
-Unhandled errors log a stack trace and return `500` with
-`{"statusCode":500,"code":"INTERNAL","message":"internal server error"}`.
-No endpoint currently returns `422`; business-rule failures use `400`, `409`, or
-`503` as documented per endpoint.
+Unhandled errors log a stack trace with the request id and return
+`{"statusCode":500,"code":"INTERNAL","message":"internal server error","requestId":"..."}`.
+The SDK preserves `requestId`, `details`, `statusCode`, `code` and `message` on
+`ApiError`; it reads the body value or falls back to the `x-request-id` header.
 
 ## Pagination
 
@@ -262,26 +282,41 @@ Paginated list endpoints return the shared `Page<T>` envelope:
 
 ## Idempotency
 
-Only `POST /v1/payments` supports an idempotency key. Send an optional
-`Idempotency-Key` request header (the SDK exposes it as the second argument of
-`api.payments.create(input, key)`). Semantics:
+Financial creation endpoints accept an optional `Idempotency-Key` header:
+`POST /v1/payments`, `POST /v1/invoices`, `POST /v1/payment-links`,
+`POST /v1/escrows`, `POST /v1/refunds`, `POST /v1/subscriptions/plans`,
+`POST /v1/subscriptions`, and `POST /v1/settlements/batches`. The SDK exposes the
+key as the optional second argument of each matching `create`/`request` method.
+Other POST endpoints are not idempotent unless their description says a
+repeated identical confirmation/request is safe.
 
-- The key is scoped per authenticated user (`payment.create:<userId>`), so two
-  users may use the same key value independently.
-- If no key is sent, each call creates a new payment record.
-- The first request stores a hash of the parsed request body and, on success,
-  the `201` response (`{ payment, transaction }`) with `expiresAt` set to 24
-  hours after creation.
-- Replaying the same key with the **same** body returns the stored response
-  without creating another payment.
-- Replaying the same key with a **different** body, or while an identical
-  request is still in progress, returns `409 CONFLICT` (no special error code;
-  messages include `idempotency key was already used for a different request
-  body` and `an identical request is still being processed`).
-- If the create request fails, the key claim is deleted so the call can be
-  retried with the same key.
-- Other POST endpoints are not idempotent unless their description says a
-  repeated identical confirmation/request is safe.
+- **Key syntax:** when present the header must be 1–255 characters from
+  `A-Z a-z 0-9 . _ : -`. Empty, oversized or unsafe values return
+  `400 VALIDATION_FAILED` (`invalid Idempotency-Key header`). Omitting the header
+  keeps the operation non-idempotent.
+- **Scope:** keys are scoped per authenticated user and operation, e.g.
+  `payment.create:<userId>` or `invoice.create:<userId>`, so two users (or two
+  different resources) may reuse the same key value independently.
+- **Canonical hashing:** the request hash is SHA-256 over a canonical JSON form
+  with recursively sorted object keys, normalized `Date` values (ISO strings)
+  and `BigInt` values (decimal strings). Reordered JSON bodies with the same
+  meaning replay; any semantic change conflicts.
+- **Expiry:** a claim lives for 24 hours. An expired claim is ignored, deleted
+  atomically and replaced by the new request; it never returns a stale cached
+  response or conflicts forever. The retention worker also removes expired rows
+  (`idempotencyKeys` step), and `expiresAt` is indexed.
+- **Replay:** the first successful request stores the `201` response. Replaying
+  the same key with the same canonical body returns the stored response without
+  creating another row.
+- **Conflict / concurrency:** a different canonical body or a request while an
+  identical one is still in progress returns `409 CONFLICT` with messages
+  `idempotency key was already used for a different request body` or
+  `an identical request is still being processed`. Concurrent identical requests
+  race safely on the `(scope, key)` unique index: the winner stores a response
+  and losers replay it or get the documented retryable `409`.
+- **Failure cleanup:** if creation fails (validation, authorization, intent
+  build or database error), the claim is deleted so the client can retry with
+  the same key.
 
 ## Common records and types
 
@@ -646,6 +681,7 @@ curl -s -X POST "$API/v1/payments" \
 #### `POST /v1/invoices`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Body:** [`CreateInvoiceSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `dueAt` (required, date, must be in the future relative to server time), `customerEmail` (optional, valid email max 320).
 - **Success:** `201` — `InvoiceRecord` in `OPEN` status with a generated `INV-YYYYMM-<16 hex uppercase>` number (8 random bytes). Collisions on the unique number are retried a bounded number of times; legacy 6-hex numbers remain valid for lookup.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`dueAt must be in the future`).
@@ -704,6 +740,7 @@ curl -s -X POST "$API/v1/payments" \
 #### `POST /v1/payment-links`
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Body:** [`CreatePaymentLinkSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`; the service further requires a Soroban Stellar Asset Contract id matching `/^C[A-Z2-7]{55}$/` and rejects `G...` with `400 BAD_REQUEST`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64), `description` (optional, max 200), `expiresAt` (optional, date, must be in the future), `maxUses` (optional, integer 1–100000), `slug` (optional, 3–64 chars matching `/^(?:[a-z0-9]|[a-z0-9][a-z0-9-]*[a-z0-9])$/`).
 - **Success:** `201` — `PaymentLinkRecord`. When `slug` is omitted a `pay-<12 hex>` slug is generated (up to 5 attempts). `active` starts `true`, `uses` starts `0`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`token must be a Stellar Asset Contract id (C...); use the native XLM SAC address for XLM`), `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`expiresAt must be in the future`, `slug is already in use`, slug allocation retry exhausted).
@@ -797,8 +834,9 @@ curl -s "$API/v1/assets?code=USDC"
 
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Body:** [`CreateEscrowSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `payerAddress` (required, `StellarAddressSchema`), `payeeAddress` (required, `StellarAddressSchema`), `arbiterAddress` (required, `StellarAddressSchema`), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `releaseAt` (required, date, must be strictly in the future and no more than 365 days from now; the exact 365-day horizon is accepted).
-- **Success:** `201` — `{ "escrow": EscrowRecord, "transaction": TransactionIntent | null }`; creates `CREATED` escrow and returns an escrow funding intent.
-- **Errors:** `400 VALIDATION_FAILED` / `400 BAD_REQUEST` (`releaseAt must be in the future` for zero, past or current timestamps; `releaseAt must be no more than 365 days in the future` beyond the horizon), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`). Contract errors use `InvalidInput` (`#5`) or `LimitExceeded` (`#10`) for the same cases.
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
+- **Success:** `201` — `{ "escrow": EscrowRecord, "transaction": TransactionIntent }`; the intent is built first and the escrow is created in pending `CREATED` status, which the indexer moves to `FUNDED` after `escrow.created` is confirmed on chain.
+- **Errors:** `400 VALIDATION_FAILED` / `400 BAD_REQUEST` (`releaseAt must be in the future` for zero, past or current timestamps; `releaseAt must be no more than 365 days in the future` beyond the horizon), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `503 SERVICE_UNAVAILABLE` (`unable to build escrow transaction intent`; no row is created). Contract errors use `InvalidInput` (`#5`) or `LimitExceeded` (`#10`) for the same cases.
 - **SDK:** [`api.escrows.create`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/escrows`
@@ -854,6 +892,7 @@ curl -s "$API/v1/assets?code=USDC"
 #### `POST /v1/refunds`
 
 - **Auth:** Required (JWT bearer or API key). Allowed for the payment's payer when their authenticated `stellarAddress` equals `payment.payerAddress`, or for a caller with merchant access.
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Body:** [`RequestRefundSchema`](../packages/types/src/index.ts) — `paymentId` (required, min 1 char), `amount` (required, `PositiveAmountSchema`), `reason` (required, 1–128 chars).
 - **Success:** `201` — `RefundRecord` in `PENDING` status; enqueues `refund.requested` webhook. `amount` cannot exceed `payment.net - payment.refunded`.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`refund exceeds the merchant's unrefunded net proceeds`), `403 FORBIDDEN`, `404 NOT_FOUND` (`payment not found`).
@@ -917,8 +956,9 @@ curl -s "$API/v1/assets?code=USDC"
 
 - **Auth:** Required; caller must have merchant access.
 - **Body:** [`CreatePlanSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`, at most `SUBSCRIPTION_MAX_PLAN_AMOUNT = 1000000000000000`), `intervalSecs` (required, integer 60–31536000).
-- **Success:** `201` — `SubscriptionPlanRecord & { "transaction": TransactionIntent | null }`. Requires an `ACTIVE` merchant; returns a create-plan intent when the merchant has a registry id, otherwise `transaction: null`. `planIdOnChain` is filled by the indexer.
-- **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`merchant is not active`).
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
+- **Success:** `201` — `SubscriptionPlanRecord & { "transaction": TransactionIntent }`. Requires an `ACTIVE` merchant with a registry id. The intent is built before the row is inserted; the plan is stored with `active: false` and `planIdOnChain: null` until the indexer observes `plan.created` and activates it.
+- **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` (`merchant is not active` or `merchant has no on-chain registry id`), `503 SERVICE_UNAVAILABLE` (`unable to build subscription plan transaction intent`; no row is created).
 - **SDK:** [`api.subscriptions.createPlan`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/subscriptions/plans`
@@ -933,8 +973,9 @@ curl -s "$API/v1/assets?code=USDC"
 
 - **Auth:** Required (JWT bearer or API key).
 - **Body:** [`SubscribeSchema`](../packages/types/src/index.ts) — `planId` (required, min 1), `subscriber` (required, `StellarAddressSchema`), `cycles` (required, integer 1–120).
-- **Success:** `201` — `{ "subscription": SubscriptionRecord, "transaction": TransactionIntent | null }`. Prepaid amount is `plan.amount * cycles`; `nextDueAt = now + plan.intervalSecs`; status `ACTIVE`. When an authenticated wallet is linked it must equal `subscriber`. Returns a subscribe intent only when the plan has an on-chain `planIdOnChain`.
-- **Errors:** `400 VALIDATION_FAILED`, `404 NOT_FOUND` (`plan not found`), `409 CONFLICT` (`plan is not active`, `merchant is not active`, `subscriber must match the authenticated wallet`).
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
+- **Success:** `201` — `{ "subscription": SubscriptionRecord, "transaction": TransactionIntent }`. Prepaid amount is `plan.amount * cycles`; `nextDueAt = now + plan.intervalSecs`; status is `PENDING` until the indexer observes `subscription.created`, which links `contractSubId` and sets `ACTIVE`. When an authenticated wallet is linked it must equal `subscriber`. The plan must have a confirmed on-chain `planIdOnChain`.
+- **Errors:** `400 VALIDATION_FAILED`, `404 NOT_FOUND` (`plan not found`), `409 CONFLICT` (`plan is not active`, `plan has no confirmed on-chain id`, `merchant is not active`, `subscriber must match the authenticated wallet`), `503 SERVICE_UNAVAILABLE` (`unable to build subscription transaction intent`; no row is created).
 - **SDK:** [`api.subscriptions.subscribe`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/subscriptions`
@@ -1149,7 +1190,8 @@ also deduplicate using the envelope `id`.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks). Requires a linked `stellarAddress` on the principal.
 - **Body:** local `SettlementBatchSchema` in [`apps/api/src/modules/platform.ts`](../apps/api/src/modules/platform.ts) — `token` (required, contract id matching `/^C[A-Z2-7]{55}$/`), `periodStart` and `periodEnd` (required ISO datetime strings; `periodStart < periodEnd`, `periodStart` not after current ledger time, and the period at most `SETTLEMENT_MAX_PERIOD_SECS = 7776000` seconds / 90 days), `entries` (required array 1–20 of `{ payee: /^G[A-Z2-7]{55}$/, amount: PositiveAmountSchema, merchantId?: string }`). Unique payees; positive i128 amounts with total within i128 range; when `merchantId` is present the merchant must exist and its `settlementAddress` must equal `payee`. The 20-entry cap matches `SettlementManager.MAX_ENTRIES`.
-- **Success:** `201` — `{ "window": SettlementWindowRecord, "intent": TransactionIntent }` where the window includes `id`, `token`, `periodStart`, `periodEnd`, `status`, `total`, `windowIdOnChain`, `txHash`, `createdAt`, `executedAt`, and `entries` (`payee`, `amount`, `merchantId`). The non-null `intent` is `open_window` for the caller's wallet.
+- **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
+- **Success:** `201` — `{ "window": SettlementWindowRecord, "intent": TransactionIntent }` where the window includes `id`, `token`, `periodStart`, `periodEnd`, `status`, `total`, `windowIdOnChain`, `txHash`, `createdAt`, `executedAt`, and `entries` (`payee`, `amount`, `merchantId`). The intent is built before any row is created; the batch starts `PENDING` and becomes `OPEN` when linked or when the indexer observes `settlement.opened`. The `intent` is `open_window` for the caller's wallet.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (missing wallet, invalid period, entry count, duplicate payee, payee mismatch, non-positive amount), `403 FORBIDDEN`, `404 NOT_FOUND` (merchant not found), `409 CONFLICT` (batch already exists for token and period), `503 SERVICE_UNAVAILABLE` (unable to build the open intent).
 - **SDK:** [`api.settlements.createBatch`](../packages/sdk/src/api.ts) (typed `SettlementBatchCreatedResponse`).
 
@@ -1238,17 +1280,17 @@ curl -s "$API/v1/admin/settlements/reconciliation?token=CDLZFC3SYJYDZT7K67VZ75HP
 
 #### `POST /v1/api-keys`
 
-- **Auth:** Required (JWT bearer or API key).
-- **Body:** [`CreateApiKeySchema`](../packages/types/src/index.ts) / local `ApiKeySchema` — `name` (required, 1–60 chars), `merchantId` (optional, min 1 when present). Non-staff callers must provide a `merchantId` they can access; staff may create an unscoped key by omitting it.
-- **Success:** `201` — `{ id, name, prefix, merchantId, createdAt, lastUsedAt: null, revokedAt: null, key }`. The plaintext `key` (`wpay_<secret>`) is returned only once; requests authenticate with it via `X-API-Key`.
-- **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN` (`merchantId is required for non-staff API keys` or merchant access), `404 NOT_FOUND` (merchant not found).
+- **Auth:** Required (JWT bearer or API key with `api-keys:write`).
+- **Body:** [`CreateApiKeySchema`](../packages/types/src/index.ts) / local `ApiKeySchema` — `name` (required, 1–60 chars), `merchantId` (optional, min 1 when present), `scopes` (optional non-empty array from the canonical allowlist; unknown scopes, empty arrays and `*` return `400`). Omitting `scopes` grants the documented least-privilege read-only default. Non-staff callers must provide a `merchantId` they can access; staff may create an unscoped key by omitting it.
+- **Success:** `201` — `{ id, name, prefix, merchantId, scopes, createdAt, lastUsedAt: null, revokedAt: null, key }`. The plaintext `key` is `wpay_<43 base64url chars>` and is returned only once; requests authenticate with it via `X-API-Key`. Audit metadata records the name and scopes without the secret.
+- **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN` (`INSUFFICIENT_SCOPE`, `merchantId is required for non-staff API keys` or merchant access), `404 NOT_FOUND` (merchant not found).
 - **SDK:** [`api.apiKeys.create`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/api-keys`
 
 - **Auth:** Required (JWT bearer or API key).
 - **Body:** none.
-- **Success:** `200` — `{ "items": ApiKeyRecord[], "nextCursor": null }` for keys owned by the authenticated user, newest first (no fixed cap/cursor; `key` is never included). Fields: `id`, `name`, `prefix`, `merchantId`, `createdAt`, `lastUsedAt`, `revokedAt`.
+- **Success:** `200` — `{ "items": ApiKeyRecord[], "nextCursor": null }` for keys owned by the authenticated user, newest first (no fixed cap/cursor; `key` is never included). Fields: `id`, `name`, `prefix`, `merchantId`, `scopes`, `createdAt`, `lastUsedAt`, `revokedAt`. Existing keys were backfilled by migration with the read-only default scope set; revocation is a soft `revokedAt` update checked from the shared database on every request, so it takes effect immediately across replicas.
 - **Errors:** `401 UNAUTHORIZED`.
 - **SDK:** [`api.apiKeys.list`](../packages/sdk/src/api.ts).
 
@@ -1368,7 +1410,7 @@ typed client methods.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
 - **Body:** none.
-- **Success:** `200` — consistency report: `generatedAt`, `ok`, `contracts: [{ contractId, configured, lastLedger, cursor, lagMinutes, stale }]`, `events: { total, byKind, oldestLedger, latestLedger }`, `failures: { unresolved, oldestUnresolvedAt, maxAttempts }`, `invariants: { settledWithoutContractLink, paidInvoicesWithoutPayment, executedWindowsWithoutTx, unknownEvents, feeDriftPayments }`, and `feeDriftPayments: { count, items }` with up to 20 affected payments. Settlement writes the on-chain fee/net as the authoritative values and preserves the original `quotedFee`; `feeDrift` is set when they differ. `ok` is false while any fee drift remains, in addition to stale contracts, unresolved failures/gaps, or other invariant violations.
+- **Success:** `200` — consistency report: `generatedAt`, `ok`, `contracts: [{ contractId, configured, lastLedger, cursor, lagMinutes, stale }]`, `events: { total, byKind, oldestLedger, latestLedger }`, `failures: { unresolved, oldestUnresolvedAt, maxAttempts }`, `invariants: { settledWithoutContractLink, paidInvoicesWithoutPayment, executedWindowsWithoutTx, unknownEvents, feeDriftPayments }`, `pending: { escrows, subscriptionPlans, subscriptions, settlementWindows, stale }`, and `feeDriftPayments: { count, items }` with up to 20 affected payments. `pending` counts rows stamped before an on-chain id exists (escrow `CREATED`, inactive plans, `PENDING` subscriptions/windows); `stale` counts those older than the configured pending threshold so operators can spot broken funding flows without treating normal in-flight rows as corruption. Settlement writes the on-chain fee/net as the authoritative values and preserves the original `quotedFee`; `feeDrift` is set when they differ. `ok` is false while any fee drift remains, in addition to stale contracts, unresolved failures/gaps, or other invariant violations.
 - **Errors:** `403 FORBIDDEN`.
 - **SDK:** [`api.admin.indexerConsistency`](../packages/sdk/src/api.ts) (typed `ConsistencyReport`).
 

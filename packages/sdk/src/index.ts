@@ -62,7 +62,7 @@ export type {
   RetryPolicy,
   SleepLike,
 } from "./http";
-export { SorobanGateway, scv, transactionHashFromXdr } from "./soroban";
+export { SorobanGateway, SorobanSimulationError, scv, transactionHashFromXdr } from "./soroban";
 export type {
   AwaitTransactionOptions,
   InvocationRequest,

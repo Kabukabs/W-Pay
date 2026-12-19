@@ -6,6 +6,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   Injectable,
   Module,
   NotFoundException,
@@ -20,6 +21,8 @@ import type { Response } from "express";
 import { z } from "zod";
 import {
   AuditLogListQuerySchema,
+  CreateApiKeySchema,
+  DEFAULT_API_KEY_SCOPES,
   MerchantListQuerySchema,
   NotificationListQuerySchema,
   ResourceIdSchema,
@@ -30,6 +33,7 @@ import {
   SETTLEMENT_MAX_ENTRIES,
   SETTLEMENT_MAX_PERIOD_SECS,
   TreasuryWithdrawSchema,
+  type CreateApiKeyInput,
   type SettlementBatchInput,
   type SettlementLinkInput,
   type TreasuryWithdrawInput,
@@ -67,6 +71,7 @@ import {
 } from "../common";
 import { Inject } from "@nestjs/common";
 import { ApiRoute } from "../openapi";
+import { runIdempotent } from "../idempotency";
 
 /* ------------------------------------------------------------------ */
 /* Health + metrics                                                    */
@@ -422,87 +427,98 @@ export class PlatformService {
   async createSettlementBatch(
     user: AuthUser,
     input: SettlementBatchInput,
+    idempotencyKey?: string,
   ) {
-    if (!user.stellarAddress) {
-      throw new BadRequestException("an operator wallet address is required to open a settlement window");
-    }
-    const periodStart = new Date(input.periodStart);
-    const periodEnd = new Date(input.periodEnd);
-    const periodStartSecs = Math.floor(periodStart.getTime() / 1000);
-    const periodEndSecs = Math.floor(periodEnd.getTime() / 1000);
-    if (!(periodStartSecs < periodEndSecs)) {
-      throw new BadRequestException("periodStart must be before periodEnd");
-    }
-    if (periodStartSecs > Math.floor(Date.now() / 1000)) {
-      throw new BadRequestException("periodStart must not be in the future");
-    }
-    if (periodEndSecs - periodStartSecs > SETTLEMENT_MAX_PERIOD_SECS) {
-      throw new BadRequestException(
-        `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
-      );
-    }
-    if (input.entries.length === 0 || input.entries.length > SETTLEMENT_MAX_ENTRIES) {
-      throw new BadRequestException(
-        `a settlement batch needs between 1 and ${SETTLEMENT_MAX_ENTRIES} entries`,
-      );
-    }
-    const payees = new Set<string>();
-    let total = 0n;
-    const entries: { payee: string; amount: bigint; merchantId: string | null }[] = [];
-    for (const entry of input.entries) {
-      if (payees.has(entry.payee)) {
-        throw new BadRequestException(`duplicate payee ${entry.payee} in settlement batch`);
-      }
-      payees.add(entry.payee);
-      const amount = BigInt(entry.amount);
-      if (amount <= 0n) throw new BadRequestException("settlement amounts must be positive");
-      if (entry.merchantId) {
-        const merchant = await this.prisma.merchant.findUnique({ where: { id: entry.merchantId } });
-        if (!merchant) throw new NotFoundException("merchant not found");
-        if (merchant.settlementAddress !== entry.payee) {
-          throw new BadRequestException("entry payee must match the merchant settlement address");
+    return runIdempotent(this.prisma, {
+      scope: `settlement_batch.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        if (!user.stellarAddress) {
+          throw new BadRequestException("an operator wallet address is required to open a settlement window");
         }
-      }
-      total += amount;
-      if (total > I128_MAX) {
-        throw new BadRequestException("settlement total exceeds i128 range");
-      }
-      entries.push({ payee: entry.payee, amount, merchantId: entry.merchantId ?? null });
-    }
+        const periodStart = new Date(input.periodStart);
+        const periodEnd = new Date(input.periodEnd);
+        const periodStartSecs = Math.floor(periodStart.getTime() / 1000);
+        const periodEndSecs = Math.floor(periodEnd.getTime() / 1000);
+        if (!(periodStartSecs < periodEndSecs)) {
+          throw new BadRequestException("periodStart must be before periodEnd");
+        }
+        if (periodStartSecs > Math.floor(Date.now() / 1000)) {
+          throw new BadRequestException("periodStart must not be in the future");
+        }
+        if (periodEndSecs - periodStartSecs > SETTLEMENT_MAX_PERIOD_SECS) {
+          throw new BadRequestException(
+            `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
+          );
+        }
+        if (input.entries.length === 0 || input.entries.length > SETTLEMENT_MAX_ENTRIES) {
+          throw new BadRequestException(
+            `a settlement batch needs between 1 and ${SETTLEMENT_MAX_ENTRIES} entries`,
+          );
+        }
+        const payees = new Set<string>();
+        let total = 0n;
+        const entries: { payee: string; amount: bigint; merchantId: string | null }[] = [];
+        for (const entry of input.entries) {
+          if (payees.has(entry.payee)) {
+            throw new BadRequestException(`duplicate payee ${entry.payee} in settlement batch`);
+          }
+          payees.add(entry.payee);
+          const amount = BigInt(entry.amount);
+          if (amount <= 0n) throw new BadRequestException("settlement amounts must be positive");
+          if (entry.merchantId) {
+            const merchant = await this.prisma.merchant.findUnique({ where: { id: entry.merchantId } });
+            if (!merchant) throw new NotFoundException("merchant not found");
+            if (merchant.settlementAddress !== entry.payee) {
+              throw new BadRequestException("entry payee must match the merchant settlement address");
+            }
+          }
+          total += amount;
+          if (total > I128_MAX) {
+            throw new BadRequestException("settlement total exceeds i128 range");
+          }
+          entries.push({ payee: entry.payee, amount, merchantId: entry.merchantId ?? null });
+        }
 
-    const intent = await this.soroban.openSettlementWindowIntent({
-      operator: user.stellarAddress,
-      token: input.token,
-      periodStart: periodStartSecs,
-      periodEnd: periodEndSecs,
-    });
-    if (!intent) throw new ServiceUnavailableException("unable to build settlement window intent");
-
-    let window;
-    try {
-      window = await this.prisma.settlementWindow.create({
-        data: {
+        // Build the intent before inserting any rows. The window is PENDING until
+        // the operator submits it and the indexer observes settlement.opened.
+        const intent = await this.soroban.openSettlementWindowIntent({
+          operator: user.stellarAddress,
           token: input.token,
-          periodStart,
-          periodEnd,
-          total,
-          entries: { create: entries },
-        },
-        include: { entries: true },
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        throw new ConflictException("a settlement batch already exists for this token and period");
-      }
-      throw error;
-    }
+          periodStart: periodStartSecs,
+          periodEnd: periodEndSecs,
+        });
+        if (!intent) throw new ServiceUnavailableException("unable to build settlement window intent");
 
-    await this.audit.record(user, "settlement.batch.create", "SettlementWindow", window.id, {
-      token: input.token,
-      total: total.toString(),
-      entries: entries.length,
+        let window;
+        try {
+          window = await this.prisma.settlementWindow.create({
+            data: {
+              token: input.token,
+              periodStart,
+              periodEnd,
+              status: "PENDING",
+              total,
+              entries: { create: entries },
+            },
+            include: { entries: true },
+          });
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+            throw new ConflictException("a settlement batch already exists for this token and period");
+          }
+          throw error;
+        }
+
+        await this.audit.record(user, "settlement.batch.create", "SettlementWindow", window.id, {
+          token: input.token,
+          total: total.toString(),
+          entries: entries.length,
+        });
+        return { window: settlementWindowRecord(window), intent };
+      },
     });
-    return { window: settlementWindowRecord(window), intent };
   }
 
   async getSettlementBatch(id: string) {
@@ -535,7 +551,7 @@ export class PlatformService {
     try {
       updated = await this.prisma.settlementWindow.update({
         where: { id },
-        data: { windowIdOnChain: onChain },
+        data: { windowIdOnChain: onChain, status: "OPEN" },
         include: { entries: true },
       });
     } catch (error) {
@@ -753,7 +769,7 @@ export class PlatformService {
     return intent;
   }
 
-  async createApiKey(user: AuthUser, body: { name: string; merchantId?: string }) {
+  async createApiKey(user: AuthUser, body: CreateApiKeyInput) {
     if (body.merchantId) {
       const merchant = await this.prisma.merchant.findUnique({ where: { id: body.merchantId } });
       if (!merchant) throw new NotFoundException("merchant not found");
@@ -764,6 +780,7 @@ export class PlatformService {
       throw new ForbiddenException("merchantId is required for non-staff API keys");
     }
     const generated = generateApiKey();
+    const scopes = body.scopes ?? [...DEFAULT_API_KEY_SCOPES];
     const row = await this.prisma.apiKey.create({
       data: {
         userId: user.id,
@@ -771,14 +788,19 @@ export class PlatformService {
         name: body.name,
         prefix: generated.prefix,
         keyHash: generated.hash,
+        scopes,
       },
     });
-    await this.audit.record(user, "api_key.created", "ApiKey", row.id, { name: body.name });
+    await this.audit.record(user, "api_key.created", "ApiKey", row.id, {
+      name: body.name,
+      scopes,
+    });
     return {
       id: row.id,
       name: row.name,
       prefix: row.prefix,
       merchantId: row.merchantId,
+      scopes: row.scopes,
       createdAt: row.createdAt.toISOString(),
       lastUsedAt: null,
       revokedAt: null,
@@ -797,6 +819,7 @@ export class PlatformService {
         name: row.name,
         prefix: row.prefix,
         merchantId: row.merchantId,
+        scopes: row.scopes,
         createdAt: row.createdAt.toISOString(),
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         revokedAt: row.revokedAt?.toISOString() ?? null,
@@ -809,7 +832,7 @@ export class PlatformService {
     const row = await this.prisma.apiKey.findFirst({ where: { id, userId: user.id } });
     if (!row) throw new NotFoundException("api key not found");
     await this.prisma.apiKey.update({ where: { id }, data: { revokedAt: new Date() } });
-    await this.audit.record(user, "api_key.revoked", "ApiKey", id, {});
+    await this.audit.record(user, "api_key.revoked", "ApiKey", id, { scopes: row.scopes });
   }
 
   private async notificationMerchantScope(
@@ -937,8 +960,7 @@ export class PlatformService {
   }
 }
 
-const ApiKeySchema = z.object({
-  name: z.string().min(1).max(60),
+const ApiKeySchema = CreateApiKeySchema.extend({
   merchantId: ResourceIdSchema.optional(),
 });
 
@@ -1014,11 +1036,15 @@ export class SettlementsController {
     return this.platform.settlements(user, query);
   }
 
-  @ApiRoute({"summary":"Create a settlement batch","roles":["OPERATOR"],"body":"SettlementBatchInput","status":201,"response":"SettlementBatchCreatedResponse","errors":[400,404,409,503]})
+  @ApiRoute({"summary":"Create a settlement batch","description":"Prepares a PENDING settlement batch and returns the transaction that opens it on chain.","roles":["OPERATOR"],"body":"SettlementBatchInput","status":201,"response":"SettlementBatchCreatedResponse","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post("batches")
-  createBatch(@CurrentUser() user: AuthUser, @Body(new ZodPipe(SettlementBatchSchema)) body: SettlementBatchInput) {
-    return this.platform.createSettlementBatch(user, body);
+  createBatch(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodPipe(SettlementBatchSchema)) body: SettlementBatchInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
+  ) {
+    return this.platform.createSettlementBatch(user, body, idempotencyKey);
   }
 
   @ApiRoute({"summary":"Get a settlement batch","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"SettlementWindow","errors":[404]})
@@ -1071,7 +1097,7 @@ export class ApiKeysController {
   @Post()
   create(
     @CurrentUser() user: AuthUser,
-    @Body(new ZodPipe(ApiKeySchema)) body: { name: string; merchantId?: string },
+    @Body(new ZodPipe(ApiKeySchema)) body: CreateApiKeyInput,
   ) {
     return this.platform.createApiKey(user, body);
   }

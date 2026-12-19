@@ -12,11 +12,11 @@ import {
 import { ApiTags } from "@nestjs/swagger";
 import {
   CreateWebhookSchema,
+  ResourceIdSchema,
   UpdateWebhookSchema,
   type CreateWebhookInput,
   type UpdateWebhookInput,
 } from "@wpay/types";
-import { CreateWebhookSchema, ResourceIdSchema, type CreateWebhookInput } from "@wpay/types";
 import { WebhooksService } from "./webhooks.service";
 import { CurrentUser, ZodPipe, type AuthUser } from "../common";
 import { ApiRoute } from "../openapi";
