@@ -60,14 +60,23 @@ function build(overrides: {
       ...data,
     })),
   };
+  const invoice = {
+    findUnique: vi.fn(async () => invoiceRow()),
+    findUniqueOrThrow: vi.fn(async () => invoiceRow({ status: "CANCELLED" })),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+    ...overrides.invoice,
+  };
+  const transactionClient = {
+    invoice,
+    webhookEndpoint: { findMany: vi.fn(async () => []) },
+    webhookDelivery: { createMany: vi.fn(async () => ({ count: 0 })) },
+  };
   const prisma = {
-    invoice: {
-      findUnique: vi.fn(async () => invoiceRow()),
-      findUniqueOrThrow: vi.fn(async () => invoiceRow({ status: "CANCELLED" })),
-      updateMany: vi.fn(async () => ({ count: 1 })),
-      ...overrides.invoice,
-    },
+    invoice,
     notification,
+    $transaction: vi.fn(async (fn: (client: typeof transactionClient) => Promise<unknown>) =>
+      fn(transactionClient),
+    ),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const soroban = {

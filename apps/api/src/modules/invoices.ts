@@ -18,7 +18,9 @@ import { randomBytes } from "node:crypto";
 import {
   ConfirmPaymentSchema,
   CreateInvoiceSchema,
+  InvoiceListQuerySchema,
   PayInvoiceIntentSchema,
+  type InvoiceListQuery,
   type CreateInvoiceInput,
   type InvoiceRecord,
   type PayInvoiceIntentInput,
@@ -28,6 +30,7 @@ import {
 import { clampPageSize, describeAsset, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
 import { Prisma, createNotification } from "@wpay/database";
+import { expireInvoiceAndQueueWebhook } from "../invoice-expiry";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -255,11 +258,8 @@ export class InvoicesService {
     if (row.status !== "OPEN") throw new ConflictException("invoice is not open");
     if (row.dueAt.getTime() < Date.now()) {
       // Persist the expiry so public listings stop advertising a payable invoice.
-      const expired = await this.prisma.invoice.updateMany({
-        where: { id: row.id, status: "OPEN" },
-        data: { status: "EXPIRED" },
-      });
-      if (expired.count > 0) {
+      const expired = await expireInvoiceAndQueueWebhook(this.prisma, row);
+      if (expired) {
         await createNotification(this.prisma, {
           type: "invoice.expired",
           title: "Invoice expired",
@@ -377,11 +377,8 @@ export class InvoicesService {
     // payment submitted before the deadline remains valid even if the customer
     // waits to confirm it.
     if (verified.createdAt && verified.createdAt.getTime() > row.dueAt.getTime()) {
-      const expired = await this.prisma.invoice.updateMany({
-        where: { id: row.id, status: "OPEN" },
-        data: { status: "EXPIRED" },
-      });
-      if (expired.count > 0) {
+      const expired = await expireInvoiceAndQueueWebhook(this.prisma, row, { txHash });
+      if (expired) {
         await createNotification(this.prisma, {
           type: "invoice.expired",
           title: "Invoice expired",
@@ -578,18 +575,13 @@ export class InvoicesController {
     return this.invoices.create(user, input);
   }
 
-  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage"})
+  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(InvoiceListQuerySchema)) query: InvoiceListQuery,
   ) {
-    return this.invoices.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.invoices.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a public checkout invoice","description":"Public checkout view by invoice number; no authentication required.","public":true,"params":[{"name":"number","description":"Human-readable invoice number"}],"status":200,"response":"PublicInvoiceRecord","errors":[404]})

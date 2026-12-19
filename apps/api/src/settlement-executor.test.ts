@@ -24,11 +24,12 @@ interface FakeEntry {
 class FakeGateway {
   networkPassphrase = "Test SDF Network ; September 2015";
   window: {
+    id: bigint;
     token: string;
     status: string;
     entries: FakeEntry[];
     executed_at?: number | null;
-  } = { token, status: "OPEN", entries: [] };
+  } = { id: 42n, token, status: "OPEN", entries: [] };
   calls: { method: string; entries: number }[] = [];
   failMethod: string | null = null;
   private nextHash = 1;
@@ -68,6 +69,7 @@ class FakeGateway {
     }
     if (pending.method === "open_window") {
       this.window = {
+        id: 42n,
         token: String(scValToNative(pending.args[1])),
         status: "OPEN",
         entries: [],
@@ -160,7 +162,7 @@ describe("SorobanSettlementExecutor", () => {
 
   it("returns an already executed window without submitting transactions", async () => {
     const gateway = new FakeGateway();
-    gateway.window = { token, status: "EXECUTED", entries: [{ payee: payeeA, amount: 1n }] };
+    gateway.window = { id: 42n, token, status: "EXECUTED", entries: [{ payee: payeeA, amount: 1n }] };
     const executor = new SorobanSettlementExecutor(fakeSoroban(gateway), 5);
 
     const result = await executor.execute(makeWindow([{ payee: payeeA, amount: 1n }], 42n));
@@ -202,7 +204,7 @@ describe("SorobanSettlementExecutor", () => {
 
   it("resumes a partially populated window without duplicating entries", async () => {
     const gateway = new FakeGateway();
-    gateway.window = { token, status: "OPEN", entries: [{ payee: payeeA, amount: 1_000n }] };
+    gateway.window = { id: 42n, token, status: "OPEN", entries: [{ payee: payeeA, amount: 1_000n }] };
     const executor = new SorobanSettlementExecutor(fakeSoroban(gateway), 5);
 
     const result = await executor.execute(
@@ -239,7 +241,7 @@ describe("SorobanSettlementExecutor", () => {
 
   it("executes a closed window when entries already match", async () => {
     const gateway = new FakeGateway();
-    gateway.window = { token, status: "CLOSED", entries: [{ payee: payeeA, amount: 1_000n }] };
+    gateway.window = { id: 42n, token, status: "CLOSED", entries: [{ payee: payeeA, amount: 1_000n }] };
     const executor = new SorobanSettlementExecutor(fakeSoroban(gateway), 2);
 
     const result = await executor.execute(makeWindow([{ payee: payeeA, amount: 1_000n }], 42n));
@@ -290,7 +292,7 @@ describe("SorobanSettlementExecutor", () => {
 
   it("fails a submitted transaction as retryable", async () => {
     const gateway = new FakeGateway();
-    gateway.window = { token, status: "CLOSED", entries: [{ payee: payeeA, amount: 1_000n }] };
+    gateway.window = { id: 42n, token, status: "CLOSED", entries: [{ payee: payeeA, amount: 1_000n }] };
     gateway.failMethod = "execute";
     const executor = new SorobanSettlementExecutor(fakeSoroban(gateway), 2);
 

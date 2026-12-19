@@ -78,14 +78,8 @@ export default function SettlementsPanel({
         periodEnd: new Date(periodEnd).toISOString(),
         entries: parseEntries(),
       });
-      setNotice(
-        result.intent
-          ? "Settlement batch saved. Sign the window transaction to open it on chain."
-          : "Settlement batch saved. Configure the settlement contract to open it on chain.",
-      );
-      if (result.intent) {
-        onIntent(result.intent, "Open settlement window", reload);
-      }
+      setNotice("Settlement batch saved. Sign the window transaction to open it on chain.");
+      onIntent(result.intent, "Open settlement window", reload);
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create settlement batch");
@@ -113,16 +107,12 @@ export default function SettlementsPanel({
     try {
       const result = await api.settlements.intents(id);
       if (result.intents.length === 0) {
-        setNotice(
-          "No transaction was built. Configure the settlement contract and an operator wallet first.",
-        );
+        setNotice("The settlement window is already closed and has no pending actions.");
         return;
       }
       onIntent(
         result.intents[0]!,
-        result.windowIdOnChain
-          ? "Add settlement entry"
-          : "Open settlement window",
+        "Continue settlement window",
         reload,
       );
       if (result.intents.length > 1) {
@@ -145,10 +135,6 @@ export default function SettlementsPanel({
     }
     try {
       const result = await api.settlements.executeIntent(id);
-      if (!result.intent) {
-        setNotice("Settlement execution is not available; configure the settlement contract.");
-        return;
-      }
       onIntent(result.intent, "Execute settlement window", reload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build execution intent");
@@ -165,10 +151,6 @@ export default function SettlementsPanel({
     }
     try {
       const result = await api.settlements.cancelIntent(id);
-      if (!result.intent) {
-        setNotice("Settlement cancellation is not available; configure the settlement contract.");
-        return;
-      }
       onIntent(result.intent, "Cancel settlement window", reload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build cancellation intent");
@@ -288,7 +270,7 @@ export default function SettlementsPanel({
                             Execute
                           </Button>
                         ) : null}
-                        {row.status !== "EXECUTED" ? (
+                        {row.status === "OPEN" || row.status === "CLOSED" ? (
                           <Button
                             small
                             variant="danger"

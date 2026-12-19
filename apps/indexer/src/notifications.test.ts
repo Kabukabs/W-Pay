@@ -11,7 +11,13 @@ const TX_HASH = "e".repeat(64);
 
 function collect() {
   const drafts: Array<Record<string, unknown> & { metadata?: Record<string, unknown> }> = [];
-  return { drafts, notify: (draft: unknown) => drafts.push(draft as never) };
+  const webhooks: Array<Record<string, unknown>> = [];
+  return {
+    drafts,
+    notify: (draft: unknown) => drafts.push(draft as never),
+    webhooks,
+    webhook: (draft: unknown) => webhooks.push(draft as never),
+  };
 }
 
 describe("indexer lifecycle notification drafts", () => {
@@ -56,7 +62,7 @@ describe("indexer lifecycle notification drafts", () => {
         ]),
       },
     };
-    const { drafts, notify } = collect();
+    const { drafts, notify, webhooks, webhook } = collect();
 
     await expect(
       applyProjection(
@@ -74,6 +80,8 @@ describe("indexer lifecycle notification drafts", () => {
           eventTime: "2026-12-17T00:00:00.000Z",
         },
         notify,
+        undefined,
+        webhook,
       ),
     ).resolves.toBe(true);
 
@@ -110,6 +118,27 @@ describe("indexer lifecycle notification drafts", () => {
         txHash: TX_HASH,
       },
     });
+    expect(webhooks).toEqual([
+      expect.objectContaining({
+        merchantId: "m_1",
+        event: "payment.settled",
+        dedupeKey: `p_1:${TX_HASH}`,
+        payload: expect.objectContaining({
+          paymentId: "p_1",
+          merchantId: "m_1",
+          txHash: TX_HASH,
+          amount: "5000",
+          fee: "100",
+          net: "4900",
+        }),
+      }),
+      expect.objectContaining({
+        merchantId: "m_1",
+        event: "invoice.paid",
+        dedupeKey: `inv_1:${TX_HASH}`,
+        payload: expect.objectContaining({ invoiceId: "inv_1", paymentId: "p_1" }),
+      }),
+    ]);
   });
 
   it("emits payment.settled without invoice draft when no invoice matched", async () => {
@@ -153,6 +182,105 @@ describe("indexer lifecycle notification drafts", () => {
     expect(drafts.map((draft) => draft.type)).toEqual(["payment.settled"]);
   });
 
+  it("queues payment and invoice webhooks when API confirmation already projected settlement", async () => {
+    const payment = {
+      id: "p_1",
+      merchantId: "m_1",
+      payerAddress: PAYER,
+      token: TOKEN,
+      amount: 5000n,
+      fee: 100n,
+      net: 4900n,
+      memo: "INV-1",
+      status: "SETTLED",
+      txHash: TX_HASH,
+      settledAt: new Date("2026-12-17T00:00:00.000Z"),
+      contractPaymentId: 42n,
+      contractMerchantId: 7n,
+    };
+    const { webhooks, webhook } = collect();
+    const tx = {
+      merchant: { findFirst: vi.fn(async () => ({ id: "m_1" })) },
+      payment: {
+        findFirst: vi.fn(async () => payment),
+        findUnique: vi.fn(async () => null),
+        update: vi.fn(),
+      },
+      invoice: {
+        updateMany: vi.fn(async () => ({ count: 0 })),
+        findMany: vi.fn(async () => [
+          { id: "inv_1", number: "INV-1", merchantId: "m_1", amount: 5000n },
+        ]),
+      },
+    };
+
+    await expect(
+      applyProjection(
+        tx as never,
+        {
+          type: "payment.settled",
+          contractPaymentId: "42",
+          contractMerchantId: "7",
+          payer: PAYER,
+          token: TOKEN,
+          amount: "5000",
+          fee: "100",
+          txHash: TX_HASH,
+          ledger: 55,
+          eventTime: "2026-12-17T00:00:00.000Z",
+        },
+        undefined,
+        undefined,
+        webhook,
+      ),
+    ).resolves.toBe(true);
+
+    expect(tx.payment.update).not.toHaveBeenCalled();
+    expect(webhooks.map((draft) => draft.event)).toEqual(["payment.settled", "invoice.paid"]);
+  });
+
+  it("queues payment.refunded with cumulative amount and settled status", async () => {
+    const { webhooks, webhook } = collect();
+    await expect(
+      applyProjection(
+        {
+          payment: {
+            findUnique: vi.fn(async () => ({
+              id: "p_1",
+              merchantId: "m_1",
+              net: 1000n,
+              refunded: 0n,
+            })),
+            update: vi.fn(async () => ({})),
+          },
+        } as never,
+        {
+          type: "payment.refunded",
+          contractPaymentId: "42",
+          refunded: "1000",
+          txHash: TX_HASH,
+          ledger: 56,
+        },
+        undefined,
+        undefined,
+        webhook,
+      ),
+    ).resolves.toBe(true);
+    expect(webhooks).toEqual([
+      expect.objectContaining({
+        event: "payment.refunded",
+        dedupeKey: `p_1:${TX_HASH}`,
+        payload: expect.objectContaining({
+          paymentId: "p_1",
+          merchantId: "m_1",
+          refunded: "1000",
+          status: "REFUNDED",
+          txHash: TX_HASH,
+        }),
+      }),
+    ]);
+  });
+
   it("collects refund requested/approved/rejected drafts and skips decision races", async () => {
     const refund = {
       id: "r_1",
@@ -183,6 +311,8 @@ describe("indexer lifecycle notification drafts", () => {
         ledger: 60,
       },
       requested.notify,
+      undefined,
+      requested.webhook,
     );
     expect(requested.drafts).toEqual([
       expect.objectContaining({
@@ -200,6 +330,18 @@ describe("indexer lifecycle notification drafts", () => {
           contractRefundId: "8",
           txHash: TX_HASH,
         },
+      }),
+    ]);
+    expect(requested.webhooks).toEqual([
+      expect.objectContaining({
+        event: "refund.requested",
+        dedupeKey: `r_1:${TX_HASH}`,
+        payload: expect.objectContaining({
+          refundId: "r_1",
+          merchantId: "m_1",
+          contractRefundId: "8",
+          txHash: TX_HASH,
+        }),
       }),
     ]);
 
@@ -225,7 +367,9 @@ describe("indexer lifecycle notification drafts", () => {
           updateMany: vi.fn(async () => ({ count: 1 })),
         },
       };
-      await expect(applyProjection(tx as never, projection, decided.notify)).resolves.toBe(true);
+      await expect(
+        applyProjection(tx as never, projection, decided.notify, undefined, decided.webhook),
+      ).resolves.toBe(true);
       expect(decided.drafts).toEqual([
         expect.objectContaining({
           type: projection.type,
@@ -243,14 +387,18 @@ describe("indexer lifecycle notification drafts", () => {
           }),
         }),
       ]);
+      expect(decided.webhooks.map((draft) => draft.event)).toEqual(
+        projection.type === "refund.approved" ? ["refund.approved"] : [],
+      );
     }
 
     const raced = collect();
     const racedTx = {
       refund: {
-        findMany: vi.fn(async () => [refund]),
+        findMany: vi.fn(async ({ where }: { where: { status: string } }) =>
+          where.status === "PENDING" ? [refund] : [{ ...refund, status: "APPROVED" }],
+        ),
         updateMany: vi.fn(async () => ({ count: 0 })),
-        count: vi.fn(async () => 1),
       },
     };
     await expect(
@@ -263,9 +411,12 @@ describe("indexer lifecycle notification drafts", () => {
           ledger: 63,
         },
         raced.notify,
+        undefined,
+        raced.webhook,
       ),
     ).resolves.toBe(true);
     expect(raced.drafts).toEqual([]);
+    expect(raced.webhooks.map((draft) => draft.event)).toEqual(["refund.approved"]);
   });
 
   it("maps escrow lifecycle events to funded/disputed/resolved/released/refunded", async () => {
@@ -369,6 +520,8 @@ describe("indexer lifecycle notification drafts", () => {
             ledger: 71,
           },
           collected.notify,
+          undefined,
+          collected.webhook,
         ),
       ).resolves.toBe(true);
       expect(collected.drafts).toEqual([
@@ -388,6 +541,15 @@ describe("indexer lifecycle notification drafts", () => {
           }),
         }),
       ]);
+      const expectedWebhook =
+        testCase.status === "DISPUTED"
+          ? "escrow.disputed"
+          : testCase.status === "RELEASED"
+            ? "escrow.released"
+            : null;
+      expect(collected.webhooks.map((draft) => draft.event)).toEqual(
+        expectedWebhook ? [expectedWebhook] : [],
+      );
     }
 
     const raced = collect();
@@ -419,6 +581,7 @@ describe("indexer lifecycle notification drafts", () => {
       number: "INV-1",
       merchantId: "m_1",
       amount: 5000n,
+      dueAt: new Date("2026-12-31T00:00:00.000Z"),
       paymentId: null,
       paidAt: null,
       contractInvoiceId: 11n,
@@ -444,6 +607,8 @@ describe("indexer lifecycle notification drafts", () => {
         ledger: 80,
       },
       paid.notify,
+      undefined,
+      paid.webhook,
     );
     expect(paid.drafts).toEqual([
       expect.objectContaining({
@@ -464,6 +629,7 @@ describe("indexer lifecycle notification drafts", () => {
         }),
       }),
     ]);
+    expect(paid.webhooks.map((draft) => draft.event)).toEqual(["invoice.paid"]);
 
     for (const status of ["CANCELLED", "EXPIRED"] as const) {
       const collected = collect();
@@ -483,6 +649,8 @@ describe("indexer lifecycle notification drafts", () => {
             ledger: 81,
           },
           collected.notify,
+          undefined,
+          collected.webhook,
         ),
       ).resolves.toBe(true);
       expect(collected.drafts).toEqual([
@@ -504,6 +672,9 @@ describe("indexer lifecycle notification drafts", () => {
           }),
         }),
       ]);
+      expect(collected.webhooks.map((draft) => draft.event)).toEqual(
+        status === "EXPIRED" ? ["invoice.expired"] : [],
+      );
     }
 
     const settledRace = collect();
@@ -529,6 +700,58 @@ describe("indexer lifecycle notification drafts", () => {
     expect(settledRace.drafts).toEqual([]);
   });
 
+  it("queues subscription.charged from the indexed charge transition", async () => {
+    const subscription = {
+      id: "sub_1",
+      planId: "plan_1",
+      status: "ACTIVE",
+      prepaid: 1500n,
+      nextDueAt: new Date("2026-12-17T00:00:00.000Z"),
+    };
+    const { webhooks, webhook } = collect();
+    await expect(
+      applyProjection(
+        {
+          subscription: {
+            findUnique: vi.fn(async () => subscription),
+            update: vi.fn(async () => ({})),
+          },
+          subscriptionPlan: {
+            findUnique: vi.fn(async () => ({ merchantId: "m_1", intervalSecs: 30 })),
+          },
+        } as never,
+        {
+          type: "subscription.charged",
+          contractSubId: "12",
+          cyclesCharged: "2",
+          amount: "1000",
+          txHash: TX_HASH,
+          ledger: 91,
+        },
+        undefined,
+        undefined,
+        webhook,
+      ),
+    ).resolves.toBe(true);
+    expect(webhooks).toEqual([
+      expect.objectContaining({
+        event: "subscription.charged",
+        dedupeKey: `sub_1:${TX_HASH}`,
+        payload: expect.objectContaining({
+          subscriptionId: "sub_1",
+          planId: "plan_1",
+          merchantId: "m_1",
+          contractSubId: "12",
+          amount: "1000",
+          cyclesCharged: "2",
+          prepaid: "500",
+          status: "ACTIVE",
+          txHash: TX_HASH,
+        }),
+      }),
+    ]);
+  });
+
   it("maps merchant status transitions to approved/suspended/reactivated/closed", async () => {
     const cases = [
       { previous: "PENDING", next: "ACTIVE", type: "merchant.approved", title: "Merchant approved" },
@@ -537,7 +760,7 @@ describe("indexer lifecycle notification drafts", () => {
       { previous: "ACTIVE", next: "CLOSED", type: "merchant.closed", title: "Merchant closed" },
     ] as const;
     for (const testCase of cases) {
-      const { drafts, notify } = collect();
+      const { drafts, notify, webhooks, webhook } = collect();
       await expect(
         applyProjection(
           {
@@ -559,6 +782,8 @@ describe("indexer lifecycle notification drafts", () => {
             ledger: 90,
           },
           notify,
+          undefined,
+          webhook,
         ),
       ).resolves.toBe(true);
       expect(drafts).toEqual([
@@ -576,6 +801,18 @@ describe("indexer lifecycle notification drafts", () => {
             status: testCase.next,
             txHash: TX_HASH,
           },
+        }),
+      ]);
+      expect(webhooks).toEqual([
+        expect.objectContaining({
+          event: "merchant.status_changed",
+          dedupeKey: `m_1:${TX_HASH}`,
+          payload: expect.objectContaining({
+            merchantId: "m_1",
+            previousStatus: testCase.previous,
+            status: testCase.next,
+            txHash: TX_HASH,
+          }),
         }),
       ]);
     }

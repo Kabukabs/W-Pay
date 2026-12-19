@@ -206,6 +206,7 @@ const BASELINE_TABLES: Record<string, readonly string[]> = {
     "endpointId",
     "event",
     "payload",
+    "dedupeKey",
     "status",
     "attempts",
     "responseStatus",

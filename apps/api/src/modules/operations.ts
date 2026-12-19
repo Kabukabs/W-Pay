@@ -19,17 +19,25 @@ import {
   escrowReleaseAtError,
   RequestRefundSchema,
   SubscribeSchema,
+  SubscriptionListQuerySchema,
+  SubscriptionPlanListQuerySchema,
   TopUpSubscriptionSchema,
   type CreateEscrowInput,
   type EscrowAction,
+  type EscrowListQuery,
   type EscrowParticipantRole,
+  type EscrowResolveInput,
   type CreatePlanInput,
   type EscrowRecord,
   type RefundRecord,
+  type RejectRefundInput,
+  type RefundListQuery,
   type RequestRefundInput,
   type SubscribeInput,
   type TopUpSubscriptionInput,
   type SubscriptionPlanRecord,
+  type SubscriptionListQuery,
+  type SubscriptionPlanListQuery,
   type SubscriptionRecord,
   type TransactionIntent,
 } from "@wpay/types";
@@ -39,13 +47,13 @@ import { createNotification, Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
-import { WebhooksService } from "../webhooks/webhooks.service";
-import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
   ZodPipe,
   canAccessMerchant,
   pageCursor,
+  requireStellarAddress,
+  requireWalletAddress,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -114,7 +122,6 @@ function canViewEscrow(
  * Mirrors EscrowManager: payer/arbiter release at any time, payee claims at
  * or after releaseAt, payer refunds before releaseAt, arbiter refunds at any
  * time, payer/payee dispute, and the recorded arbiter resolves a dispute.
- * Staff may also request a resolve intent for the recorded arbiter to sign.
  */
 function allowedEscrowActions(
   user: AuthUser,
@@ -140,7 +147,7 @@ function allowedEscrowActions(
     }
     if (roles.includes("PAYER") || roles.includes("PAYEE")) actions.push("dispute");
   }
-  if (row.status === "DISPUTED" && (roles.includes("ARBITER") || isStaff(user))) {
+  if (row.status === "DISPUTED" && roles.includes("ARBITER")) {
     actions.push("resolve");
   }
   return actions;
@@ -203,7 +210,10 @@ export class EscrowsService {
       amount: BigInt(input.amount),
       releaseAt: Math.floor(input.releaseAt.getTime() / 1000),
     });
-    await this.audit.record(user, "escrow.created", "Escrow", row.id, { amount: input.amount });
+    await this.audit.record(user, "escrow.created", "Escrow", row.id, {
+      amount: input.amount,
+      payerAddress: input.payerAddress,
+    });
     return { escrow: toEscrow(user, row), transaction };
   }
 
@@ -288,20 +298,15 @@ export class EscrowsService {
     row: EscrowRow,
     action: EscrowAction,
     now: Date,
-  ): { caller: string; actorRole: EscrowParticipantRole | "STAFF" } {
+  ): { caller: string; actorRole: EscrowParticipantRole } {
     const roles = escrowParticipantRoles(user, row);
-    const caller = user.stellarAddress;
+    const caller = requireStellarAddress(user);
     if (action === "resolve") {
       if (row.status !== "DISPUTED") {
         throw new ConflictException("only a disputed escrow can be resolved");
       }
-      if (caller && roles.includes("ARBITER")) return { caller, actorRole: "ARBITER" };
-      if (isStaff(user)) {
-        // Staff oversight path: build the intent for the recorded arbiter,
-        // who must still sign it; the contract rejects any other signer.
-        return { caller: row.arbiterAddress, actorRole: "STAFF" };
-      }
-      throw new ForbiddenException("only the recorded arbiter or staff can resolve this escrow");
+      if (roles.includes("ARBITER")) return { caller, actorRole: "ARBITER" };
+      throw new ForbiddenException("only the recorded arbiter can resolve this escrow");
     }
 
     if (row.status !== "FUNDED") {
@@ -338,7 +343,7 @@ export class EscrowsService {
 export class EscrowsController {
   constructor(private readonly escrows: EscrowsService) {}
 
-  @ApiRoute({"summary":"Create an escrow","body":"CreateEscrowInput","status":201,"response":"EscrowRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Create an escrow","description":"The authenticated linked wallet must match payerAddress; no escrow is created when it does not.","body":"CreateEscrowInput","status":201,"response":"EscrowRecord","errors":[400,403,404,409,503]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
@@ -347,18 +352,13 @@ export class EscrowsController {
     return this.escrows.create(user, input);
   }
 
-  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
+  @ApiRoute({"summary":"List escrows","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"status","description":"Escrow status filter","schema":{"type":"string","enum":["CREATED","FUNDED","RELEASED","REFUNDED","DISPUTED","RESOLVED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"EscrowPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(EscrowListQuerySchema)) query: EscrowListQuery,
   ) {
-    return this.escrows.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.escrows.list(user, query);
   }
 
   @ApiRoute({"summary":"Get an escrow by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"EscrowRecord","errors":[404]})
@@ -385,12 +385,12 @@ export class EscrowsController {
     return this.escrows.action(user, id, "dispute");
   }
 
-  @ApiRoute({"summary":"Build an escrow dispute resolution intent","params":[{"name":"id","description":"Resource identifier"}],"body":"EscrowResolveInput","status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
+  @ApiRoute({"summary":"Build an escrow dispute resolution intent","description":"Only the authenticated wallet of the recorded arbiter can resolve a dispute.","params":[{"name":"id","description":"Resource identifier"}],"body":"EscrowResolveInput","status":201,"response":"TransactionIntent","errors":[400,403,404,409,503]})
   @Post(":id/resolve")
   resolve(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { releaseToPayee?: boolean },
+    @Body(new ZodPipe(EscrowResolveSchema)) body: EscrowResolveInput,
   ) {
     return this.escrows.action(user, id, "resolve", body.releaseToPayee ?? true);
   }
@@ -470,7 +470,6 @@ export class RefundsService {
     private readonly prisma: PrismaService,
     private readonly soroban: SorobanService,
     private readonly audit: AuditService,
-    private readonly webhooks: WebhooksService,
   ) {}
 
   async request(user: AuthUser, input: RequestRefundInput): Promise<RefundRecord> {
@@ -496,11 +495,6 @@ export class RefundsService {
       },
     });
     await this.audit.record(user, "refund.requested", "Refund", row.id, { amount: input.amount });
-    await this.webhooks.enqueueForMerchant(payment.merchantId, "refund.requested", {
-      refundId: row.id,
-      paymentId: payment.id,
-      amount: input.amount,
-    });
     await createNotification(this.prisma, {
       type: "refund.requested",
       title: "Refund requested",
@@ -613,11 +607,6 @@ export class RefundsService {
       data: { status: "APPROVED", decidedAt: new Date() },
     });
     await this.audit.record(user, "refund.approved", "Refund", id, {});
-    await this.webhooks.enqueueForMerchant(row.merchantId, "refund.approved", {
-      refundId: id,
-      paymentId: row.paymentId,
-      amount: row.amount.toString(),
-    });
     await createNotification(this.prisma, {
       type: "refund.approved",
       title: "Refund approved",
@@ -677,17 +666,11 @@ export class RefundsService {
   }
 
   private assertSettlementApprover(user: AuthUser, settlementAddress: string): void {
-    if (user.stellarAddress && user.stellarAddress !== settlementAddress) {
-      throw new ConflictException("only the settlement wallet can approve this refund");
-    }
-    if (
-      !user.viaApiKey &&
-      user.role !== "ADMIN" &&
-      user.role !== "OPERATOR" &&
-      user.stellarAddress !== settlementAddress
-    ) {
-      throw new ConflictException("only the settlement wallet can approve this refund");
-    }
+    requireWalletAddress(
+      user,
+      settlementAddress,
+      "only the settlement wallet can approve this refund",
+    );
   }
 
   async reject(user: AuthUser, id: string, reason: string): Promise<RefundRecord> {
@@ -737,18 +720,13 @@ export class RefundsController {
     return this.refunds.request(user, input);
   }
 
-  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
+  @ApiRoute({"summary":"List refunds","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"status","description":"Refund status filter","schema":{"type":"string","enum":["PENDING","APPROVED","REJECTED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"RefundPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(RefundListQuerySchema)) query: RefundListQuery,
   ) {
-    return this.refunds.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.refunds.list(user, query);
   }
 
   @ApiRoute({"summary":"Get an escrow by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"EscrowRecord","errors":[404]})
@@ -775,12 +753,12 @@ export class RefundsController {
     return this.refunds.approveTransaction(user, id);
   }
 
-  @ApiRoute({"summary":"Reject a refund","params":[{"name":"id","description":"Resource identifier"}],"body":"RejectRefundInput","status":201,"response":"RefundRecord","errors":[403,404,409]})
+  @ApiRoute({"summary":"Reject a refund","params":[{"name":"id","description":"Resource identifier"}],"body":"RejectRefundInput","status":201,"response":"RefundRecord","errors":[400,403,404,409]})
   @Post(":id/reject")
   reject(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body() body: { reason?: string },
+    @Body(new ZodPipe(RejectRefundSchema)) body: RejectRefundInput,
   ) {
     return this.refunds.reject(user, id, body.reason ?? "no reason given");
   }
@@ -854,6 +832,11 @@ export class SubscriptionsService {
     if (!merchant) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, merchant);
     if (merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
+    const owner = requireWalletAddress(
+      user,
+      merchant.ownerAddress,
+      "the authenticated Stellar wallet must match the merchant owner",
+    );
     const row = await this.prisma.subscriptionPlan.create({
       data: {
         merchantId: merchant.id,
@@ -865,7 +848,6 @@ export class SubscriptionsService {
         planIdOnChain: undefined,
       },
     });
-    const owner = user.stellarAddress ?? merchant.ownerAddress;
     const transaction = merchant.registryId
       ? await this.soroban.createPlanIntent({
           owner,
@@ -875,7 +857,9 @@ export class SubscriptionsService {
           intervalSecs: input.intervalSecs,
         })
       : null;
-    await this.audit.record(user, "subscription.plan_created", "SubscriptionPlan", row.id, {});
+    await this.audit.record(user, "subscription.plan_created", "SubscriptionPlan", row.id, {
+      ownerAddress: owner,
+    });
     return { ...toPlan(row), transaction };
   }
 
@@ -905,9 +889,11 @@ export class SubscriptionsService {
     if (!plan) throw new NotFoundException("plan not found");
     if (!plan.active) throw new ConflictException("plan is not active");
     if (plan.merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
-    if (user.stellarAddress && user.stellarAddress !== input.subscriber) {
-      throw new ConflictException("subscriber must match the authenticated wallet");
-    }
+    requireWalletAddress(
+      user,
+      input.subscriber,
+      "subscriber must match the authenticated wallet",
+    );
     const row = await this.prisma.subscription.create({
       data: {
         planId: plan.id,
@@ -925,7 +911,9 @@ export class SubscriptionsService {
           cycles: input.cycles,
         })
       : null;
-    await this.audit.record(user, "subscription.created", "Subscription", row.id, {});
+    await this.audit.record(user, "subscription.created", "Subscription", row.id, {
+      subscriber: input.subscriber,
+    });
     return { subscription: toSubscription(row), transaction };
   }
 
@@ -966,9 +954,7 @@ export class SubscriptionsService {
       include: { plan: true },
     });
     if (!row) throw new NotFoundException("subscription not found");
-    if (user.stellarAddress && user.stellarAddress !== row.subscriber) {
-      throw new ConflictException("only the subscriber can cancel");
-    }
+    requireWalletAddress(user, row.subscriber, "only the subscriber can cancel");
     if (!row.contractSubId) throw new ConflictException("subscription has no on-chain id");
     const intent = await this.soroban.cancelSubscriptionIntent(row.subscriber, row.contractSubId);
     if (!intent) throw new ConflictException("unable to build cancellation");
@@ -986,9 +972,7 @@ export class SubscriptionsService {
       include: { plan: { include: { merchant: true } } },
     });
     if (!row) throw new NotFoundException("subscription not found");
-    if (user.stellarAddress && user.stellarAddress !== row.subscriber) {
-      throw new ConflictException("only the subscriber can top up");
-    }
+    requireWalletAddress(user, row.subscriber, "only the subscriber can top up");
     if (row.status === "CANCELLED") {
       throw new ConflictException("cancelled subscriptions cannot be topped up");
     }
@@ -1023,7 +1007,7 @@ export class SubscriptionsService {
 export class SubscriptionsController {
   constructor(private readonly subscriptions: SubscriptionsService) {}
 
-  @ApiRoute({"summary":"Create a subscription plan","body":"CreatePlanInput","status":201,"response":"SubscriptionPlanRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Create a subscription plan","description":"The authenticated linked wallet must match the merchant owner before the plan is created.","body":"CreatePlanInput","status":201,"response":"SubscriptionPlanRecord","errors":[400,403,404,409,503]})
   @Post("plans")
   createPlan(
     @CurrentUser() user: AuthUser,
@@ -1034,15 +1018,11 @@ export class SubscriptionsController {
 
   @ApiRoute({"summary":"List subscription plans for a merchant","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPlanPage","errors":[400]})
   @Get("plans")
-  listPlans(@Query() query: { merchantId?: string; limit?: string; cursor?: string }) {
-    if (!query.merchantId) throw new BadRequestException("merchantId is required");
-    return this.subscriptions.listPlans(query.merchantId, {
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+  listPlans(@Query(new ZodPipe(SubscriptionPlanListQuerySchema)) query: SubscriptionPlanListQuery) {
+    return this.subscriptions.listPlans(query.merchantId, query);
   }
 
-  @ApiRoute({"summary":"Subscribe to a plan","description":"Creates a prepaid subscription and returns the optional wallet transaction intent.","body":"SubscribeInput","status":201,"response":"SubscribeResponse","errors":[404,409,503]})
+  @ApiRoute({"summary":"Subscribe to a plan","description":"Creates a prepaid subscription and returns the optional wallet transaction intent. The authenticated linked wallet must match subscriber.","body":"SubscribeInput","status":201,"response":"SubscribeResponse","errors":[400,403,404,409,503]})
   @Post()
   subscribe(
     @CurrentUser() user: AuthUser,
@@ -1051,27 +1031,22 @@ export class SubscriptionsController {
     return this.subscriptions.subscribe(user, input);
   }
 
-  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage"})
+  @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; subscriber?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(SubscriptionListQuerySchema)) query: SubscriptionListQuery,
   ) {
-    return this.subscriptions.list(user, {
-      merchantId: query.merchantId,
-      subscriber: query.subscriber,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.subscriptions.list(user, query);
   }
 
-  @ApiRoute({"summary":"Build a subscription cancellation intent","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[404,409,503]})
+  @ApiRoute({"summary":"Build a subscription cancellation intent","description":"Only the authenticated wallet of the subscriber can build this intent.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[400,403,404,409,503]})
   @Post(":id/cancel")
   cancel(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.subscriptions.cancelIntent(user, id);
   }
 
-  @ApiRoute({"summary":"Top up a subscription","description":"Adds prepaid cycles and returns the wallet transaction intent. A lapsed subscription reactivates when prepaid covers the next cycle.","params":[{"name":"id","description":"Resource identifier"}],"body":"TopUpSubscriptionInput","status":201,"response":"TopUpSubscriptionResponse","errors":[400,404,409,503]})
+  @ApiRoute({"summary":"Top up a subscription","description":"Adds prepaid cycles and returns the wallet transaction intent. The authenticated linked wallet must match the subscriber. A lapsed subscription reactivates when prepaid covers the next cycle.","params":[{"name":"id","description":"Resource identifier"}],"body":"TopUpSubscriptionInput","status":201,"response":"TopUpSubscriptionResponse","errors":[400,403,404,409,503]})
   @Post(":id/top-up")
   topUp(
     @CurrentUser() user: AuthUser,
@@ -1083,7 +1058,6 @@ export class SubscriptionsController {
 }
 
 @Module({
-  imports: [WebhooksModule],
   controllers: [EscrowsController, RefundsController, SubscriptionsController],
   providers: [EscrowsService, RefundsService, SubscriptionsService],
   exports: [EscrowsService, RefundsService, SubscriptionsService],

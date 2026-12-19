@@ -22,6 +22,7 @@ import { WebhooksModule } from "./webhooks/webhooks.controller";
 import { WebhooksService } from "./webhooks/webhooks.service";
 import { SettlementAutomationService } from "./settlement.service";
 import { SettlementModule } from "./settlement.controller";
+import { expireInvoiceAndQueueWebhook } from "./invoice-expiry";
 
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -148,44 +149,17 @@ export class MaintenanceService {
    * notification failure never fails the sweep or the maintenance pass.
    */
   private async expireInvoices(now: Date): Promise<number> {
-    const invoices = this.prisma.invoice as unknown as {
-      findMany?: (args: {
-        where: { status: "OPEN"; dueAt: { lt: Date } };
-        select: { id: true; merchantId: true; number: true; amount: true; dueAt: true };
-      }) => Promise<
-        Array<{
-          id: string;
-          merchantId: string;
-          number: string;
-          amount: bigint | string;
-          dueAt: Date;
-        }>
-      >;
-      updateMany: (args: {
-        where: Record<string, unknown>;
-        data: Record<string, unknown>;
-      }) => Promise<{ count: number }>;
-    };
-    if (typeof invoices.findMany !== "function") {
-      return (
-        await invoices.updateMany({
-          where: { status: "OPEN", dueAt: { lt: now } },
-          data: { status: "EXPIRED" },
-        })
-      ).count;
-    }
-    const candidates = await invoices.findMany({
+    const candidates = await this.prisma.invoice.findMany({
       where: { status: "OPEN", dueAt: { lt: now } },
       select: { id: true, merchantId: true, number: true, amount: true, dueAt: true },
     });
     let expired = 0;
     for (const invoice of candidates) {
-      const result = await invoices.updateMany({
-        where: { id: invoice.id, status: "OPEN", dueAt: { lt: now } },
-        data: { status: "EXPIRED" },
+      const didExpire = await expireInvoiceAndQueueWebhook(this.prisma, invoice, {
+        dueBefore: now,
       });
-      if (result.count === 0) continue;
-      expired += result.count;
+      if (!didExpire) continue;
+      expired += 1;
       await createNotification(this.prisma, {
         type: "invoice.expired",
         title: "Invoice expired",

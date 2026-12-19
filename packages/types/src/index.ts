@@ -41,6 +41,87 @@ export const StellarAddressSchema = z
   .string()
   .regex(/^[GC][A-Z2-7]{55}$/, "invalid Stellar address");
 
+export const StellarAccountAddressSchema = z
+  .string()
+  .regex(/^G[A-Z2-7]{55}$/, "invalid Stellar account address");
+
+export const StellarContractAddressSchema = z
+  .string()
+  .regex(/^C[A-Z2-7]{55}$/, "invalid Stellar contract address");
+
+/** Payment token identifiers are Soroban contract ids or the native asset. */
+export const AssetTokenSchema = z.union([
+  StellarContractAddressSchema,
+  z.literal("native"),
+]);
+
+export const TreasuryWithdrawSchema = z.object({
+  token: StellarContractAddressSchema,
+  to: StellarAccountAddressSchema,
+  amount: PositiveAmountSchema,
+}).strict();
+export type TreasuryWithdrawInput = z.infer<typeof TreasuryWithdrawSchema>;
+
+export const SettlementBatchSchema = z.object({
+  token: StellarContractAddressSchema,
+  periodStart: z.string().datetime(),
+  periodEnd: z.string().datetime(),
+  entries: z.array(
+    z.object({
+      payee: StellarAccountAddressSchema,
+      amount: PositiveAmountSchema,
+      merchantId: z.string().min(1).max(128).optional(),
+    }),
+  ).min(1).max(SETTLEMENT_MAX_ENTRIES),
+}).strict().superRefine((batch, context) => {
+  const start = Math.floor(new Date(batch.periodStart).getTime() / 1000);
+  const end = Math.floor(new Date(batch.periodEnd).getTime() / 1000);
+  if (start >= end) {
+    context.addIssue({ code: "custom", path: ["periodEnd"], message: "periodEnd must follow periodStart" });
+  }
+  if (start > Math.floor(Date.now() / 1000)) {
+    context.addIssue({ code: "custom", path: ["periodStart"], message: "periodStart must not be in the future" });
+  }
+  if (end - start > SETTLEMENT_MAX_PERIOD_SECS) {
+    context.addIssue({
+      code: "custom",
+      path: ["periodEnd"],
+      message: `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
+    });
+  }
+
+  const payees = new Set<string>();
+  let total = 0n;
+  batch.entries.forEach((entry, index) => {
+    if (payees.has(entry.payee)) {
+      context.addIssue({
+        code: "custom",
+        path: ["entries", index, "payee"],
+        message: "duplicate payee in settlement batch",
+      });
+    }
+    payees.add(entry.payee);
+    total += BigInt(entry.amount);
+  });
+  if (total > I128_MAX) {
+    context.addIssue({
+      code: "custom",
+      path: ["entries"],
+      message: "settlement total exceeds i128 range",
+    });
+  }
+});
+export type SettlementBatchInput = z.infer<typeof SettlementBatchSchema>;
+
+const MAX_U64 = 18_446_744_073_709_551_615n;
+export const SettlementLinkInputSchema = z.object({
+  windowId: z.string()
+    .max(20)
+    .regex(/^[1-9][0-9]*$/)
+    .refine((value) => BigInt(value) <= MAX_U64, "windowId exceeds u64 range"),
+}).strict();
+export type SettlementLinkInput = z.infer<typeof SettlementLinkInputSchema>;
+
 export const TxHashSchema = z.string().regex(/^[0-9a-f]{64}$/i, "invalid transaction hash");
 
 export type AssetType = "native" | "credit_alphanum4" | "credit_alphanum12";
@@ -73,10 +154,13 @@ export interface AssetListResponse {
 
 export const PaginationSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  cursor: z.string().optional(),
+  cursor: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/, "invalid cursor").optional(),
 });
 
 export type Pagination = z.infer<typeof PaginationSchema>;
+
+export const ResourceIdSchema = z.string().min(1).max(128);
+const OptionalResourceIdSchema = ResourceIdSchema.optional();
 
 export const merchantStatuses = ["PENDING", "ACTIVE", "SUSPENDED", "CLOSED"] as const;
 export const MerchantStatusSchema = z.enum(merchantStatuses);
@@ -107,6 +191,11 @@ export const escrowStatuses = [
 export const EscrowStatusSchema = z.enum(escrowStatuses);
 export type EscrowStatus = z.infer<typeof EscrowStatusSchema>;
 
+export const EscrowResolveSchema = z.object({
+  releaseToPayee: z.boolean().optional(),
+}).strict();
+export type EscrowResolveInput = z.infer<typeof EscrowResolveSchema>;
+
 export const refundStatuses = ["PENDING", "APPROVED", "REJECTED"] as const;
 export const RefundStatusSchema = z.enum(refundStatuses);
 export type RefundStatus = z.infer<typeof RefundStatusSchema>;
@@ -114,6 +203,70 @@ export type RefundStatus = z.infer<typeof RefundStatusSchema>;
 export const subscriptionStatuses = ["ACTIVE", "CANCELLED", "LAPSED"] as const;
 export const SubscriptionStatusSchema = z.enum(subscriptionStatuses);
 export type SubscriptionStatus = z.infer<typeof SubscriptionStatusSchema>;
+
+export const PaymentListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: PaymentStatusSchema.optional(),
+});
+export type PaymentListQuery = z.infer<typeof PaymentListQuerySchema>;
+
+export const InvoiceListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: InvoiceStatusSchema.optional(),
+});
+export type InvoiceListQuery = z.infer<typeof InvoiceListQuerySchema>;
+
+export const MerchantListQuerySchema = PaginationSchema.extend({
+  status: MerchantStatusSchema.optional(),
+});
+export type MerchantListQuery = z.infer<typeof MerchantListQuerySchema>;
+
+export const EscrowListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: EscrowStatusSchema.optional(),
+});
+export type EscrowListQuery = z.infer<typeof EscrowListQuerySchema>;
+
+export const RefundListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: RefundStatusSchema.optional(),
+});
+export type RefundListQuery = z.infer<typeof RefundListQuerySchema>;
+
+export const PaymentLinkListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+});
+export type PaymentLinkListQuery = z.infer<typeof PaymentLinkListQuerySchema>;
+
+export const SettlementListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+});
+export type SettlementListQuery = z.infer<typeof SettlementListQuerySchema>;
+
+export const SubscriptionPlanListQuerySchema = PaginationSchema.extend({
+  merchantId: ResourceIdSchema,
+});
+export type SubscriptionPlanListQuery = z.infer<typeof SubscriptionPlanListQuerySchema>;
+
+export const SubscriptionListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  subscriber: StellarAccountAddressSchema.optional(),
+});
+export type SubscriptionListQuery = z.infer<typeof SubscriptionListQuerySchema>;
+
+export const AuditLogListQuerySchema = PaginationSchema.extend({
+  action: z.string().min(1).max(128).optional(),
+  entity: z.string().min(1).max(128).optional(),
+});
+export type AuditLogListQuery = z.infer<typeof AuditLogListQuerySchema>;
+
+export const NotificationListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  unreadOnly: z.enum(["true", "false", "1", "0"])
+    .transform((value) => value === "true" || value === "1")
+    .optional(),
+}).strict();
+export type NotificationListQuery = z.infer<typeof NotificationListQuerySchema>;
 
 export const userRoles = ["USER", "MERCHANT", "OPERATOR", "ADMIN"] as const;
 export const UserRoleSchema = z.enum(userRoles);
@@ -133,6 +286,112 @@ export const webhookEvents = [
 ] as const;
 export const WebhookEventSchema = z.enum(webhookEvents);
 export type WebhookEvent = z.infer<typeof WebhookEventSchema>;
+
+export interface WebhookEventDataMap {
+  "payment.settled": {
+    paymentId: string;
+    merchantId: string;
+    txHash: string;
+    contractPaymentId: string;
+    ledger: number;
+    amount: string;
+    fee: string;
+    net: string;
+  };
+  "payment.refunded": {
+    paymentId: string;
+    merchantId: string;
+    contractPaymentId: string;
+    refunded: string;
+    amount: string;
+    status: "PARTIALLY_REFUNDED" | "REFUNDED";
+    txHash: string;
+  };
+  "invoice.paid": {
+    invoiceId: string;
+    number: string;
+    merchantId: string;
+    amount: string;
+    paymentId: string | null;
+    txHash: string;
+    contractInvoiceId?: string;
+    contractPaymentId?: string;
+  };
+  "invoice.expired": {
+    invoiceId: string;
+    number: string;
+    merchantId: string;
+    amount: string;
+    dueAt: string;
+    status: "EXPIRED";
+    contractInvoiceId?: string;
+    txHash?: string;
+  };
+  "escrow.released": {
+    escrowId: string;
+    merchantId: string;
+    contractEscrowId: string;
+    previousStatus: string;
+    status: "RELEASED";
+    resolved: boolean;
+    amount: string;
+    payerAddress: string;
+    payeeAddress: string;
+    arbiterAddress: string;
+    txHash: string;
+  };
+  "escrow.disputed": {
+    escrowId: string;
+    merchantId: string;
+    contractEscrowId: string;
+    previousStatus: string;
+    status: "DISPUTED";
+    resolved: boolean;
+    amount: string;
+    payerAddress: string;
+    payeeAddress: string;
+    arbiterAddress: string;
+    txHash: string;
+  };
+  "refund.requested": {
+    refundId: string;
+    paymentId: string;
+    merchantId: string;
+    amount: string;
+    reason: string;
+    contractRefundId: string;
+    txHash: string;
+  };
+  "refund.approved": {
+    refundId: string;
+    paymentId: string;
+    merchantId: string;
+    amount: string;
+    contractRefundId: string;
+    txHash: string;
+  };
+  "subscription.charged": {
+    subscriptionId: string;
+    planId: string;
+    merchantId: string;
+    contractSubId: string;
+    amount: string;
+    cyclesCharged: string;
+    prepaid: string;
+    status: string;
+    txHash: string;
+  };
+  "merchant.status_changed": {
+    merchantId: string;
+    registryId: string | null;
+    previousStatus: string;
+    status: "ACTIVE" | "SUSPENDED" | "CLOSED";
+    txHash?: string;
+  };
+}
+
+export type WebhookEventData<Event extends WebhookEvent = WebhookEvent> =
+  WebhookEventDataMap[Event];
 
 export const notificationEventTypes = [
   "payment.settled",
@@ -363,6 +622,20 @@ export const RequestRefundSchema = z.object({
   reason: z.string().min(1).max(128),
 });
 export type RequestRefundInput = z.infer<typeof RequestRefundSchema>;
+
+export const RejectRefundSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .refine(
+      (value) => !/[\u0000-\u001f\u007f]/.test(value),
+      "reason must not contain control characters",
+    )
+    .optional(),
+}).strict();
+export type RejectRefundInput = z.infer<typeof RejectRefundSchema>;
 
 export const PlanAmountSchema = PositiveAmountSchema.refine(
   (value) => BigInt(value) <= SUBSCRIPTION_MAX_PLAN_AMOUNT,

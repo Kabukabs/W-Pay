@@ -198,7 +198,8 @@ describe("EscrowsService participant visibility", () => {
 
   it("keeps merchant creation compatible", async () => {
     const { service, soroban, audit } = build();
-    const result = await service.create(merchantOwner, {
+    const actor = user({ id: "u_owner", role: "MERCHANT", stellarAddress: PAYER });
+    const result = await service.create(actor, {
       merchantId: "m_1",
       payerAddress: PAYER,
       payeeAddress: PAYEE,
@@ -207,15 +208,15 @@ describe("EscrowsService participant visibility", () => {
       amount: "1000",
       releaseAt: new Date(Date.now() + 60_000),
     });
-    expect(result.escrow.viewerRoles).toEqual([]);
+    expect(result.escrow.viewerRoles).toEqual(["PAYER"]);
     expect(result.escrow.allowedActions).toEqual([]);
     expect(soroban.escrowIntent).toHaveBeenCalledOnce();
     expect(audit.record).toHaveBeenCalledWith(
-      merchantOwner,
+      actor,
       "escrow.created",
       "Escrow",
       "esc_new",
-      { amount: "1000" },
+      { amount: "1000", payerAddress: PAYER },
     );
   });
 
@@ -298,9 +299,9 @@ describe("EscrowsService action authorization", () => {
     ["payer refund at releaseAt", payer, "refund", AT, ConflictException],
     ["payee refund", payee, "refund", BEFORE, ForbiddenException],
     ["arbiter dispute", arbiter, "dispute", BEFORE, ForbiddenException],
-    ["merchant owner without a recorded role", merchantOwner, "release", BEFORE, ForbiddenException],
-    ["scoped API key without a recorded role", scopedKey, "release", BEFORE, ForbiddenException],
-    ["staff release without a recorded role", operator, "release", BEFORE, ForbiddenException],
+    ["merchant owner without a recorded role", merchantOwner, "release", BEFORE, BadRequestException],
+    ["scoped API key without a recorded role", scopedKey, "release", BEFORE, BadRequestException],
+    ["staff without a linked wallet", operator, "release", BEFORE, BadRequestException],
   ] as const)("rejects %s without building an intent", async (_name, actor, action, now, error) => {
     const { service, soroban } = build();
     await expect(service.action(actor, "esc_1", action, true, now)).rejects.toBeInstanceOf(error);
@@ -322,23 +323,19 @@ describe("EscrowsService action authorization", () => {
     );
   });
 
-  it("keeps a staff resolve path that still requires the recorded arbiter to sign", async () => {
+  it("does not substitute the recorded arbiter wallet for staff", async () => {
     const { service, soroban, audit } = build(escrowRow({ status: "DISPUTED" }));
-    await service.action(operator, "esc_1", "resolve", true, AFTER);
-    expect(soroban.resolveEscrowIntent).toHaveBeenCalledWith(ARBITER, 42n, true);
-    expect(audit.record).toHaveBeenCalledWith(
-      operator,
-      "escrow.resolve",
-      "Escrow",
-      "esc_1",
-      expect.objectContaining({ actorRole: "STAFF", callerAddress: ARBITER }),
-    );
+    await expect(
+      service.action(user({ ...operator, stellarAddress: OUTSIDER }), "esc_1", "resolve", true, AFTER),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(soroban.resolveEscrowIntent).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it.each([
     ["payer resolving", payer, "DISPUTED", ForbiddenException],
     ["payee resolving", payee, "DISPUTED", ForbiddenException],
-    ["merchant owner resolving", merchantOwner, "DISPUTED", ForbiddenException],
+    ["merchant owner resolving", merchantOwner, "DISPUTED", BadRequestException],
     ["arbiter resolving a funded escrow", arbiter, "FUNDED", ConflictException],
     ["payer releasing a disputed escrow", payer, "DISPUTED", ConflictException],
     ["payer releasing a released escrow", payer, "RELEASED", ConflictException],

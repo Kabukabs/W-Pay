@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { ForbiddenException, NotFoundException } from "@nestjs/common";
-import type { AuthUser } from "../common";
+import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
+import { NotificationListQuerySchema } from "@wpay/types";
+import { ZodPipe, type AuthUser } from "../common";
 import type { PrismaService } from "../prisma.service";
 import type { SorobanService } from "../soroban.service";
 import type { AuditService } from "../audit.service";
@@ -248,28 +249,36 @@ describe("NotificationsController", () => {
   it("forwards list filters and normalizes unreadOnly", async () => {
     const notifications = vi.fn(async () => ({ items: [], nextCursor: null }));
     const ctrl = controller({ notifications });
+    const pipe = new ZodPipe(NotificationListQuerySchema);
 
-    await ctrl.list(USER, { unreadOnly: "true", limit: "10", cursor: "abc", merchantId: "m_1" });
+    await ctrl.list(USER, pipe.transform(
+      { unreadOnly: "true", limit: "10", cursor: "abc", merchantId: "m_1" },
+      { type: "query" },
+    ) as Parameters<typeof ctrl.list>[1]);
     expect(notifications).toHaveBeenLastCalledWith(USER, {
       merchantId: "m_1",
       unreadOnly: true,
       limit: 10,
       cursor: "abc",
     });
-    await ctrl.list(USER, { unreadOnly: "1" });
+    await ctrl.list(USER, pipe.transform({ unreadOnly: "1" }, { type: "query" }) as Parameters<typeof ctrl.list>[1]);
     expect(notifications).toHaveBeenLastCalledWith(USER, {
       merchantId: undefined,
       unreadOnly: true,
-      limit: undefined,
+      limit: 20,
       cursor: undefined,
     });
-    await ctrl.list(USER, { unreadOnly: "false" });
+    await ctrl.list(USER, pipe.transform({ unreadOnly: "false" }, { type: "query" }) as Parameters<typeof ctrl.list>[1]);
     expect(notifications).toHaveBeenLastCalledWith(USER, {
       merchantId: undefined,
       unreadOnly: false,
-      limit: undefined,
+      limit: 20,
       cursor: undefined,
     });
+    expect(() => pipe.transform({ unreadOnly: "sometimes" }, { type: "query" })).toThrow(
+      BadRequestException,
+    );
+    expect(notifications).toHaveBeenCalledTimes(3);
   });
 
   it("exposes mark-all-read before the parameterized mark-read route", async () => {
@@ -277,7 +286,7 @@ describe("NotificationsController", () => {
     const markRead = vi.fn(async () => undefined);
     const ctrl = controller({ markAllRead, markRead });
 
-    await expect(ctrl.readAll(USER, "m_1")).resolves.toEqual({ read: 3 });
+    await expect(ctrl.readAll(USER, { merchantId: "m_1" })).resolves.toEqual({ read: 3 });
     expect(markAllRead).toHaveBeenCalledWith(USER, { merchantId: "m_1" });
     await expect(ctrl.read(USER, "n_1")).resolves.toEqual({ read: true });
     expect(markRead).toHaveBeenCalledWith(USER, "n_1");
