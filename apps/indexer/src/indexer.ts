@@ -135,8 +135,9 @@ export function isDuplicateEventError(error: unknown): boolean {
  *
  * Each event is persisted and projected inside one transaction, so a crash can
  * never leave an event recorded without its domain update (or vice versa).
- * Idempotency comes from the unique (contractId, txHash, eventIndex) index: a
- * replay aborts that transaction and is counted as skipped.
+ * Idempotency comes from the unique (contractId, txHash, eventIndex) indexes
+ * on both the hot and archive tables. Event-scoped advisory locks serialize
+ * replay against archival, and archived identities are counted as skipped.
  */
 export class Indexer {
   private readonly server: Pick<ResilientRpcClient, "getEvents">;
@@ -369,8 +370,21 @@ export class Indexer {
       }
 
       const drafts: NotificationInput[] = [];
+      const eventLockKey = `${event.txHash}:${eventIndex}`;
       try {
-        const didApply = await this.prisma.$transaction(async (tx) => {
+        const outcome = await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${contractId}), hashtext(${eventLockKey}))`;
+          const archived = await tx.indexedEventArchive.findUnique({
+            where: {
+              contractId_txHash_eventIndex: {
+                contractId,
+                txHash: event.txHash,
+                eventIndex,
+              },
+            },
+            select: { id: true },
+          });
+          if (archived) return { didApply: false, archived: true };
           await tx.indexedEvent.create({
             data: {
               contractId,
@@ -392,9 +406,9 @@ export class Indexer {
                 reason: malformed ? "event could not be decoded" : `projection planning failed: ${planError}`,
               },
             });
-            return false;
+            return { didApply: false, archived: false };
           }
-          if (!projection) return false;
+          if (!projection) return { didApply: false, archived: false };
           let rejection: string | null = null;
           const didApply = await applyProjection(
             tx,
@@ -417,8 +431,14 @@ export class Indexer {
               },
             });
           }
-          return didApply;
+          return { didApply, archived: false };
         });
+        if (outcome.archived) {
+          skipped += 1;
+          lastLedger = Math.max(lastLedger, event.ledger);
+          continue;
+        }
+        const didApply = outcome.didApply;
         if (didApply) await this.emitNotifications(drafts);
         inserted += 1;
         if (didApply) {
@@ -666,11 +686,29 @@ export class Indexer {
     );
     const gapModel =
       "indexerGap" in this.prisma && this.prisma.indexerGap ? this.prisma.indexerGap : undefined;
-    const [checkpoints, byKind, range, failures, attempts, settledWithoutLink, paidWithoutPayment, executedWithoutTx, unresolvedGaps] =
+    const [
+      checkpoints,
+      activeByKind,
+      archivedByKind,
+      activeRange,
+      archivedRange,
+      failures,
+      attempts,
+      settledWithoutLink,
+      paidWithoutPayment,
+      executedWithoutTx,
+      unresolvedGaps,
+    ] =
       await Promise.all([
         this.prisma.indexerCheckpoint.findMany({ orderBy: { contractId: "asc" } }),
         this.prisma.indexedEvent.groupBy({ by: ["kind"], _count: { _all: true } }),
+        this.prisma.indexedEventArchive.groupBy({ by: ["kind"], _count: { _all: true } }),
         this.prisma.indexedEvent.aggregate({
+          _count: { _all: true },
+          _min: { ledger: true },
+          _max: { ledger: true },
+        }),
+        this.prisma.indexedEventArchive.aggregate({
           _count: { _all: true },
           _min: { ledger: true },
           _max: { ledger: true },
@@ -701,7 +739,21 @@ export class Indexer {
           : Promise.resolve([]),
       ]);
 
-    const unknownEvents = byKind.find((row) => row.kind === "unknown")?._count._all ?? 0;
+    const byKindCounts = new Map<string, number>();
+    for (const row of [...activeByKind, ...archivedByKind]) {
+      byKindCounts.set(row.kind, (byKindCounts.get(row.kind) ?? 0) + row._count._all);
+    }
+    const byKind = [...byKindCounts].map(([kind, count]) => ({
+      kind,
+      _count: { _all: count },
+    }));
+    const oldestLedgers = [activeRange._min.ledger, archivedRange._min.ledger].filter(
+      (ledger): ledger is number => ledger !== null,
+    );
+    const latestLedgers = [activeRange._max.ledger, archivedRange._max.ledger].filter(
+      (ledger): ledger is number => ledger !== null,
+    );
+    const unknownEvents = byKindCounts.get("unknown") ?? 0;
     const checkpointById = new Map(checkpoints.map((row) => [row.contractId, row]));
     const contractIds = new Set([...configured.values(), ...checkpoints.map((row) => row.contractId)]);
     const contracts = [...contractIds].sort().map((contractId) => {
@@ -735,10 +787,10 @@ export class Indexer {
         Object.values(invariants).every((value) => value === 0),
       contracts,
       events: {
-        total: range._count._all,
+        total: activeRange._count._all + archivedRange._count._all,
         byKind: Object.fromEntries(byKind.map((row) => [row.kind, row._count._all])),
-        oldestLedger: range._min.ledger ?? null,
-        latestLedger: range._max.ledger ?? null,
+        oldestLedger: oldestLedgers.length > 0 ? Math.min(...oldestLedgers) : null,
+        latestLedger: latestLedgers.length > 0 ? Math.max(...latestLedgers) : null,
       },
       failures: {
         unresolved: failures.length,
@@ -768,9 +820,18 @@ export class Indexer {
       where: { id: merchantId },
       select: { registryId: true },
     });
-    const [indexedEvents, settledPayments, linkedPayments, pendingPayments] = await Promise.all([
+    const [liveIndexedEvents, archivedIndexedEvents, settledPayments, linkedPayments, pendingPayments] =
+      await Promise.all([
       merchant?.registryId
         ? this.prisma.indexedEvent.count({
+            where: {
+              kind: "payment",
+              payload: { path: ["data", "1"], equals: merchant.registryId.toString() },
+            },
+          })
+        : Promise.resolve(0),
+      merchant?.registryId
+        ? this.prisma.indexedEventArchive.count({
             where: {
               kind: "payment",
               payload: { path: ["data", "1"], equals: merchant.registryId.toString() },
@@ -782,8 +843,13 @@ export class Indexer {
         where: { merchantId, contractPaymentId: { not: null } },
       }),
       this.prisma.payment.count({ where: { merchantId, status: "PENDING" } }),
-    ]);
-    return { indexedEvents, settledPayments, linkedPayments, pendingPayments };
+      ]);
+    return {
+      indexedEvents: liveIndexedEvents + archivedIndexedEvents,
+      settledPayments,
+      linkedPayments,
+      pendingPayments,
+    };
   }
 }
 

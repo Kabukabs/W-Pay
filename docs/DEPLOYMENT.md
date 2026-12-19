@@ -483,8 +483,12 @@ immediate pass. `GET /v1/internal/maintenance` is disabled unless
 `CRON_SECRET` is set in both Vercel and the GitHub repository secrets, and only
 accepts `Authorization: Bearer $CRON_SECRET`; it drains up to 50 due webhook
 deliveries, runs one indexer pass over every configured contract from the
-stored cursors, then runs settlement automation in the configured mode
-(`off` by default). All operations are idempotent, so overlapping runs are safe.
+stored cursors, runs settlement automation in the configured mode
+(`off` by default), and executes bounded data-retention batches. Retention
+counts and per-table errors are returned in the maintenance result; start with
+`RETENTION_DRY_RUN=1` and follow [DATA_RETENTION.md](DATA_RETENTION.md) before
+enabling deletion. Event archival preserves replay identities. All operations
+are idempotent, so overlapping runs are safe.
 The repository secret is configured and a manual dispatch on 2026-11-13
 returned `ok:true` across all 16 contracts. The hosted function predates the
 settlement-automation code and migrations 0008/0009, so those steps only take

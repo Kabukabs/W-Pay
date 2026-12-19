@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import type { ApiKeyRecord, WPayApi, WebhookRecord } from "@wpay/sdk/api";
+import type {
+  ApiKeyRecord,
+  WPayApi,
+  WebhookDeliveryRecord,
+  WebhookRecord,
+} from "@wpay/sdk/api";
 import type { WebhookEvent } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
 import { usePanelState } from "@wpay/hooks/tabs";
@@ -29,6 +34,11 @@ export default function Developers({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editUrl, setEditUrl] = useState("");
   const [editEvents, setEditEvents] = useState("");
+  const [deliveryEndpointId, setDeliveryEndpointId] = useState<string | null>(null);
+  const [deliveries, setDeliveries] = useState<WebhookDeliveryRecord[]>([]);
+  const [loadingDeliveries, setLoadingDeliveries] = useState(false);
+  const [retryingDeliveryId, setRetryingDeliveryId] = useState<string | null>(null);
+  const selectedDeliveryEndpoint = endpoints.find((entry) => entry.id === deliveryEndpointId);
 
   const reload = useCallback(async () => {
     try {
@@ -73,9 +83,52 @@ export default function Developers({
     }
     try {
       await api.webhooks.remove(id);
+      if (deliveryEndpointId === id) {
+        setDeliveryEndpointId(null);
+        setDeliveries([]);
+      }
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not remove webhook");
+    }
+  }
+
+  async function toggleDeliveries(id: string): Promise<void> {
+    if (deliveryEndpointId === id) {
+      setDeliveryEndpointId(null);
+      setDeliveries([]);
+      return;
+    }
+    setError(null);
+    setDeliveryEndpointId(id);
+    setDeliveries([]);
+    setLoadingDeliveries(true);
+    try {
+      const page = await api.webhooks.deliveries(id);
+      setDeliveries(page.items);
+    } catch (cause) {
+      setDeliveryEndpointId(null);
+      setError(cause instanceof Error ? cause.message : "could not load webhook deliveries");
+    } finally {
+      setLoadingDeliveries(false);
+    }
+  }
+
+  async function retryDelivery(deliveryId: string): Promise<void> {
+    setError(null);
+    setNotice(null);
+    setRetryingDeliveryId(deliveryId);
+    try {
+      await api.webhooks.retry(deliveryId);
+      setNotice("Webhook delivery queued for retry.");
+      if (deliveryEndpointId) {
+        const page = await api.webhooks.deliveries(deliveryEndpointId);
+        setDeliveries(page.items);
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "could not retry webhook delivery");
+    } finally {
+      setRetryingDeliveryId(null);
     }
   }
 
@@ -167,7 +220,7 @@ export default function Developers({
     <div className="wp-stack">
       <Card
         title="Webhooks"
-        description="Signed with HMAC-SHA256 in the x-wpay-signature header. Failed deliveries retry with backoff."
+        description="Signed with HMAC-SHA256 in the x-wpay-signature header. Failed deliveries retry with backoff and remain visible in recent delivery history."
       >
         <form onSubmit={createEndpoint} className="wp-stack">
           <Field label="Endpoint URL" hint="HTTPS is required in production.">
@@ -268,6 +321,14 @@ export default function Developers({
                             small
                             type="button"
                             variant="secondary"
+                            onClick={() => void toggleDeliveries(endpoint.id)}
+                          >
+                            {deliveryEndpointId === endpoint.id ? "Hide deliveries" : "Deliveries"}
+                          </Button>
+                          <Button
+                            small
+                            type="button"
+                            variant="secondary"
                             onClick={() => void rotateSecret(endpoint.id)}
                           >
                             Rotate secret
@@ -288,6 +349,68 @@ export default function Developers({
               </tbody>
             </TableRegion>
           )}
+          {deliveryEndpointId ? (
+            <div style={{ marginTop: 20 }}>
+              <h3>Recent webhook deliveries</h3>
+              <p>Terminal failed deliveries can be retried while they remain within the configured retention window.</p>
+              {loadingDeliveries ? (
+                <p>Loading deliveries…</p>
+              ) : deliveries.length === 0 ? (
+                <EmptyState title="No recent deliveries" />
+              ) : (
+                <TableRegion label="Webhook deliveries table" caption="Recent webhook deliveries">
+                  <thead>
+                    <tr>
+                      <th scope="col">Event</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Attempts</th>
+                      <th scope="col">Response</th>
+                      <th scope="col">Last error</th>
+                      <th scope="col">Created</th>
+                      <th scope="col" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {deliveries.map((delivery) => (
+                      <tr key={delivery.id}>
+                        <td>{delivery.event}</td>
+                        <td>
+                          <Badge
+                            tone={
+                              delivery.status === "DELIVERED"
+                                ? "success"
+                                : delivery.status === "FAILED"
+                                  ? "danger"
+                                  : "warning"
+                            }
+                          >
+                            {delivery.status}
+                          </Badge>
+                        </td>
+                        <td>{delivery.attempts}</td>
+                        <td>{delivery.responseStatus ?? "—"}</td>
+                        <td>{delivery.lastError ?? "—"}</td>
+                        <td>{new Date(delivery.createdAt).toLocaleString()}</td>
+                        <td>
+                          {delivery.status === "FAILED" ? (
+                            <Button
+                              small
+                              variant="secondary"
+                              loading={retryingDeliveryId === delivery.id}
+                              disabled={!selectedDeliveryEndpoint?.active}
+                              onClick={() => void retryDelivery(delivery.id)}
+                            >
+                              Retry
+                            </Button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </TableRegion>
+              )}
+            </div>
+          ) : null}
         </div>
       </Card>
 

@@ -112,6 +112,7 @@ model RefreshToken {
 
   @@index([userId, revokedAt])
   @@index([familyId])
+  @@index([familyId, expiresAt])
   @@index([expiresAt])
 }
 
@@ -427,6 +428,7 @@ model WebhookDelivery {
   endpoint WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
 
   @@index([status, nextAttemptAt])
+  @@index([status, deliveredAt])
   @@index([endpointId, createdAt])
 }
 
@@ -460,6 +462,25 @@ model IndexedEvent {
   @@unique([contractId, txHash, eventIndex])
   @@index([contractId, ledger])
   @@index([kind, ledger])
+  @@index([processedAt])
+}
+
+/// Cold relational archive retaining the event identity and payload so replay
+/// deduplication remains effective after hot IndexedEvent rows are pruned.
+model IndexedEventArchive {
+  id          String   @id
+  contractId  String
+  ledger      Int
+  txHash      String
+  eventIndex  String
+  kind        String
+  payload     Json
+  processedAt DateTime
+  archivedAt  DateTime @default(now())
+
+  @@unique([contractId, txHash, eventIndex])
+  @@index([contractId, ledger])
+  @@index([archivedAt])
 }
 
 model IndexerCheckpoint {
@@ -494,6 +515,7 @@ model Notification {
 
   @@index([merchantId, readAt])
   @@index([userId, readAt])
+  @@index([readAt])
   @@index([entityType, entityId])
 }
 
@@ -506,6 +528,7 @@ model WalletNonce {
   createdAt DateTime  @default(now())
 
   @@index([address, expiresAt])
+  @@index([expiresAt])
 }
 
 model IdempotencyKey {

@@ -1296,7 +1296,7 @@ typed client methods.
 
 - **Auth:** Public route guarded by `Authorization: Bearer $CRON_SECRET`; returns `404 NOT_FOUND` when `CRON_SECRET` is unset and `401 UNAUTHORIZED` (`invalid cron credential`) when the header does not match (constant-time comparison).
 - **Body:** none.
-- **Success:** `200` — maintenance result `{ ok: true, webhooks: { delivered, error }, invoices: { expired, error }, indexer, settlement, durationMs }`. Drains up to 50 due webhook deliveries, expires overdue open invoices, runs one indexer pass over configured contracts, and runs the automatic settlement worker when configured. `ok` is `false` if any stage had an error or if the indexer recorded failed event projections (`indexer.failed > 0`, which are persisted as `IndexerFailure` rows for manual replay/investigation).
+- **Success:** `200` — maintenance result `{ ok: true, webhooks: { delivered, error }, invoices: { expired, error }, indexer, settlement, retention, durationMs }`. Drains up to 50 due webhook deliveries, expires overdue open invoices, runs one indexer pass over configured contracts, runs the automatic settlement worker when configured, and executes bounded retention batches. `retention.steps` reports per-table scanned/deleted/archived/remaining counts, dry-run `wouldDelete`/`wouldArchive` counts, and errors. `ok` is `false` if any stage had an error or if the indexer recorded failed event projections (`indexer.failed > 0`, which are persisted as `IndexerFailure` rows for manual replay/investigation).
 - **Errors:** `401 UNAUTHORIZED`, `404 NOT_FOUND` (secret unset), `502 MAINTENANCE_DEGRADED` (`maintenance pass completed with errors`, with the full `result` in `details`).
 - **SDK:** no typed method; invoke from the scheduler with the bearer secret.
 

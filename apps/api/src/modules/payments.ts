@@ -99,18 +99,23 @@ export class PaymentsService {
         where: { scope_key: { scope, key: idempotencyKey } },
       });
       if (existing) {
-        if (existing.requestHash !== requestHash) {
-          throw new ConflictException(
-            "idempotency key was already used for a different request body",
-          );
+        if (existing.expiresAt.getTime() > Date.now()) {
+          if (existing.requestHash !== requestHash) {
+            throw new ConflictException(
+              "idempotency key was already used for a different request body",
+            );
+          }
+          if (existing.response) {
+            return existing.response as unknown as {
+              payment: PaymentRecord;
+              transaction: TransactionIntent | null;
+            };
+          }
+          throw new ConflictException("an identical request is still being processed");
         }
-        if (existing.response) {
-          return existing.response as unknown as {
-            payment: PaymentRecord;
-            transaction: TransactionIntent | null;
-          };
-        }
-        throw new ConflictException("an identical request is still being processed");
+        await this.prisma.idempotencyKey.deleteMany({
+          where: { id: existing.id, expiresAt: { lte: new Date() } },
+        });
       }
       try {
         const claimed = await this.prisma.idempotencyKey.create({

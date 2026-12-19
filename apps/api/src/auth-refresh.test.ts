@@ -220,6 +220,14 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
     expect(followUp.refreshToken).not.toBe(winnerToken);
   });
 
+  it("rejects an expired token even while its database row remains", async () => {
+    const { service, initialToken, rows } = makeHarness();
+    rows.get(hash(initialToken))!.expiresAt = new Date(Date.now() - 1);
+
+    await expect(service.refresh(initialToken)).rejects.toThrow(/refresh token expired/i);
+    expect(rows.size).toBe(1);
+  });
+
   it("revokes the entire family when an old token is replayed after the grace window", async () => {
     const { service, initialToken, rows } = makeHarness();
 

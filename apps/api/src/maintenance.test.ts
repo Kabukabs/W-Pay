@@ -8,6 +8,7 @@ import {
 import type { AppConfig } from "./config";
 import type { PrismaService } from "./prisma.service";
 import type { WebhooksService } from "./webhooks/webhooks.service";
+import type { RetentionService } from "./retention";
 
 const indexerResults = [
   { fetched: 3, inserted: 2, skipped: 0, applied: 1, failed: 0, lastLedger: 42 },
@@ -31,6 +32,7 @@ function service(
     drain?: () => Promise<number>;
     invoice?: Record<string, unknown>;
     notification?: Record<string, unknown>;
+    retention?: RetentionService;
   } = {},
 ) {
   const drain = vi.fn(overrides.drain ?? (async () => 2));
@@ -51,6 +53,8 @@ function service(
       network: { rpcUrl: "https://fallback.example" },
       contracts: { paymentRouter: "C_PAYMENT" },
     } as unknown as AppConfig,
+    undefined,
+    overrides.retention,
   );
   return { drain, updateMany, instance };
 }
@@ -211,6 +215,36 @@ describe("MaintenanceService", () => {
     } finally {
       indexerResults.splice(0, indexerResults.length, ...original);
     }
+  });
+
+  it("marks the pass degraded when a retention step fails", async () => {
+    const report = {
+      ok: false,
+      dryRun: false,
+      batchSize: 250,
+      maxBatchesPerRun: 4,
+      steps: {
+        walletNonces: {
+          scanned: 0,
+          deleted: 0,
+          archived: 0,
+          remaining: 0,
+          limited: false,
+          dryRun: false,
+          error: "database unavailable",
+        },
+      },
+    };
+    const retention = { run: vi.fn().mockResolvedValue(report) };
+    const { instance } = service({
+      retention: retention as unknown as RetentionService,
+    });
+
+    await expect(instance.run()).resolves.toMatchObject({
+      ok: false,
+      retention: report,
+    });
+    expect(retention.run).toHaveBeenCalledOnce();
   });
 });
 

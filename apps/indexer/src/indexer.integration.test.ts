@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { Keypair, StrKey, nativeToScVal } from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
-import { PrismaClient } from "@wpay/database";
+import { Prisma, PrismaClient } from "@wpay/database";
 import { Indexer, applyProjection } from "./indexer";
 import type { Projection } from "./decode";
 
@@ -70,6 +70,9 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
       },
     });
     await prisma.indexedEvent.deleteMany({
+      where: { contractId: { in: created.checkpoints } },
+    });
+    await prisma.indexedEventArchive.deleteMany({
       where: { contractId: { in: created.checkpoints } },
     });
     await prisma.indexerCheckpoint.deleteMany({
@@ -1118,6 +1121,17 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
         },
       });
     }
+    const archivedSource = await prisma.indexedEvent.findFirstOrThrow({
+      where: { contractId, eventIndex: `${contractId}:0` },
+    });
+    await prisma.indexedEventArchive.create({
+      data: {
+        ...archivedSource,
+        payload: archivedSource.payload as Prisma.InputJsonValue,
+        archivedAt: new Date(),
+      },
+    });
+    await prisma.indexedEvent.delete({ where: { id: archivedSource.id } });
 
     const indexer = new Indexer(prisma, {
       rpcUrl: "http://127.0.0.1:1",
@@ -1169,6 +1183,69 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     created.checkpoints.push(contractId);
     await prisma.indexerCheckpoint.create({
       data: { contractId, lastLedger: 500, cursor: "old-cursor" },
+    });
+
+    it("skips an archived event during replay without recreating a projection", async () => {
+      const contractId = StrKey.encodeContract(randomBytes(32));
+      created.checkpoints.push(contractId);
+      const event = {
+        id: "archived-event-1",
+        ledger: 204,
+        txHash: "d".repeat(64),
+        topic: [],
+        value: nativeToScVal(1n),
+      };
+      const archivedSource = await prisma.indexedEvent.create({
+        data: {
+          contractId,
+          ledger: event.ledger,
+          txHash: event.txHash,
+          eventIndex: event.id,
+          kind: "unknown",
+          payload: { retained: true },
+          processedAt: new Date("2025-01-01T00:00:00.000Z"),
+        },
+      });
+      await prisma.indexedEventArchive.create({
+        data: {
+          ...archivedSource,
+          payload: archivedSource.payload as Prisma.InputJsonValue,
+          archivedAt: new Date(),
+        },
+      });
+      await prisma.indexedEvent.delete({ where: { id: archivedSource.id } });
+
+      const getEvents = vi.fn(async () => ({
+        events: [event],
+        cursor: "archived-event-cursor",
+        latestLedger: 205,
+      }));
+      const indexer = new Indexer(prisma, {
+        rpcUrl: "http://127.0.0.1:1",
+        contracts: { paymentRouter: contractId },
+        startLedger: 100,
+        batchSize: 10,
+        logger: () => undefined,
+      });
+      Object.assign(indexer as unknown as { server: unknown }, { server: { getEvents } });
+
+      const replay = await indexer.replay("paymentRouter", { fromLedger: 100 });
+
+      expect(replay).toMatchObject({ inserted: 0, skipped: 1, failed: 0, lastLedger: 205 });
+      expect(
+        await prisma.indexedEventArchive.count({
+          where: { contractId, eventIndex: event.id },
+        }),
+      ).toBe(1);
+      expect(
+        await prisma.indexedEvent.count({ where: { contractId, eventIndex: event.id } }),
+      ).toBe(0);
+      expect(
+        await prisma.indexerFailure.count({ where: { contractId, eventIndex: event.id } }),
+      ).toBe(0);
+      const consistency = await indexer.consistency();
+      expect(consistency.events.total).toBeGreaterThanOrEqual(1);
+      expect(consistency.events.byKind.unknown).toBeGreaterThanOrEqual(1);
     });
     const event = {
       id: "replay-event-1",

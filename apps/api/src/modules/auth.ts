@@ -425,7 +425,7 @@ export class AuthService {
       return rejected("unknown wallet challenge");
     }
     if (record.usedAt) return rejected("challenge already used");
-    if (record.expiresAt.getTime() < Date.now()) return rejected("challenge expired");
+    if (record.expiresAt.getTime() <= Date.now()) return rejected("challenge expired");
 
     const message = this.message(input.address, record.nonce, record.createdAt.toISOString());
     let valid = false;

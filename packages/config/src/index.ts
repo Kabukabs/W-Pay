@@ -300,6 +300,17 @@ export const ServerEnvSchema = z.object({
     z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/).optional(),
   ),
   WEBHOOK_SECRET_ROTATION_GRACE_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+  RETENTION_DRY_RUN: z.enum(["0", "1"]).default("0"),
+  RETENTION_BATCH_SIZE: z.coerce.number().int().min(1).max(1_000).default(250),
+  RETENTION_MAX_BATCHES_PER_RUN: z.coerce.number().int().min(1).max(20).default(4),
+  WALLET_NONCE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(1),
+  IDEMPOTENCY_KEY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(1),
+  REFRESH_TOKEN_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
+  WEBHOOK_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(90),
+  WEBHOOK_FAILED_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(365),
+  NOTIFICATION_READ_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(180),
+  INDEXER_FAILURE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(90),
+  INDEXED_EVENT_ARCHIVE_AFTER_DAYS: z.coerce.number().int().min(1).max(3_650).default(365),
   /** First ledger scanned when no checkpoint exists. */
   INDEXER_START_LEDGER: z.coerce.number().int().min(0).max(2_147_483_647).default(1),
   /** Events requested per contract per indexer pass. */
