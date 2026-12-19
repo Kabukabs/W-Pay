@@ -410,6 +410,7 @@ export interface PaymentRecord {
   amount: string;
   fee: string;
   net: string;
+  feeDrift: boolean;
   refunded: string;
   status: PaymentStatus;
   memo: string | null;
@@ -417,6 +418,11 @@ export interface PaymentRecord {
   contractPaymentId: string | null;
   createdAt: string;
   settledAt: string | null;
+}
+
+export interface EffectiveFeeRate {
+  feeBps: number;
+  source: "fee_manager" | "database_fallback";
 }
 
 export interface InvoiceRecord {

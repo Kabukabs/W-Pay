@@ -18,7 +18,7 @@ import {
   rpc,
 } from "@stellar/stellar-sdk";
 import { randomBytes } from "node:crypto";
-import { BadRequestException } from "@nestjs/common";
+import { BadRequestException, ServiceUnavailableException } from "@nestjs/common";
 import type { AppConfig } from "./config";
 import { SorobanService } from "./soroban.service";
 
@@ -120,6 +120,7 @@ describe("SorobanService", () => {
       getLatestLedger?: ReturnType<typeof vi.fn>;
       getEndpointHealth?: ReturnType<typeof vi.fn>;
       getHealth?: ReturnType<typeof vi.fn>;
+      read?: ReturnType<typeof vi.fn>;
       server: {
         getTransaction: ReturnType<typeof vi.fn>;
         getEvents: ReturnType<typeof vi.fn>;
@@ -160,6 +161,31 @@ describe("SorobanService", () => {
       expect(intent!.networkPassphrase).toBe("Test SDF Network ; September 2015");
       expect(intent!.description.length).toBeGreaterThan(0);
       expect(prepareInvocation).toHaveBeenCalledTimes(1);
+    });
+
+    it("reads the effective on-chain fee and rejects missing or invalid FeeManager data", async () => {
+      const read = vi.fn(async () => 175);
+      gateway.hasContract = (name) => name === "feeManager";
+      gateway.read = read;
+
+      await expect(service.feeBpsFor(address)).resolves.toBe(175);
+      expect(read).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contract: "feeManager",
+          method: "fee_bps_for",
+          source: address,
+        }),
+      );
+      await expect(service.effectiveFeeBps({
+        ownerAddress: address,
+        registryId: null,
+        feeBps: 250,
+      })).resolves.toBe(250);
+
+      read.mockResolvedValueOnce(1_001);
+      await expect(service.feeBpsFor(address)).rejects.toBeInstanceOf(
+        ServiceUnavailableException,
+      );
     });
 
     it("verifies a successful transaction against its payment event", async () => {

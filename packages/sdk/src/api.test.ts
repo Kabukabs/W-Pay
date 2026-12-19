@@ -597,7 +597,9 @@ describe("typed transactions, treasury, settlements and admin endpoints", () => 
               paidInvoicesWithoutPayment: 0,
               executedWindowsWithoutTx: 0,
               unknownEvents: 0,
+              feeDriftPayments: 0,
             },
+            feeDriftPayments: { count: 0, items: [] },
           },
           200,
         );

@@ -194,7 +194,8 @@ export class InvoicesService {
       include: { merchant: true },
     });
     if (!row) throw new NotFoundException("invoice not found");
-    const { fee, net } = splitAmount(row.amount, row.merchant.feeBps);
+    const feeBps = await this.soroban.effectiveFeeBps(row.merchant);
+    const { fee, net } = splitAmount(row.amount, feeBps);
     return {
       ...toInvoiceRecord(row),
       memo: row.number,
@@ -204,7 +205,7 @@ export class InvoicesService {
       merchantName: row.merchant.name,
       merchantWebsite: row.merchant.website,
       merchantDescription: row.merchant.description,
-      feeBps: row.merchant.feeBps,
+      feeBps,
       fee: fee.toString(),
       net: net.toString(),
       asset: describeAsset(this.config.network.name, row.token),
@@ -286,6 +287,7 @@ export class InvoicesService {
       throw new ConflictException("merchant is not registered on chain");
     }
 
+    const feeBps = await this.soroban.effectiveFeeBps(row.merchant);
     // Build the transaction first; never persist a PENDING payment for a
     // customer who was not given anything to sign.
     const intent = await this.soroban.paymentIntent({
@@ -297,7 +299,7 @@ export class InvoicesService {
     });
     if (!intent) throw new ConflictException("unable to build invoice payment");
 
-    const { fee, net } = splitAmount(row.amount, row.merchant.feeBps);
+    const { fee, net } = splitAmount(row.amount, feeBps);
     let payment = await this.prisma.payment.findFirst({
       where: {
         merchantId: row.merchantId,
@@ -318,6 +320,7 @@ export class InvoicesService {
           amount: row.amount,
           fee,
           net,
+          quotedFee: fee,
           memo: row.number,
           status: "PENDING",
         },
@@ -453,6 +456,9 @@ export class InvoicesService {
               ledger: outcome.ledger,
               contractPaymentId: verified.contractPaymentId,
               contractMerchantId: verified.merchantId,
+              feeDrift:
+                (payment.quotedFee ?? payment.fee) !== verified.fee ||
+                payment.net !== verified.amount - verified.fee,
               fee: verified.fee,
               net: verified.amount - verified.fee,
               settledAt: new Date(),

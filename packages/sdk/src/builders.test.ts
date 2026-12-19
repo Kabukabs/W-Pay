@@ -79,6 +79,20 @@ describe("contract call builders", () => {
     expect(call.args[2]?.switch().name).toBe("scvU32");
   });
 
+  it("encodes FeeManager rates and clears merchant overrides with None", () => {
+    const admin = Keypair.random().publicKey();
+    const merchant = Keypair.random().publicKey();
+    const defaultFee = calls.setDefaultFee(admin, 250);
+    const merchantFee = calls.setMerchantFee(admin, merchant, 125);
+    const cleared = calls.setMerchantFee(admin, merchant, null);
+
+    expect(defaultFee.method).toBe("set_default_fee");
+    expect(defaultFee.args[1]?.switch().name).toBe("scvU32");
+    expect(merchantFee.method).toBe("set_merchant_fee");
+    expect(merchantFee.args[2]?.switch().name).toBe("scvU32");
+    expect(cleared.args[2]?.switch().name).toBe("scvVoid");
+  });
+
   it("rejects a malformed bytes32", () => {
     expect(() => scv.bytes32("not-hex")).toThrow(/bytes32/);
   });

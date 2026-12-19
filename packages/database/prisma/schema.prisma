@@ -172,6 +172,10 @@ model Payment {
   amount            BigInt
   fee               BigInt
   net               BigInt
+  /// Fee quote captured before the wallet submits the payment; remains unchanged at settlement.
+  quotedFee         BigInt?
+  /// True when the settlement event's FeeManager result differed from the local quote.
+  feeDrift          Boolean       @default(false)
   refunded          BigInt        @default(0)
   status            PaymentStatus @default(PENDING)
   memo              String?

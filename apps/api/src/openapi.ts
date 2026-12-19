@@ -121,6 +121,7 @@ const PAYMENT_RECORD = object(
     amount: STRING_I128,
     fee: STRING_I128,
     net: STRING_I128,
+    feeDrift: { type: "boolean" },
     refunded: STRING_I128,
     status: { type: "string", enum: ["PENDING", "SETTLED", "PARTIALLY_REFUNDED", "REFUNDED", "FAILED"] },
     memo: NULLABLE_STRING,
@@ -129,7 +130,7 @@ const PAYMENT_RECORD = object(
     createdAt: TIMESTAMP,
     settledAt: NULLABLE_TIMESTAMP,
   },
-  ["id", "merchantId", "payerAddress", "token", "amount", "fee", "net", "refunded", "status", "memo", "txHash", "contractPaymentId", "createdAt", "settledAt"],
+  ["id", "merchantId", "payerAddress", "token", "amount", "fee", "net", "feeDrift", "refunded", "status", "memo", "txHash", "contractPaymentId", "createdAt", "settledAt"],
 );
 
 const INVOICE_RECORD = object(
@@ -224,6 +225,14 @@ const MERCHANT_RECORD = object(
     createdAt: TIMESTAMP,
   },
   ["id", "registryId", "name", "ownerAddress", "settlementAddress", "feeBps", "status", "website", "description", "createdAt"],
+);
+
+const EFFECTIVE_FEE_RATE = object(
+  {
+    feeBps: { type: "integer", minimum: 0, maximum: 1000 },
+    source: { type: "string", enum: ["fee_manager", "database_fallback"] },
+  },
+  ["feeBps", "source"],
 );
 
 const ESCROW_RECORD = object(
@@ -594,11 +603,33 @@ const INDEXER_CONSISTENCY = object(
         paidInvoicesWithoutPayment: { type: "integer" },
         executedWindowsWithoutTx: { type: "integer" },
         unknownEvents: { type: "integer" },
+        feeDriftPayments: { type: "integer" },
       },
-      ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents"],
+      ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents", "feeDriftPayments"],
+    ),
+    feeDriftPayments: object(
+      {
+        count: { type: "integer" },
+        items: array(
+          object(
+            {
+              id: { type: "string" },
+              merchantId: { type: "string" },
+              contractPaymentId: NULLABLE_STRING,
+              txHash: NULLABLE_STRING,
+              amount: STRING_I128,
+              quotedFee: { type: "string" },
+              settledFee: STRING_I128,
+              settledNet: STRING_I128,
+            },
+            ["id", "merchantId", "contractPaymentId", "txHash", "amount", "quotedFee", "settledFee", "settledNet"],
+          ),
+        ),
+      },
+      ["count", "items"],
     ),
   },
-  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants"],
+  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants", "feeDriftPayments"],
 );
 
 const HEALTH_INDEXER = object(
@@ -969,7 +1000,13 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
       name: { type: "string", minLength: 1, maxLength: 64 },
       ownerAddress: ADDRESS,
       settlementAddress: ADDRESS,
-      feeBps: { type: "integer", minimum: 0, maximum: 1000, default: 250 },
+      feeBps: {
+        type: "integer",
+        minimum: 0,
+        maximum: 1000,
+        default: 250,
+        description: "Legacy fallback only; registered merchants use FeeManager.",
+      },
       website: { type: "string", format: "uri", maxLength: 200 },
       description: { type: "string", maxLength: 500 },
     },
@@ -981,6 +1018,15 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     website: { type: "string", format: "uri", maxLength: 200, nullable: true },
     description: { type: "string", maxLength: 500, nullable: true },
   }),
+  EffectiveFeeRate: EFFECTIVE_FEE_RATE,
+  FeeBpsInput: object(
+    { feeBps: { type: "integer", minimum: 0, maximum: 1000 } },
+    ["feeBps"],
+  ),
+  MerchantFeeOverrideInput: object(
+    { feeBps: { type: "integer", minimum: 0, maximum: 1000, nullable: true } },
+    ["feeBps"],
+  ),
   UpdateMerchantSettlementInput: object({ settlementAddress: ADDRESS }, ["settlementAddress"]),
   CreatePaymentInput: object(
     {

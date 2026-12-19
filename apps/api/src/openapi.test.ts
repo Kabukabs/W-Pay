@@ -51,6 +51,8 @@ const BODY_ROUTES: Record<string, string> = {
   "POST /v1/settlements/{id}/link": "SettlementLinkInput",
   "POST /v1/api-keys": "CreateApiKeyInput",
   "POST /v1/admin/indexer/replay": "IndexerReplayInput",
+  "POST /v1/admin/fees/default-intent": "FeeBpsInput",
+  "POST /v1/admin/fees/merchants/{id}/intent": "MerchantFeeOverrideInput",
   "POST /v1/transactions/submit": "SubmitTransactionInput",
   "POST /v1/admin/settlements/run": "SettlementRunInput",
   "POST /v1/webhooks": "CreateWebhookInput",

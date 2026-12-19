@@ -137,6 +137,56 @@ describe.skipIf(!hasDatabase)("indexer projections", () => {
     expect(await apply(projection)).toBe(true);
   });
 
+  it("uses the settled FeeManager amount and reports drift from the captured quote", async () => {
+    const m = await merchant(baseRegistry + 41n, "fee-drift");
+    const payer = address();
+    const payment = await prisma.payment.create({
+      data: {
+        merchantId: m.id,
+        payerAddress: payer,
+        token: "native",
+        amount: 5000n,
+        fee: 125n,
+        net: 4875n,
+        quotedFee: 125n,
+      },
+    });
+    created.payments.push(payment.id);
+
+    expect(
+      await apply({
+        type: "payment.settled",
+        contractPaymentId: `${baseRegistry + 41n}1`,
+        contractMerchantId: (baseRegistry + 41n).toString(),
+        payer,
+        token: "native",
+        amount: "5000",
+        fee: "100",
+        txHash: "e".repeat(64),
+        ledger: 541,
+      }),
+    ).toBe(true);
+
+    const settled = await prisma.payment.findUniqueOrThrow({ where: { id: payment.id } });
+    expect(settled).toMatchObject({ fee: 100n, net: 4900n, feeDrift: true, quotedFee: 125n });
+
+    const report = await new Indexer(prisma, {
+      rpcUrl: "http://127.0.0.1:1",
+      contracts: {},
+      startLedger: 1,
+      batchSize: 1,
+    }).consistency();
+    expect(report.feeDriftPayments.count).toBeGreaterThanOrEqual(1);
+    expect(report.feeDriftPayments.items).toContainEqual(
+      expect.objectContaining({
+        id: payment.id,
+        quotedFee: "125",
+        settledFee: "100",
+        settledNet: "4900",
+      }),
+    );
+  });
+
   it("does not let a payment memo settle another merchant's invoice", async () => {
     const victim = await merchant(baseRegistry + 21n, "victim");
     const attacker = await merchant(baseRegistry + 31n, "attacker");

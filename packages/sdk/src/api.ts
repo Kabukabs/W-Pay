@@ -14,6 +14,7 @@ import type {
   CreatePlanInput,
   CreateWebhookInput,
   EscrowRecord,
+  EffectiveFeeRate,
   InvoiceRecord,
   LoginInput,
   MerchantRecord,
@@ -394,6 +395,20 @@ export interface ConsistencyReport {
     paidInvoicesWithoutPayment: number;
     executedWindowsWithoutTx: number;
     unknownEvents: number;
+    feeDriftPayments: number;
+  };
+  feeDriftPayments: {
+    count: number;
+    items: Array<{
+      id: string;
+      merchantId: string;
+      contractPaymentId: string | null;
+      txHash: string | null;
+      amount: string;
+      quotedFee: string;
+      settledFee: string;
+      settledNet: string;
+    }>;
   };
 }
 
@@ -539,6 +554,8 @@ export class WPayApi {
     list: (query: { status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<MerchantRecord>("/v1/merchants", query),
     get: (id: string) => this.http.request<MerchantRecord>("GET", `/v1/merchants/${id}`),
+    effectiveFee: (id: string) =>
+      this.http.request<EffectiveFeeRate>("GET", `/v1/merchants/${id}/fee`),
     update: (id: string, input: UpdateMerchantInput) =>
       this.http.request<MerchantRecord>("PATCH", `/v1/merchants/${id}`, input),
     approve: (id: string) =>
@@ -865,6 +882,16 @@ export class WPayApi {
       /** ADMIN only. Builds an emergency unpause-all intent; requires a linked wallet. */
       unpause: () =>
         this.http.request<TransactionIntent>("POST", "/v1/admin/unpause"),
+      /** ADMIN only. Builds and audits an intent to change the FeeManager default rate. */
+      setDefaultFee: (feeBps: number) =>
+        this.http.request<TransactionIntent>("POST", "/v1/admin/fees/default-intent", { feeBps }),
+      /** ADMIN only. Builds and audits a merchant override intent; null clears the override. */
+      setMerchantFee: (merchantId: string, feeBps: number | null) =>
+        this.http.request<TransactionIntent>(
+          "POST",
+          `/v1/admin/fees/merchants/${encodeURIComponent(merchantId)}/intent`,
+          { feeBps },
+        ),
       /** OPERATOR or ADMIN. Paginated audit trail, filtered by action/entity. */
       auditLogs,
       /** OPERATOR or ADMIN. Checkpoints, unresolved failure count, and recent failures. */

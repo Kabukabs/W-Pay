@@ -31,6 +31,7 @@ function build() {
     amount: 5000n,
     fee: 125n,
     net: 4875n,
+    feeDrift: false,
     refunded: 0n,
     status: "PENDING",
     memo: null,
@@ -62,7 +63,10 @@ function build() {
   };
   const service = new PaymentsService(
     prisma as unknown as PrismaService,
-    { has: () => false } as unknown as SorobanService,
+    {
+      has: () => false,
+      effectiveFeeBps: async () => 250,
+    } as unknown as SorobanService,
     { record: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService,
     { enqueueForMerchant: vi.fn() } as unknown as WebhooksService,
   );

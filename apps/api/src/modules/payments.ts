@@ -48,6 +48,7 @@ type PaymentRow = {
   amount: bigint;
   fee: bigint;
   net: bigint;
+  feeDrift: boolean;
   refunded: bigint;
   status: string;
   memo: string | null;
@@ -66,6 +67,7 @@ export function toPaymentRecord(row: PaymentRow): PaymentRecord {
     amount: row.amount.toString(),
     fee: row.fee.toString(),
     net: row.net.toString(),
+    feeDrift: row.feeDrift,
     refunded: row.refunded.toString(),
     status: row.status as PaymentRecord["status"],
     memo: row.memo,
@@ -144,11 +146,12 @@ export class PaymentsService {
       }
 
       const amount = BigInt(input.amount);
-      const { fee, net } = splitAmount(amount, merchant.feeBps);
       const payer = input.payerAddress ?? user.stellarAddress;
       if (!payer) {
         throw new BadRequestException("payerAddress is required when the account has no wallet");
       }
+      const feeBps = await this.soroban.effectiveFeeBps(merchant);
+      const { fee, net } = splitAmount(amount, feeBps);
 
       const row = await this.prisma.payment.create({
         data: {
@@ -158,6 +161,7 @@ export class PaymentsService {
           amount,
           fee,
           net,
+          quotedFee: fee,
           memo: input.memo ?? null,
           status: "PENDING",
         },
@@ -331,6 +335,9 @@ export class PaymentsService {
             ledger: outcome.ledger,
             contractPaymentId: verified.contractPaymentId,
             contractMerchantId: verified.merchantId,
+            feeDrift:
+              (row.quotedFee ?? row.fee) !== verified.fee ||
+              row.net !== verified.amount - verified.fee,
             fee: verified.fee,
             net: verified.amount - verified.fee,
             settledAt: new Date(),

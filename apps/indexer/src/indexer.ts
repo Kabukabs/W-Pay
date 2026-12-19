@@ -107,6 +107,20 @@ export interface ConsistencyReport {
     paidInvoicesWithoutPayment: number;
     executedWindowsWithoutTx: number;
     unknownEvents: number;
+    feeDriftPayments: number;
+  };
+  feeDriftPayments: {
+    count: number;
+    items: {
+      id: string;
+      merchantId: string;
+      contractPaymentId: string | null;
+      txHash: string | null;
+      amount: string;
+      quotedFee: string;
+      settledFee: string;
+      settledNet: string;
+    }[];
   };
 }
 
@@ -697,6 +711,8 @@ export class Indexer {
       settledWithoutLink,
       paidWithoutPayment,
       executedWithoutTx,
+      feeDriftCount,
+      feeDriftRows,
       unresolvedGaps,
     ] =
       await Promise.all([
@@ -730,6 +746,22 @@ export class Indexer {
         }),
         this.prisma.invoice.count({ where: { status: "PAID", paymentId: null } }),
         this.prisma.settlementWindow.count({ where: { status: "EXECUTED", txHash: null } }),
+        this.prisma.payment.count({ where: { feeDrift: true } }),
+        this.prisma.payment.findMany({
+          where: { feeDrift: true },
+          orderBy: [{ settledAt: "desc" }, { id: "desc" }],
+          take: 20,
+          select: {
+            id: true,
+            merchantId: true,
+            contractPaymentId: true,
+            txHash: true,
+            amount: true,
+            quotedFee: true,
+            fee: true,
+            net: true,
+          },
+        }),
         gapModel
           ? gapModel.findMany({
               where: { resolvedAt: null },
@@ -776,6 +808,7 @@ export class Indexer {
       paidInvoicesWithoutPayment: paidWithoutPayment,
       executedWindowsWithoutTx: executedWithoutTx,
       unknownEvents,
+      feeDriftPayments: feeDriftCount,
     };
     const stale = contracts.some((entry) => entry.configured && entry.stale);
     return {
@@ -784,6 +817,7 @@ export class Indexer {
         !stale &&
         failures.length === 0 &&
         unresolvedGaps.length === 0 &&
+        feeDriftCount === 0 &&
         Object.values(invariants).every((value) => value === 0),
       contracts,
       events: {
@@ -811,6 +845,19 @@ export class Indexer {
         })),
       },
       invariants,
+      feeDriftPayments: {
+        count: feeDriftCount,
+        items: feeDriftRows.map((row) => ({
+          id: row.id,
+          merchantId: row.merchantId,
+          contractPaymentId: row.contractPaymentId?.toString() ?? null,
+          txHash: row.txHash,
+          amount: row.amount.toString(),
+          quotedFee: row.quotedFee?.toString() ?? "unknown",
+          settledFee: row.fee.toString(),
+          settledNet: row.net.toString(),
+        })),
+      },
     };
   }
 
@@ -975,6 +1022,8 @@ async function applyPaymentSettled(
   }
 
   const fee = p.fee ? BigInt(p.fee) : payment.fee;
+  const feeDrift =
+    (payment.quotedFee ?? payment.fee) !== fee || payment.net !== amount - fee;
   payment = await tx.payment.update({
     where: { id: payment.id },
     data: {
@@ -985,6 +1034,7 @@ async function applyPaymentSettled(
       contractMerchantId: p.contractMerchantId
         ? BigInt(p.contractMerchantId)
         : payment.contractMerchantId,
+      feeDrift,
       fee,
       net: amount - fee,
       settledAt: payment.settledAt ?? new Date(),

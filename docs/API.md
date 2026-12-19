@@ -281,8 +281,8 @@ types are in [`packages/types/src/index.ts`](../packages/types/src/index.ts) and
 | Type | Fields |
 | --- | --- |
 | `TransactionIntent` | `xdr`, `networkPassphrase`, `contractId`, `method`, `description`, optional `paymentId`. Built unsigned; the caller signs and submits it. |
-| `MerchantRecord` | `id`, `registryId` (string or `null`), `name`, `ownerAddress`, `settlementAddress`, `feeBps`, `status` (`PENDING`/`ACTIVE`/`SUSPENDED`/`CLOSED`), `website`, `description`, `createdAt`. |
-| `PaymentRecord` | `id`, `merchantId`, `payerAddress`, `token`, `amount`, `fee`, `net`, `refunded`, `status` (`PENDING`/`SETTLED`/`PARTIALLY_REFUNDED`/`REFUNDED`/`FAILED`), `memo`, `txHash`, `contractPaymentId` (string or `null`), `createdAt`, `settledAt`. |
+| `MerchantRecord` | `id`, `registryId` (string or `null`), `name`, `ownerAddress`, `settlementAddress`, `feeBps` (legacy fallback/cache; FeeManager is authoritative on chain), `status` (`PENDING`/`ACTIVE`/`SUSPENDED`/`CLOSED`), `website`, `description`, `createdAt`. |
+| `PaymentRecord` | `id`, `merchantId`, `payerAddress`, `token`, `amount`, `fee`, `net`, `feeDrift` (whether settlement differed from the captured quote), `refunded`, `status` (`PENDING`/`SETTLED`/`PARTIALLY_REFUNDED`/`REFUNDED`/`FAILED`), `memo`, `txHash`, `contractPaymentId` (string or `null`), `createdAt`, `settledAt`. |
 | `InvoiceRecord` | `id`, `number`, `merchantId`, `token`, `amount`, `memo`, `status` (`OPEN`/`PAID`/`CANCELLED`/`EXPIRED`), `dueAt`, `paidAt`, `paymentId`, `contractInvoiceId`, `contractPaymentId`, `txHash`, `customerEmail`, `createdAt`. |
 | `PublicInvoiceRecord` | `InvoiceRecord` plus `merchantName`, `merchantWebsite`, `merchantDescription`, `feeBps`, `fee`, `net`, `asset` (`AssetRecord`), `paymentLinkId`; `customerEmail` and `paymentId` are forced to `null`. |
 | `PaymentLinkRecord` | `id`, `merchantId`, `slug`, `token`, `amount`, `memo`, `description`, `active`, `expiresAt`, `maxUses`, `uses`, `createdAt`, `updatedAt`. |
@@ -419,8 +419,8 @@ curl -s -X POST "$API/v1/auth/register" \
 #### `POST /v1/merchants`
 
 - **Auth:** Required (JWT bearer or API key).
-- **Body:** [`CreateMerchantSchema`](../packages/types/src/index.ts) — `name` (required, 1–64 chars), `ownerAddress` (required, `StellarAddressSchema`), `settlementAddress` (required, `StellarAddressSchema`), `feeBps` (optional, integer 0–1000, default 250), `website` (optional, `http` or `https` URL, max 200 chars), `description` (optional, max 500 chars).
-- **Success:** `201` — `MerchantRecord` with status `PENDING`. Non-staff callers must use their authenticated `stellarAddress` as `ownerAddress` and always receive the platform rate `feeBps: 250`; only `ADMIN`/`OPERATOR` may set `feeBps` and any owner address. `website`/`description` are optional and returned for public checkout.
+- **Body:** [`CreateMerchantSchema`](../packages/types/src/index.ts) — `name` (required, 1–64 chars), `ownerAddress` (required, `StellarAddressSchema`), `settlementAddress` (required, `StellarAddressSchema`), legacy `feeBps` (optional, integer 0–1000; ignored), `website` (optional, `http` or `https` URL, max 200 chars), `description` (optional, max 500 chars).
+- **Success:** `201` — `MerchantRecord` with status `PENDING`. Non-staff callers must use their authenticated `stellarAddress` as `ownerAddress`; the stored 250-bps value is only a fallback until on-chain registration. Registered merchant rates come from FeeManager. `website`/`description` are optional and returned for public checkout.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN` (`ownerAddress must match the Stellar wallet authenticated for this account`), `409 CONFLICT` (`address already registered as a merchant`).
 - **SDK:** [`api.merchants.create`](../packages/sdk/src/api.ts).
 
@@ -446,6 +446,14 @@ curl -s -X POST "$API/v1/merchants" \
 - **Success:** `200` — `MerchantRecord`.
 - **Errors:** `403 FORBIDDEN` (`merchant access denied`), `404 NOT_FOUND` (`merchant not found`).
 - **SDK:** [`api.merchants.get`](../packages/sdk/src/api.ts).
+
+#### `GET /v1/merchants/:id/fee`
+
+- **Auth:** Required (JWT bearer or API key); caller must have merchant access.
+- **Body:** none.
+- **Success:** `200` — `{ "feeBps": number, "source": "fee_manager" | "database_fallback" }`. Registered merchants are read live from FeeManager; only unregistered merchants use the stored fallback. A missing/unavailable FeeManager never silently falls back for a registered merchant.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `503 SERVICE_UNAVAILABLE` when the authoritative rate cannot be read.
+- **SDK:** [`api.merchants.effectiveFee`](../packages/sdk/src/api.ts).
 
 #### `PATCH /v1/merchants/:id`
 
@@ -493,8 +501,8 @@ curl -s -X PATCH "$API/v1/merchants/$MERCHANT_ID" \
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Body:** [`CreatePaymentSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1 char), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64 chars), `payerAddress` (optional, `StellarAddressSchema`; defaults to the authenticated user's linked `stellarAddress`).
-- **Success:** `201` — `{ "payment": PaymentRecord, "transaction": TransactionIntent | null }`. Splits `amount` into `fee` and `net` using the merchant `feeBps`. Creates the payment as `PENDING`; when the merchant has a `registryId` and `paymentRouter` is configured, includes an unsigned payment intent (otherwise `transaction` is `null`). A failed intent build deletes the pending row before returning the error.
-- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`payerAddress is required when the account has no wallet`), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `409 CONFLICT` (`merchant is not active`, or idempotency body mismatch/in-progress).
+- **Success:** `201` — `{ "payment": PaymentRecord, "transaction": TransactionIntent | null }`. For registered merchants, quotes use the live FeeManager rate; the 250-bps stored fallback is used only before on-chain registration. Creates the payment as `PENDING` and captures its quoted fee. When `registryId` and `paymentRouter` are configured, includes an unsigned payment intent; a failed intent build deletes the pending row.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`payerAddress is required when the account has no wallet`), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `409 CONFLICT` (`merchant is not active`, or idempotency body mismatch/in-progress), `503 SERVICE_UNAVAILABLE` when the registered merchant's FeeManager rate cannot be read.
 - **SDK:** [`api.payments.create`](../packages/sdk/src/api.ts).
 
 ```bash
@@ -589,8 +597,8 @@ curl -s -X POST "$API/v1/payments" \
 
 - **Auth:** Public
 - **Body:** none.
-- **Success:** `200` — `PublicInvoiceRecord`: invoice fields plus `reference` (optional merchant-supplied note from `CreateInvoiceSchema.memo` or `CreatePaymentLinkSchema.memo`), `merchantName`, `merchantWebsite`, `merchantDescription`, `feeBps`, `fee`, `net`, resolved `asset` (code/issuer/network/verified/risk/decimals), and `paymentLinkId`. On this public checkout view, `memo` is always the canonical on-chain `PaymentRouter` memo (`invoice.number`) used by `payIntent` and `confirmPayment`; existing stored `Invoice.memo` / `PaymentLink.memo` values are preserved without migration and surfaced in `reference`. Internal `customerEmail` and `paymentId` are returned as `null`. `fee` is deducted from `amount`; the payer signs the full `amount`.
-- **Errors:** `404 NOT_FOUND` (`invoice not found`).
+- **Success:** `200` — `PublicInvoiceRecord`: invoice fields plus `reference` (optional merchant-supplied note from `CreateInvoiceSchema.memo` or `CreatePaymentLinkSchema.memo`), `merchantName`, `merchantWebsite`, `merchantDescription`, live `feeBps`, `fee`, `net`, resolved `asset` (code/issuer/network/verified/risk/decimals), and `paymentLinkId`. Registered merchants use FeeManager; the database fallback applies only before registration. On this public checkout view, `memo` is always the canonical on-chain `PaymentRouter` memo (`invoice.number`) used by `payIntent` and `confirmPayment`; existing stored `Invoice.memo` / `PaymentLink.memo` values are preserved and surfaced in `reference`. Internal `customerEmail` and `paymentId` are returned as `null`. `fee` is deducted from `amount`; the payer signs the full `amount`.
+- **Errors:** `404 NOT_FOUND` (`invoice not found`), `503 SERVICE_UNAVAILABLE` when the authoritative rate cannot be read.
 - **SDK:** [`api.invoices.public`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/invoices/public/:number/intent`
@@ -1272,15 +1280,31 @@ typed client methods.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
 - **Body:** none.
-- **Success:** `200` — consistency report: `generatedAt`, `ok`, `contracts: [{ contractId, configured, lastLedger, cursor, lagMinutes, stale }]`, `events: { total, byKind, oldestLedger, latestLedger }`, `failures: { unresolved, oldestUnresolvedAt, maxAttempts }`, `invariants: { settledWithoutContractLink, paidInvoicesWithoutPayment, executedWindowsWithoutTx, unknownEvents }`. `ok` is true only when no configured contract is stale (30 min), there are no unresolved failures, and every invariant is zero.
+- **Success:** `200` — consistency report: `generatedAt`, `ok`, `contracts: [{ contractId, configured, lastLedger, cursor, lagMinutes, stale }]`, `events: { total, byKind, oldestLedger, latestLedger }`, `failures: { unresolved, oldestUnresolvedAt, maxAttempts }`, `invariants: { settledWithoutContractLink, paidInvoicesWithoutPayment, executedWindowsWithoutTx, unknownEvents, feeDriftPayments }`, and `feeDriftPayments: { count, items }` with up to 20 affected payments. Settlement writes the on-chain fee/net as the authoritative values and preserves the original `quotedFee`; `feeDrift` is set when they differ. `ok` is false while any fee drift remains, in addition to stale contracts, unresolved failures/gaps, or other invariant violations.
 - **Errors:** `403 FORBIDDEN`.
 - **SDK:** [`api.admin.indexerConsistency`](../packages/sdk/src/api.ts) (typed `ConsistencyReport`).
+
+#### `POST /v1/admin/fees/default-intent`
+
+- **Auth:** Required; role: `ADMIN`.
+- **Body:** `{ "feeBps": integer }`, 0–1000.
+- **Success:** `201` — unsigned `TransactionIntent` for `FeeManager.set_default_fee`; creates an audit record. The admin wallet must sign and submit the intent before the default changes.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` when no admin wallet is linked, `503 SERVICE_UNAVAILABLE` when FeeManager is not configured.
+- **SDK:** [`api.admin.setDefaultFee`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/admin/fees/merchants/:id/intent`
+
+- **Auth:** Required; role: `ADMIN`.
+- **Body:** `{ "feeBps": integer | null }`, 0–1000; pass `null` to clear the override.
+- **Success:** `201` — unsigned `TransactionIntent` for `FeeManager.set_merchant_fee`; creates an audit record. The admin wallet must sign and submit the intent before the override changes.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` when no admin wallet is linked, `404 NOT_FOUND`, `503 SERVICE_UNAVAILABLE` when FeeManager is not configured.
+- **SDK:** [`api.admin.setMerchantFee`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/admin/merchants`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
 - **Query:** `status` (optional merchant status filter).
-- **Success:** `200` — `{ "items": [...], "nextCursor": null }`, newest first, fixed cap 100. Each item: `id`, `name`, `ownerAddress`, `settlementAddress`, `status`, `feeBps`, `registryId`, `createdAt` (no `website`/`description`).
+- **Success:** `200` — `{ "items": [...], "nextCursor": null }`, newest first, fixed cap 100. Each item: `id`, `name`, `ownerAddress`, `settlementAddress`, `status`, `feeBps` (legacy fallback/cache, not authoritative for registered merchants), `registryId`, `createdAt` (no `website`/`description`).
 - **Errors:** `403 FORBIDDEN`.
 - **SDK:** [`api.admin.merchants`](../packages/sdk/src/api.ts) (callable or `api.admin.merchants.list`; typed `AdminMerchantRecord`).
 
