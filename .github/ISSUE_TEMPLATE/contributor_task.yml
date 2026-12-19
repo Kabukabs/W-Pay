@@ -1,7 +1,7 @@
 name: Contributor task
 description: A scoped, verifiable task from the maintainer backlog
 title: "task: "
-labels: ["contributor task"]
+labels: ["help wanted"]
 body:
   - type: input
     id: background
