@@ -110,6 +110,12 @@ For any automated signing (settlement execution, oracle updates):
   set to `Lax` with a first-party `COOKIE_DOMAIN`. Because cross-site cookies
   depend on browser third-party-cookie policy, a first-party cookie domain is
   preferred.
+- Access tokens carry the user's `tokenVersion` (`tv` claim) and `AuthGuard`
+  checks it against Postgres on every request, so all replicas agree and a
+  failed lookup rejects the request. `logout-all`, refresh-token reuse and
+  password changes or resets bump the version, which rejects every access token
+  issued before it. In an incident, call `logout-all` for the user (or reset
+  their password) rather than waiting for `JWT_EXPIRES_IN`.
 - API keys are hashed at rest and scoped; rotate by creating a new key, deploying
   it, then revoking the old one. Never log the plaintext.
 - The browser extension requests only the configured API origin, at lookup time,

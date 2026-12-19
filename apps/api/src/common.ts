@@ -180,7 +180,17 @@ export class AuthGuard implements CanActivate {
           email: string;
           role: UserRole;
           address: string | null;
+          tv?: number;
         }>(token, { algorithms: ["HS256"] });
+        // The version lives in Postgres, so every replica agrees. A lookup
+        // failure falls into the catch below and rejects the request.
+        const current = await this.prisma.user.findUnique({
+          where: { id: payload.sub },
+          select: { tokenVersion: true },
+        });
+        if (!current || current.tokenVersion !== (payload.tv ?? 0)) {
+          throw new UnauthorizedException("token revoked");
+        }
         request.user = {
           id: payload.sub,
           email: payload.email,

@@ -4,6 +4,11 @@ version: 2
 # cannot change what runs in CI. Dependabot opens one grouped PR per week when
 # a pinned action publishes a new commit, keeping the pins current without
 # unpinning them.
+#
+# Policy: minor and patch updates are grouped into one PR per ecosystem, major
+# updates come as their own PRs and need a maintainer review. Every update PR
+# runs the normal CI jobs; security advisories are not grouped and open
+# immediately. RUSTSEC ignores in cargo audit stay with the maintainers.
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -14,3 +19,48 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  # pnpm workspace (root pnpm-lock.yaml and workspace packages)
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    target-branch: "main"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      npm-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Soroban contracts
+  - package-ecosystem: "cargo"
+    directory: "/packages/contracts"
+    schedule:
+      interval: "weekly"
+    target-branch: "main"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+    groups:
+      cargo-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Base images in the service Dockerfiles
+  - package-ecosystem: "docker"
+    directory: "/infra/docker"
+    schedule:
+      interval: "weekly"
+    target-branch: "main"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+    groups:
+      docker-minor-patch:
+        update-types:
+          - "minor"
+          - "patch"
