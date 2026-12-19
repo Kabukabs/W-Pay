@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Alert, Brand, Button, Card, Field, Input } from "@wpay/ui";
+import { AccountRecovery, Alert, Brand, Button, Card, Field, Input } from "@wpay/ui";
 import type { Session } from "@wpay/hooks/session";
 
 export default function Login({ session }: { session: Session }): React.ReactElement {
@@ -45,6 +45,18 @@ export default function Login({ session }: { session: Session }): React.ReactEle
             Sign in
           </Button>
         </form>
+        <AccountRecovery
+          onRequestPasswordReset={(accountEmail) =>
+            session.api.auth.requestPasswordReset({ email: accountEmail })
+          }
+          onRequestEmailVerification={(accountEmail) =>
+            session.api.auth.requestEmailVerification({ email: accountEmail })
+          }
+          onResetPassword={(token, newPassword) =>
+            session.api.auth.resetPassword({ token, newPassword })
+          }
+          onVerifyEmail={(token) => session.api.auth.verifyEmail({ token })}
+        />
         <div style={{ marginTop: 20 }}>
           <WalletSignIn session={session} label="Sign in with a Stellar wallet instead" />
         </div>

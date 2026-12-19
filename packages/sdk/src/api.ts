@@ -3,6 +3,7 @@
  * request bodies are the schemas from `@wpay/types`.
  */
 import type {
+  AccountActionAccepted,
   ApiErrorBody,
   AssetListResponse,
   CreateApiKeyInput,
@@ -13,6 +14,7 @@ import type {
   CreatePaymentLinkInput,
   CreatePlanInput,
   CreateWebhookInput,
+  ChangePasswordInput,
   EscrowRecord,
   EffectiveFeeRate,
   InvoiceRecord,
@@ -20,12 +22,16 @@ import type {
   MerchantRecord,
   NotificationRecord,
   Page,
+  PasswordChanged,
   PaymentLinkRecord,
   PaymentRecord,
   PublicInvoiceRecord,
   PublicPaymentLinkRecord,
   RefundRecord,
   RegisterInput,
+  RequestEmailVerificationInput,
+  RequestPasswordResetInput,
+  ResetPasswordInput,
   RequestRefundInput,
   SubscribeInput,
   SubscriptionPlanRecord,
@@ -35,6 +41,7 @@ import type {
   UpdateMerchantInput,
   UpdatePaymentLinkInput,
   UpdateWebhookInput,
+  VerifyEmailInput,
   WalletVerifyInput,
 } from "@wpay/types";
 import { HttpClient, type ApiClientOptions, type RequestOptions } from "./http";
@@ -51,6 +58,7 @@ export interface AuthSession {
     role: string;
     stellarAddress: string | null;
     displayName: string | null;
+    emailVerified: boolean;
   };
 }
 
@@ -522,6 +530,36 @@ export class WPayApi {
       this.http.request<AuthSession>("POST", "/v1/auth/login", input, {
         skipAuthRefresh: true,
       }),
+    requestPasswordReset: (input: RequestPasswordResetInput) =>
+      this.http.request<AccountActionAccepted>(
+        "POST",
+        "/v1/auth/password-reset/request",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    resetPassword: (input: ResetPasswordInput) =>
+      this.http.request<PasswordChanged>(
+        "POST",
+        "/v1/auth/password-reset/confirm",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    requestEmailVerification: (input: RequestEmailVerificationInput) =>
+      this.http.request<AccountActionAccepted>(
+        "POST",
+        "/v1/auth/email/verification/request",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    verifyEmail: (input: VerifyEmailInput) =>
+      this.http.request<{ verified: true }>(
+        "POST",
+        "/v1/auth/email/verification/confirm",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    changePassword: (input: ChangePasswordInput) =>
+      this.http.request<PasswordChanged>("POST", "/v1/auth/password/change", input),
     csrf: () =>
       this.http.request<{ csrfToken: string }>("GET", "/v1/auth/csrf", undefined, {
         skipAuthRefresh: true,

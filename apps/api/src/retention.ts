@@ -99,6 +99,29 @@ export class RetentionService {
       ),
     );
 
+    await this.runStep("accountTokens", steps, () => {
+      const cutoff = retentionCutoff(now, env.ACCOUNT_TOKEN_RETENTION_DAYS);
+      const where = {
+        OR: [{ expiresAt: { lt: cutoff } }, { consumedAt: { lt: cutoff } }],
+      };
+      return this.prune({
+        findIds: async (take) =>
+          this.prisma.accountToken.findMany({
+            where,
+            select: { id: true },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            take,
+          }),
+        count: () => this.prisma.accountToken.count({ where }),
+        deleteIds: async (ids) =>
+          (
+            await this.prisma.accountToken.deleteMany({
+              where: { ...where, id: { in: ids } },
+            })
+          ).count,
+      }, dryRun);
+    });
+
     await this.runStep("deliveredWebhookDeliveries", steps, () => {
       const cutoff = retentionCutoff(now, env.WEBHOOK_DELIVERY_RETENTION_DAYS);
       const where = { status: "DELIVERED" as const, deliveredAt: { lt: cutoff } };

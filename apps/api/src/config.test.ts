@@ -17,6 +17,8 @@ const base = {
   NODE_ENV: "production",
   DATABASE_URL: "postgresql://wpay:secret@db:5432/wpay",
   JWT_SECRET: "test-secret-that-is-long-enough-for-validation",
+  AUTH_EMAIL_API_KEY: "re_test_email_provider_key",
+  AUTH_EMAIL_FROM: "auth@wpay.test",
   WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
   WEBHOOK_SECRET_KEY_VERSION: "v1",
   REDIS_URL: "rediss://redis.internal:6379",

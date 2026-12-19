@@ -96,7 +96,8 @@ the same responses:
     "email": "merchant@example.com",
     "role": "USER",
     "stellarAddress": null,
-    "displayName": "Example Merchant"
+    "displayName": "Example Merchant",
+    "emailVerified": true
   }
 }
 ```
@@ -146,6 +147,17 @@ stateless and remain valid until expiry after logout; clients must discard them.
   below and do not embed a request id; correlate with the header.
 - Login has a separate per-email failure throttle that returns
   `429 ACCOUNT_LOCKED` (`too many failed sign-in attempts; try again later`).
+- Password-reset and email-verification requests return the same `202
+  {"accepted":true}` for known and unknown addresses and use a separate
+  per-normalized-email throttle. Account action tokens are random, stored only
+  as SHA-256 hashes, single-use and expiring. Configure `AUTH_EMAIL_API_KEY`
+  and `AUTH_EMAIL_FROM` for the Resend delivery adapter and set
+  `WEB_PUBLIC_URL` to the dashboard origin. `EMAIL_VERIFICATION_REQUIRED`
+  defaults to false; when enabled, new email/password accounts must verify
+  before sign-in. Existing accounts are marked verified by the migration.
+- Authenticated password changes and password resets revoke every refresh
+  session. Access JWTs remain valid until expiry, so clients should discard
+  them immediately after either operation.
 - Request bodies are standard JSON. Oversized or malformed JSON bodies produce
   `413 PAYLOAD_TOO_LARGE` (`request body too large`) or `400 BAD_REQUEST`
   (`invalid request`).
@@ -345,10 +357,15 @@ curl -s -X POST "$API/v1/auth/register" \
     "email": "owner@example.com",
     "role": "USER",
     "stellarAddress": null,
-    "displayName": "Owner"
+    "displayName": "Owner",
+    "emailVerified": false
   }
 }
 ```
+
+Registration creates a user account only, not a merchant. A merchant must be
+created separately with `POST /v1/merchants`. Existing email addresses return
+`409 CONFLICT`; the response does not include account details.
 
 #### `POST /v1/auth/login`
 
@@ -357,6 +374,55 @@ curl -s -X POST "$API/v1/auth/register" \
 - **Success:** `201` — `AuthSession`; rotates in new refresh/CSRF cookies.
 - **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` (`invalid email or password`), `429 ACCOUNT_LOCKED` after repeated failures for the email.
 - **SDK:** [`api.auth.login`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/auth/password-reset/request`
+
+- **Auth:** Public
+- **Body:** `{"email":"owner@example.com"}`.
+- **Success:** `202` — `{"accepted":true}` regardless of whether an account
+  exists; sends a reset email when appropriate.
+- **Errors:** `400 VALIDATION_FAILED`, `429 ACCOUNT_ACTION_RATE_LIMITED`.
+- **SDK:** `api.auth.requestPasswordReset`.
+
+#### `POST /v1/auth/password-reset/confirm`
+
+- **Auth:** Public
+- **Body:** `{"token":"<email token>","newPassword":"new-correct-password"}`.
+- **Success:** `200` — `{"changed":true}`; consumes the single-use token,
+  changes the password, revokes refresh sessions, and clears browser cookies.
+- **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` for invalid, expired,
+  or already-used tokens.
+- **SDK:** `api.auth.resetPassword`.
+
+#### `POST /v1/auth/email/verification/request`
+
+- **Auth:** Public
+- **Body:** `{"email":"owner@example.com"}`.
+- **Success:** `202` — `{"accepted":true}` regardless of whether an account
+  needs verification.
+- **Errors:** `400 VALIDATION_FAILED`, `429 ACCOUNT_ACTION_RATE_LIMITED`.
+- **SDK:** `api.auth.requestEmailVerification`.
+
+#### `POST /v1/auth/email/verification/confirm`
+
+- **Auth:** Public
+- **Body:** `{"token":"<email token>"}`.
+- **Success:** `200` — `{"verified":true}`; consumes the single-use token and
+  marks the account verified.
+- **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` for invalid, expired,
+  or already-used tokens.
+- **SDK:** `api.auth.verifyEmail`.
+
+#### `POST /v1/auth/password/change`
+
+- **Auth:** Required (JWT bearer).
+- **Body:** `{"currentPassword":"old-correct-password","newPassword":"new-correct-password"}`;
+  passwords are 10–128 characters and must differ.
+- **Success:** `200` — `{"changed":true}`; revokes all refresh sessions and
+  clears browser cookies.
+- **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` for an incorrect
+  current password or wallet-only account.
+- **SDK:** `api.auth.changePassword`.
 
 #### `GET /v1/auth/csrf`
 

@@ -189,6 +189,36 @@ export type RegisterInput = z.infer<typeof RegisterSchema>;
 export const LoginSchema = z.object({ email, password });
 export type LoginInput = z.infer<typeof LoginSchema>;
 
+export const RequestPasswordResetSchema = z.object({ email });
+export type RequestPasswordResetInput = z.infer<typeof RequestPasswordResetSchema>;
+
+export const RequestEmailVerificationSchema = z.object({ email });
+export type RequestEmailVerificationInput = z.infer<typeof RequestEmailVerificationSchema>;
+
+const AccountTokenSchema = z.object({ token: z.string().min(32).max(128) });
+
+export const VerifyEmailSchema = AccountTokenSchema;
+export type VerifyEmailInput = z.infer<typeof VerifyEmailSchema>;
+
+export const ResetPasswordSchema = AccountTokenSchema.extend({ newPassword: password });
+export type ResetPasswordInput = z.infer<typeof ResetPasswordSchema>;
+
+export const ChangePasswordSchema = z
+  .object({ currentPassword: password, newPassword: password })
+  .refine((value) => value.currentPassword !== value.newPassword, {
+    path: ["newPassword"],
+    message: "new password must differ from the current password",
+  });
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
+export interface AccountActionAccepted {
+  accepted: true;
+}
+
+export interface PasswordChanged {
+  changed: true;
+}
+
 export const WalletChallengeSchema = z.object({
   address: StellarAddressSchema,
 });

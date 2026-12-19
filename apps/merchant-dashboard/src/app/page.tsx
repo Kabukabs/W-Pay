@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { EffectiveFeeRate, MerchantRecord } from "@wpay/types";
 import {
   Alert,
+  AccountPasswordChange,
   Badge,
   Brand,
   Button,
@@ -71,6 +72,7 @@ export default function MerchantDashboard(): React.ReactElement {
   const [effectiveFee, setEffectiveFee] = useState<EffectiveFeeRate | null>(null);
   const [feeRateError, setFeeRateError] = useState<string | null>(null);
   const [loadingFeeRate, setLoadingFeeRate] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
     setCheckout(resolveCheckoutBase());
@@ -160,6 +162,11 @@ export default function MerchantDashboard(): React.ReactElement {
           <Brand />
           <div className="wp-row">
             <span className="wp-muted">{session.user?.email ?? "merchant"}</span>
+            {session.user && !session.user.email.endsWith("@wpay.local") ? (
+              <Button variant="secondary" small onClick={() => setChangingPassword((value) => !value)}>
+                Change password
+              </Button>
+            ) : null}
             <Button variant="secondary" small onClick={() => {
               clearPanelState();
               session.logout();
@@ -171,6 +178,17 @@ export default function MerchantDashboard(): React.ReactElement {
       </nav>
 
       <main className="dash-shell">
+        {changingPassword ? (
+          <div style={{ marginBottom: 20 }}>
+            <AccountPasswordChange
+              onChangePassword={async (currentPassword, newPassword) => {
+                await session.api.auth.changePassword({ currentPassword, newPassword });
+                session.logout();
+              }}
+              onCancel={() => setChangingPassword(false)}
+            />
+          </div>
+        ) : null}
         <PageHeader
           title="Merchant operations"
           description="Live payments, settlements, and developer integrations from the W-Pay API."

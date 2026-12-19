@@ -255,6 +255,20 @@ export const ServerEnvSchema = z.object({
   JWT_SECRET: z.string().min(32),
   JWT_EXPIRES_IN: z.string().regex(/^\d+[smhd]?$/, "use a duration such as 900, 15m, 1h or 7d").default("1h"),
   JWT_REFRESH_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  AUTH_EMAIL_API_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().min(1).optional(),
+  ),
+  AUTH_EMAIL_FROM: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().email().optional(),
+  ),
+  EMAIL_VERIFICATION_REQUIRED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  PASSWORD_RESET_TOKEN_TTL_MINUTES: z.coerce.number().int().min(5).max(120).default(30),
+  EMAIL_VERIFICATION_TOKEN_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   STELLAR_NETWORK: z.enum(["futurenet", "testnet", "mainnet"]).default("testnet"),
   STELLAR_RPC_URL: z.string().url().optional(),
   /** Comma-separated ordered failover list; takes precedence over STELLAR_RPC_URL. */
@@ -304,6 +318,7 @@ export const ServerEnvSchema = z.object({
   RETENTION_BATCH_SIZE: z.coerce.number().int().min(1).max(1_000).default(250),
   RETENTION_MAX_BATCHES_PER_RUN: z.coerce.number().int().min(1).max(20).default(4),
   WALLET_NONCE_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(1),
+  ACCOUNT_TOKEN_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
   IDEMPOTENCY_KEY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(1),
   REFRESH_TOKEN_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(30),
   WEBHOOK_DELIVERY_RETENTION_DAYS: z.coerce.number().int().min(1).max(3_650).default(90),

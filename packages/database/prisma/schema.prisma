@@ -20,6 +20,11 @@ enum UserRole {
   ADMIN
 }
 
+enum AccountTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
 enum MerchantStatus {
   PENDING
   ACTIVE
@@ -82,6 +87,7 @@ model User {
   passwordHash   String
   displayName    String?
   stellarAddress String?   @unique
+  emailVerifiedAt DateTime?
   role           UserRole  @default(USER)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
@@ -90,6 +96,7 @@ model User {
   auditLogs     AuditLog[]
   notifications Notification[]
   refreshTokens RefreshToken[]
+  accountTokens AccountToken[]
 
   @@index([role])
 }
@@ -113,6 +120,22 @@ model RefreshToken {
   @@index([userId, revokedAt])
   @@index([familyId])
   @@index([familyId, expiresAt])
+  @@index([expiresAt])
+}
+
+/// Expiring account-action tokens are stored only as SHA-256 hashes.
+model AccountToken {
+  id          String           @id @default(cuid())
+  userId      String
+  type        AccountTokenType
+  tokenHash   String           @unique
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type, createdAt])
   @@index([expiresAt])
 }
 

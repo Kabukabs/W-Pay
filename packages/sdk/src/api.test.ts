@@ -60,7 +60,7 @@ describe("WPayApi", () => {
       jsonResponse({
         accessToken: "jwt.token.here",
         expiresIn: 3600,
-        user: { id: "u_1", email: "a@b.c", role: "USER", stellarAddress: null, displayName: null },
+        user: { id: "u_1", email: "a@b.c", role: "USER", stellarAddress: null, displayName: null, emailVerified: true },
       }),
     );
     api.setToken("jwt.token.here");
@@ -77,7 +77,7 @@ describe("WPayApi", () => {
         expiresIn: 3600,
         refreshExpiresIn: 86400,
         csrfToken: "new-csrf",
-        user: { id: "u_1", email: "a@b.c", role: "USER", stellarAddress: null, displayName: null },
+        user: { id: "u_1", email: "a@b.c", role: "USER", stellarAddress: null, displayName: null, emailVerified: true },
       }),
     );
     const session = await api.auth.refresh("csrf-token");
@@ -87,6 +87,46 @@ describe("WPayApi", () => {
     expect(init?.credentials).toBe("include");
     expect(init?.body).toBeUndefined();
     expect((init!.headers as Record<string, string>)["x-csrf-token"]).toBe("csrf-token");
+  });
+
+  it("supports password recovery, email verification, and password change", async () => {
+    const { api, fetchImpl } = client((_url, init) => {
+      const path = String(_url);
+      if (path.endsWith("/password-reset/request") || path.endsWith("/email/verification/request")) {
+        return jsonResponse({ accepted: true }, 202);
+      }
+      if (path.endsWith("/email/verification/confirm")) {
+        return jsonResponse({ verified: true });
+      }
+      return jsonResponse({ changed: true });
+    });
+
+    await expect(
+      api.auth.requestPasswordReset({ email: "owner@example.com" }),
+    ).resolves.toEqual({ accepted: true });
+    await expect(
+      api.auth.requestEmailVerification({ email: "owner@example.com" }),
+    ).resolves.toEqual({ accepted: true });
+    await expect(api.auth.verifyEmail({ token: "v".repeat(43) })).resolves.toEqual({
+      verified: true,
+    });
+    await expect(
+      api.auth.resetPassword({ token: "r".repeat(43), newPassword: "new-correct-password" }),
+    ).resolves.toEqual({ changed: true });
+    await expect(
+      api.auth.changePassword({
+        currentPassword: "old-correct-password",
+        newPassword: "new-correct-password",
+      }),
+    ).resolves.toEqual({ changed: true });
+
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
+      "https://api.wpay.test/v1/auth/password-reset/request",
+      "https://api.wpay.test/v1/auth/email/verification/request",
+      "https://api.wpay.test/v1/auth/email/verification/confirm",
+      "https://api.wpay.test/v1/auth/password-reset/confirm",
+      "https://api.wpay.test/v1/auth/password/change",
+    ]);
   });
 
   it("supports API key auth", async () => {

@@ -11,6 +11,8 @@ const prefix = `retention-${randomUUID()}`;
 const created = {
   nonceIds: [] as string[],
   idempotencyIds: [] as string[],
+  userIds: [] as string[],
+  accountTokenIds: [] as string[],
   notificationIds: [] as string[],
   failureIds: [] as string[],
 };
@@ -24,6 +26,7 @@ const config = {
     DATABASE_URL: process.env.DATABASE_URL || "postgresql://wpay:secret@localhost:5432/wpay",
     JWT_SECRET: "integration-test-secret-that-is-long-enough",
     WALLET_NONCE_RETENTION_DAYS: "1",
+    ACCOUNT_TOKEN_RETENTION_DAYS: "1",
     IDEMPOTENCY_KEY_RETENTION_DAYS: "1",
     NOTIFICATION_READ_RETENTION_DAYS: "1",
     INDEXER_FAILURE_RETENTION_DAYS: "1",
@@ -43,12 +46,41 @@ describe.skipIf(!hasDatabase)("RetentionService PostgreSQL integration", () => {
     if (!hasDatabase) return;
     await prisma.walletNonce.deleteMany({ where: { id: { in: created.nonceIds } } });
     await prisma.idempotencyKey.deleteMany({ where: { id: { in: created.idempotencyIds } } });
+    await prisma.accountToken.deleteMany({ where: { id: { in: created.accountTokenIds } } });
+    await prisma.user.deleteMany({ where: { id: { in: created.userIds } } });
     await prisma.notification.deleteMany({ where: { id: { in: created.notificationIds } } });
     await prisma.indexerFailure.deleteMany({ where: { id: { in: created.failureIds } } });
     await prisma.$disconnect();
   });
 
   it("deletes only expired eligible rows, preserves the cutoff boundary and concurrent inserts, and reports counts", async () => {
+    const user = await prisma.user.create({
+      data: {
+        email: `${prefix}@wpay.test`,
+        passwordHash: "integration-test",
+        emailVerifiedAt: now,
+      },
+    });
+    created.userIds.push(user.id);
+    const staleAccountToken = await prisma.accountToken.create({
+      data: {
+        userId: user.id,
+        type: "PASSWORD_RESET",
+        tokenHash: `${prefix}-stale`,
+        expiresAt: stale,
+      },
+    });
+    created.accountTokenIds.push(staleAccountToken.id);
+    const boundaryAccountToken = await prisma.accountToken.create({
+      data: {
+        userId: user.id,
+        type: "EMAIL_VERIFICATION",
+        tokenHash: `${prefix}-boundary`,
+        expiresAt: boundary,
+      },
+    });
+    created.accountTokenIds.push(boundaryAccountToken.id);
+
     const staleNonce = await prisma.walletNonce.create({
       data: { address: `${prefix}-address`, nonce: `${prefix}-nonce-stale`, expiresAt: stale },
     });
@@ -125,10 +157,17 @@ describe.skipIf(!hasDatabase)("RetentionService PostgreSQL integration", () => {
     expect(report.ok).toBe(true);
     expect(report.steps.walletNonces?.deleted).toBeGreaterThanOrEqual(1);
     expect(report.steps.idempotencyKeys?.deleted).toBeGreaterThanOrEqual(1);
+    expect(report.steps.accountTokens?.deleted).toBeGreaterThanOrEqual(1);
     expect(report.steps.readNotifications?.deleted).toBeGreaterThanOrEqual(1);
     expect(report.steps.resolvedIndexerFailures?.deleted).toBeGreaterThanOrEqual(1);
 
-    const [remainingNonces, remainingKeys, remainingNotifications, remainingFailures] =
+    const [
+      remainingNonces,
+      remainingKeys,
+      remainingAccountTokens,
+      remainingNotifications,
+      remainingFailures,
+    ] =
       await Promise.all([
         prisma.walletNonce.findMany({
           where: { id: { in: created.nonceIds } },
@@ -136,6 +175,10 @@ describe.skipIf(!hasDatabase)("RetentionService PostgreSQL integration", () => {
         }),
         prisma.idempotencyKey.findMany({
           where: { id: { in: created.idempotencyIds } },
+          select: { id: true },
+        }),
+        prisma.accountToken.findMany({
+          where: { id: { in: created.accountTokenIds } },
           select: { id: true },
         }),
         prisma.notification.findMany({
@@ -154,6 +197,8 @@ describe.skipIf(!hasDatabase)("RetentionService PostgreSQL integration", () => {
     expect(remainingNonces.map((row) => row.id)).not.toContain(staleNonce.id);
     expect(remainingKeys.map((row) => row.id)).toContain(boundaryKey.id);
     expect(remainingKeys.map((row) => row.id)).not.toContain(staleKey.id);
+    expect(remainingAccountTokens.map((row) => row.id)).toContain(boundaryAccountToken.id);
+    expect(remainingAccountTokens.map((row) => row.id)).not.toContain(staleAccountToken.id);
     expect(remainingNotifications.map((row) => row.id)).toContain(unread.id);
     expect(remainingNotifications.map((row) => row.id)).not.toContain(oldRead.id);
     expect(remainingFailures.map((row) => row.id)).toContain(unresolvedFailure.id);

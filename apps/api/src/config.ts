@@ -59,6 +59,9 @@ export function assertProductionConfig(env: ServerEnv): void {
   if (!env.WEBHOOK_SECRET_ENCRYPTION_KEY) {
     throw new Error("WEBHOOK_SECRET_ENCRYPTION_KEY is required in production");
   }
+  if (!env.AUTH_EMAIL_API_KEY || !env.AUTH_EMAIL_FROM) {
+    throw new Error("AUTH_EMAIL_API_KEY and AUTH_EMAIL_FROM are required in production");
+  }
   if (
     env.WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY &&
     (!env.WEBHOOK_SECRET_PREVIOUS_KEY_VERSION ||

@@ -272,6 +272,7 @@ export interface SessionUser {
   role: string;
   stellarAddress: string | null;
   displayName: string | null;
+  emailVerified: boolean;
 }
 
 export interface Session {

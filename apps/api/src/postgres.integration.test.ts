@@ -14,9 +14,10 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { INestApplication } from "@nestjs/common";
 import type { PrismaClient } from "@wpay/database";
+import { vi } from "vitest";
 
 const hasDatabase = Boolean(process.env.DATABASE_URL);
 
@@ -43,6 +44,22 @@ const created = {
 
 /** Unique marker so parallel runs never collide on the unique email column. */
 const run = `it${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const previousEmailApiKey = process.env.AUTH_EMAIL_API_KEY;
+const previousEmailFrom = process.env.AUTH_EMAIL_FROM;
+const emailMessages: Array<{ to: string; subject: string; text: string }> = [];
+const originalFetch = globalThis.fetch;
+
+function accountTokenFor(email: string, subject: string, queryKey: string): string {
+  const message = [...emailMessages]
+    .reverse()
+    .find((entry) => entry.to === email && entry.subject === subject);
+  if (!message) throw new Error(`expected a fake email delivery for ${subject}`);
+  const link = /(https?:\/\/\S+)/.exec(message.text)?.[1];
+  if (!link) throw new Error("account email did not contain an action link");
+  const token = new URL(link).searchParams.get(queryKey);
+  if (!token) throw new Error(`account email link did not contain ${queryKey}`);
+  return token;
+}
 
 function address(): string {
   return Keypair.random().publicKey();
@@ -135,6 +152,20 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
   const settlement = address();
 
   beforeAll(async () => {
+    process.env.AUTH_EMAIL_API_KEY = "test-resend-key";
+    process.env.AUTH_EMAIL_FROM = "W-Pay Tests <noreply@example.com>";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input) === "https://api.resend.com/emails") {
+        const message = JSON.parse(String(init?.body)) as {
+          to: string;
+          subject: string;
+          text: string;
+        };
+        emailMessages.push(message);
+        return new Response(JSON.stringify({ id: "email_test" }), { status: 200 });
+      }
+      return originalFetch(input, init);
+    });
     harness = await buildHarness();
     const adminEmail = `admin.${run}@wpay.test`;
     const registered = await json<{ accessToken: string; user: { id: string } }>(
@@ -199,6 +230,11 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
     if (!harness) return;
     await cleanup(harness.prisma);
     await harness.close();
+    vi.restoreAllMocks();
+    if (previousEmailApiKey === undefined) delete process.env.AUTH_EMAIL_API_KEY;
+    else process.env.AUTH_EMAIL_API_KEY = previousEmailApiKey;
+    if (previousEmailFrom === undefined) delete process.env.AUTH_EMAIL_FROM;
+    else process.env.AUTH_EMAIL_FROM = previousEmailFrom;
   }, 60_000);
 
   describe("health", () => {
@@ -280,7 +316,7 @@ describe.skipIf(!hasDatabase)("API against PostgreSQL", () => {
         method: "POST",
         body: { email: `admin.${run}@wpay.test`, password: "correct-horse-battery" },
       });
-      expect(response.status).toBe(401);
+      expect(response.status).toBe(409);
     });
 
     it("rejects a wrong password without revealing whether the email exists", async () => {

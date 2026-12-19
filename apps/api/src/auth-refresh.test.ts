@@ -84,6 +84,7 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
       stellarAddress: null,
       displayName: "Alice",
       passwordHash: "hash",
+      emailVerifiedAt: new Date(),
     };
 
     const initialToken = "initial-refresh-token";
@@ -182,10 +183,15 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
       env: {
         JWT_EXPIRES_IN: "15m",
         JWT_REFRESH_TTL_DAYS: 7,
+        EMAIL_VERIFICATION_REQUIRED: false,
       },
     };
     const audit = {
       record: vi.fn(async () => {}),
+    };
+    const email = {
+      sendVerification: vi.fn(async () => {}),
+      sendPasswordReset: vi.fn(async () => {}),
     };
 
     const service = new AuthService(
@@ -193,6 +199,7 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
       jwt as never,
       config as never,
       audit as never,
+      email as never,
     );
 
     return { service, initialToken, rows };

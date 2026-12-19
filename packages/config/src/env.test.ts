@@ -22,6 +22,9 @@ describe("runtime settings defaults", () => {
     const env = parse({});
     expect(env.LOGIN_MAX_ATTEMPTS).toBe(5);
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(15);
+    expect(env.EMAIL_VERIFICATION_REQUIRED).toBe(false);
+    expect(env.PASSWORD_RESET_TOKEN_TTL_MINUTES).toBe(30);
+    expect(env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS).toBe(24);
     expect(env.WEBHOOK_MAX_ATTEMPTS).toBe(6);
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(5_000);
     expect(env.WEBHOOK_SECRET_KEY_VERSION).toBe("v1");
@@ -30,6 +33,7 @@ describe("runtime settings defaults", () => {
     expect(env.RETENTION_BATCH_SIZE).toBe(250);
     expect(env.RETENTION_MAX_BATCHES_PER_RUN).toBe(4);
     expect(env.WALLET_NONCE_RETENTION_DAYS).toBe(1);
+    expect(env.ACCOUNT_TOKEN_RETENTION_DAYS).toBe(30);
     expect(env.IDEMPOTENCY_KEY_RETENTION_DAYS).toBe(1);
     expect(env.REFRESH_TOKEN_RETENTION_DAYS).toBe(30);
     expect(env.WEBHOOK_DELIVERY_RETENTION_DAYS).toBe(90);
@@ -52,6 +56,9 @@ describe("runtime settings defaults", () => {
     const env = parse({
       LOGIN_MAX_ATTEMPTS: "1000",
       LOGIN_LOCKOUT_MINUTES: "30",
+      EMAIL_VERIFICATION_REQUIRED: "true",
+      PASSWORD_RESET_TOKEN_TTL_MINUTES: "45",
+      EMAIL_VERIFICATION_TOKEN_TTL_HOURS: "48",
       WEBHOOK_MAX_ATTEMPTS: "2",
       WEBHOOK_TIMEOUT_MS: "15000",
       WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
@@ -63,6 +70,7 @@ describe("runtime settings defaults", () => {
       RETENTION_BATCH_SIZE: "100",
       RETENTION_MAX_BATCHES_PER_RUN: "10",
       WALLET_NONCE_RETENTION_DAYS: "2",
+      ACCOUNT_TOKEN_RETENTION_DAYS: "60",
       IDEMPOTENCY_KEY_RETENTION_DAYS: "3",
       REFRESH_TOKEN_RETENTION_DAYS: "45",
       WEBHOOK_DELIVERY_RETENTION_DAYS: "120",
@@ -81,6 +89,9 @@ describe("runtime settings defaults", () => {
     });
     expect(env.LOGIN_MAX_ATTEMPTS).toBe(1_000);
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(30);
+    expect(env.EMAIL_VERIFICATION_REQUIRED).toBe(true);
+    expect(env.PASSWORD_RESET_TOKEN_TTL_MINUTES).toBe(45);
+    expect(env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS).toBe(48);
     expect(env.WEBHOOK_MAX_ATTEMPTS).toBe(2);
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(15_000);
     expect(env.WEBHOOK_SECRET_ENCRYPTION_KEY).toBe("a".repeat(64));
@@ -91,6 +102,7 @@ describe("runtime settings defaults", () => {
     expect(env.RETENTION_BATCH_SIZE).toBe(100);
     expect(env.RETENTION_MAX_BATCHES_PER_RUN).toBe(10);
     expect(env.WALLET_NONCE_RETENTION_DAYS).toBe(2);
+    expect(env.ACCOUNT_TOKEN_RETENTION_DAYS).toBe(60);
     expect(env.IDEMPOTENCY_KEY_RETENTION_DAYS).toBe(3);
     expect(env.REFRESH_TOKEN_RETENTION_DAYS).toBe(45);
     expect(env.WEBHOOK_DELIVERY_RETENTION_DAYS).toBe(120);
@@ -113,6 +125,11 @@ describe("runtime settings defaults", () => {
 
 describe("runtime setting validation", () => {
   const cases: [string, string][] = [
+    ["EMAIL_VERIFICATION_REQUIRED", "yes"],
+    ["PASSWORD_RESET_TOKEN_TTL_MINUTES", "4"],
+    ["PASSWORD_RESET_TOKEN_TTL_MINUTES", "121"],
+    ["EMAIL_VERIFICATION_TOKEN_TTL_HOURS", "0"],
+    ["ACCOUNT_TOKEN_RETENTION_DAYS", "0"],
     ["LOGIN_MAX_ATTEMPTS", "-1"],
     ["LOGIN_MAX_ATTEMPTS", "0"],
     ["LOGIN_MAX_ATTEMPTS", "2.5"],

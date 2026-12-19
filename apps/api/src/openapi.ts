@@ -319,8 +319,9 @@ const SESSION_USER = object(
     role: { type: "string", enum: ["USER", "MERCHANT", "OPERATOR", "ADMIN"] },
     stellarAddress: NULLABLE_STRING,
     displayName: NULLABLE_STRING,
+    emailVerified: { type: "boolean" },
   },
-  ["id", "email", "role", "stellarAddress", "displayName"],
+  ["id", "email", "role", "stellarAddress", "displayName", "emailVerified"],
 );
 
 const AUTH_SESSION = object(
@@ -986,6 +987,32 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["email", "password"],
   ),
+  RequestPasswordResetInput: object(
+    { email: { type: "string", format: "email", maxLength: 320 } },
+    ["email"],
+  ),
+  RequestEmailVerificationInput: object(
+    { email: { type: "string", format: "email", maxLength: 320 } },
+    ["email"],
+  ),
+  VerifyEmailInput: object(
+    { token: { type: "string", minLength: 32, maxLength: 128 } },
+    ["token"],
+  ),
+  ResetPasswordInput: object(
+    {
+      token: { type: "string", minLength: 32, maxLength: 128 },
+      newPassword: { type: "string", minLength: 10, maxLength: 128 },
+    },
+    ["token", "newPassword"],
+  ),
+  ChangePasswordInput: object(
+    {
+      currentPassword: { type: "string", minLength: 10, maxLength: 128 },
+      newPassword: { type: "string", minLength: 10, maxLength: 128 },
+    },
+    ["currentPassword", "newPassword"],
+  ),
   WalletChallengeInput: object({ address: ADDRESS }, ["address"]),
   WalletVerifyInput: object(
     {
@@ -1229,6 +1256,12 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   AuthSession: AUTH_SESSION,
   SessionUser: SESSION_USER,
   AuthUser: AUTH_USER,
+  AccountActionAccepted: object(
+    { accepted: { type: "boolean", enum: [true] } },
+    ["accepted"],
+  ),
+  EmailVerified: object({ verified: { type: "boolean", enum: [true] } }, ["verified"]),
+  PasswordChanged: object({ changed: { type: "boolean", enum: [true] } }, ["changed"]),
   CsrfTokenResponse: object({ csrfToken: { type: "string" } }, ["csrfToken"]),
   WalletChallengeResponse: object(
     {
@@ -1357,7 +1390,7 @@ export interface OpenApiRouteOptions {
   public?: boolean;
   roles?: UserRole[];
   body?: string;
-  status?: 200 | 201;
+  status?: 200 | 201 | 202;
   response?: SchemaLike;
   responseDescription?: string;
   query?: OpenApiQueryParam[];

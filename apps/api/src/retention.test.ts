@@ -15,6 +15,7 @@ function build(options: {
       "walletNonce",
       "idempotencyKey",
       "refreshToken",
+      "accountToken",
       "webhookDelivery",
       "notification",
       "indexerFailure",
@@ -89,6 +90,16 @@ describe("RetentionService", () => {
     expect(prisma.indexerFailure.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { resolvedAt: { lt: new Date("2026-09-21T12:00:00.000Z") } },
+      }),
+    );
+    expect(prisma.accountToken.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          OR: [
+            { expiresAt: { lt: new Date("2026-11-20T12:00:00.000Z") } },
+            { consumedAt: { lt: new Date("2026-11-20T12:00:00.000Z") } },
+          ],
+        },
       }),
     );
   });

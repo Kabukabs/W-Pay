@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { UserRole } from "@wpay/types";
-import { Alert, Brand, Button, Card, Field, Input } from "@wpay/ui";
+import { AccountRecovery, Alert, Brand, Button, Card, Field, Input } from "@wpay/ui";
 import type { Session } from "@wpay/hooks/session";
 
 export default function Login({ session }: { session: Session }): React.ReactElement {
@@ -76,6 +76,18 @@ export default function Login({ session }: { session: Session }): React.ReactEle
             Sign in with admin wallet
           </Button>
         </form>
+        <AccountRecovery
+          onRequestPasswordReset={(accountEmail) =>
+            session.api.auth.requestPasswordReset({ email: accountEmail })
+          }
+          onRequestEmailVerification={(accountEmail) =>
+            session.api.auth.requestEmailVerification({ email: accountEmail })
+          }
+          onResetPassword={(token, newPassword) =>
+            session.api.auth.resetPassword({ token, newPassword })
+          }
+          onVerifyEmail={(token) => session.api.auth.verifyEmail({ token })}
+        />
       </Card>
     </div>
   );
