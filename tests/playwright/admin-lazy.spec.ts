@@ -62,6 +62,80 @@ const SETTLEMENT = {
   status: "CLOSED",
   total: "15000000",
 };
+const NOW = new Date().toISOString();
+const AUTOMATION = {
+  mode: "prepare",
+  operatorAddress: WALLET,
+  executorAvailable: true,
+  items: [
+    {
+      id: "set_auto_lazy",
+      token: CONTRACT,
+      status: "FAILED",
+      total: "15000000",
+      periodStart: NOW,
+      periodEnd: NOW,
+      windowIdOnChain: "12",
+      txHash: null,
+      attempts: 2,
+      lastError: "horizon timeout",
+      lastAttemptAt: NOW,
+      nextAttemptAt: NOW,
+      terminalAt: null,
+      createdAt: NOW,
+      executedAt: null,
+      entries: [],
+    },
+  ],
+  nextCursor: null,
+};
+const RECONCILIATION = {
+  generatedAt: NOW,
+  filters: { merchantId: null, token: null },
+  settings: {
+    mode: "prepare",
+    holdHours: 24,
+    maxEntries: 100,
+    retryMinutes: 5,
+    alertMinutes: 30,
+    executorAvailable: true,
+  },
+  tokens: [],
+  invariants: {
+    settledWithoutTx: 0,
+    paidInvoicesWithoutPayment: 0,
+    executedWithoutTx: 0,
+    unallocatedPayments: 0,
+    windowTotalMismatch: [],
+  },
+  payments: null,
+  merchants: null,
+  windows: null,
+  treasury: null,
+};
+const CONSISTENCY = {
+  generatedAt: NOW,
+  ok: true,
+  contracts: [
+    {
+      contractId: CONTRACT,
+      configured: true,
+      lastLedger: 5698170,
+      cursor: null,
+      lagMinutes: 1,
+      stale: false,
+    },
+  ],
+  events: { total: 12, byKind: { payment: 12 }, oldestLedger: 100, latestLedger: 5698170 },
+  failures: { unresolved: 0, oldestUnresolvedAt: null, maxAttempts: 0 },
+  gaps: { unresolved: 0, oldestDetectedAt: null, items: [] },
+  invariants: {
+    settledWithoutContractLink: 0,
+    paidInvoicesWithoutPayment: 0,
+    executedWindowsWithoutTx: 0,
+    unknownEvents: 0,
+  },
+};
 const INTENT = {
   xdr: "AAAAAgAAAAA8LDSl/jWu0rc/zJ5YARuWkZbUbq0X449WXJtNri270gAAAGQAAAAAAAAAAgAAAAEAAAAAAAAAAAAAAABrDUmAAAAAAAAAAAEAAAAAAAAACwAAAAAAAAACAAAAAAAAAAA=",
   networkPassphrase: "Test SDF Network ; September 2015",
@@ -108,6 +182,22 @@ async function mockAdmin(page: Page, status = "ACTIVE"): Promise<{ calls: Map<st
         ],
       });
     }
+    if (path === "/v1/admin/settlements/automation") return json(200, AUTOMATION);
+    if (path === "/v1/admin/settlements/reconciliation") return json(200, RECONCILIATION);
+    if (path === "/v1/admin/settlements/run" && method === "POST") {
+      return json(201, {
+        mode: "prepare",
+        releasedPayments: 0,
+        batchesCreated: 0,
+        paymentsAssigned: 0,
+        assignedTotal: "0",
+        batches: [],
+        execution: { attempted: 0, executed: 0, pending: 0, failed: 0 },
+        alerts: 0,
+        errors: [],
+      });
+    }
+    if (path === "/v1/admin/indexer/consistency") return json(200, CONSISTENCY);
     if (path === "/v1/treasury/overview") return json(200, TREASURY);
     if (path === "/v1/treasury/withdraw-intent" && method === "POST") {
       return json(400, { message: "mock withdrawal failure" });
@@ -162,6 +252,7 @@ test("renders every lazily loaded admin tab and preserves panel state and errors
   await page.getByRole("tab", { name: "Settlements", exact: true }).click();
   await expect(page.getByText("Open settlement batch")).toBeVisible();
   await expect(page.getByText("CLOSED", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Execute", exact: true })).toBeDisabled();
 
   await page.getByRole("tab", { name: "Audit", exact: true }).click();
   await expect(filter).toHaveValue("merchant.approved");
