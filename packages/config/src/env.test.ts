@@ -22,8 +22,25 @@ describe("runtime settings defaults", () => {
     const env = parse({});
     expect(env.LOGIN_MAX_ATTEMPTS).toBe(5);
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(15);
+    expect(env.EMAIL_VERIFICATION_REQUIRED).toBe(false);
+    expect(env.PASSWORD_RESET_TOKEN_TTL_MINUTES).toBe(30);
+    expect(env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS).toBe(24);
     expect(env.WEBHOOK_MAX_ATTEMPTS).toBe(6);
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(5_000);
+    expect(env.WEBHOOK_SECRET_KEY_VERSION).toBe("v1");
+    expect(env.WEBHOOK_SECRET_ROTATION_GRACE_HOURS).toBe(24);
+    expect(env.RETENTION_DRY_RUN).toBe("0");
+    expect(env.RETENTION_BATCH_SIZE).toBe(250);
+    expect(env.RETENTION_MAX_BATCHES_PER_RUN).toBe(4);
+    expect(env.WALLET_NONCE_RETENTION_DAYS).toBe(1);
+    expect(env.ACCOUNT_TOKEN_RETENTION_DAYS).toBe(30);
+    expect(env.IDEMPOTENCY_KEY_RETENTION_DAYS).toBe(1);
+    expect(env.REFRESH_TOKEN_RETENTION_DAYS).toBe(30);
+    expect(env.WEBHOOK_DELIVERY_RETENTION_DAYS).toBe(90);
+    expect(env.WEBHOOK_FAILED_DELIVERY_RETENTION_DAYS).toBe(365);
+    expect(env.NOTIFICATION_READ_RETENTION_DAYS).toBe(180);
+    expect(env.INDEXER_FAILURE_RETENTION_DAYS).toBe(90);
+    expect(env.INDEXED_EVENT_ARCHIVE_AFTER_DAYS).toBe(365);
     expect(env.INDEXER_START_LEDGER).toBe(1);
     expect(env.INDEXER_BATCH_SIZE).toBe(100);
     expect(rpcResilienceFromEnv(env)).toEqual(DEFAULT_RPC_RESILIENCE);
@@ -39,8 +56,28 @@ describe("runtime settings defaults", () => {
     const env = parse({
       LOGIN_MAX_ATTEMPTS: "1000",
       LOGIN_LOCKOUT_MINUTES: "30",
+      EMAIL_VERIFICATION_REQUIRED: "true",
+      PASSWORD_RESET_TOKEN_TTL_MINUTES: "45",
+      EMAIL_VERIFICATION_TOKEN_TTL_HOURS: "48",
       WEBHOOK_MAX_ATTEMPTS: "2",
       WEBHOOK_TIMEOUT_MS: "15000",
+      WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
+      WEBHOOK_SECRET_KEY_VERSION: "rotation_2",
+      WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "b".repeat(64),
+      WEBHOOK_SECRET_PREVIOUS_KEY_VERSION: "rotation_1",
+      WEBHOOK_SECRET_ROTATION_GRACE_HOURS: "48",
+      RETENTION_DRY_RUN: "1",
+      RETENTION_BATCH_SIZE: "100",
+      RETENTION_MAX_BATCHES_PER_RUN: "10",
+      WALLET_NONCE_RETENTION_DAYS: "2",
+      ACCOUNT_TOKEN_RETENTION_DAYS: "60",
+      IDEMPOTENCY_KEY_RETENTION_DAYS: "3",
+      REFRESH_TOKEN_RETENTION_DAYS: "45",
+      WEBHOOK_DELIVERY_RETENTION_DAYS: "120",
+      WEBHOOK_FAILED_DELIVERY_RETENTION_DAYS: "730",
+      NOTIFICATION_READ_RETENTION_DAYS: "60",
+      INDEXER_FAILURE_RETENTION_DAYS: "180",
+      INDEXED_EVENT_ARCHIVE_AFTER_DAYS: "730",
       INDEXER_START_LEDGER: "5698164",
       INDEXER_BATCH_SIZE: "200",
       STELLAR_RPC_TIMEOUT_MS: "12000",
@@ -52,8 +89,27 @@ describe("runtime settings defaults", () => {
     });
     expect(env.LOGIN_MAX_ATTEMPTS).toBe(1_000);
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(30);
+    expect(env.EMAIL_VERIFICATION_REQUIRED).toBe(true);
+    expect(env.PASSWORD_RESET_TOKEN_TTL_MINUTES).toBe(45);
+    expect(env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS).toBe(48);
     expect(env.WEBHOOK_MAX_ATTEMPTS).toBe(2);
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(15_000);
+    expect(env.WEBHOOK_SECRET_ENCRYPTION_KEY).toBe("a".repeat(64));
+    expect(env.WEBHOOK_SECRET_KEY_VERSION).toBe("rotation_2");
+    expect(env.WEBHOOK_SECRET_PREVIOUS_KEY_VERSION).toBe("rotation_1");
+    expect(env.WEBHOOK_SECRET_ROTATION_GRACE_HOURS).toBe(48);
+    expect(env.RETENTION_DRY_RUN).toBe("1");
+    expect(env.RETENTION_BATCH_SIZE).toBe(100);
+    expect(env.RETENTION_MAX_BATCHES_PER_RUN).toBe(10);
+    expect(env.WALLET_NONCE_RETENTION_DAYS).toBe(2);
+    expect(env.ACCOUNT_TOKEN_RETENTION_DAYS).toBe(60);
+    expect(env.IDEMPOTENCY_KEY_RETENTION_DAYS).toBe(3);
+    expect(env.REFRESH_TOKEN_RETENTION_DAYS).toBe(45);
+    expect(env.WEBHOOK_DELIVERY_RETENTION_DAYS).toBe(120);
+    expect(env.WEBHOOK_FAILED_DELIVERY_RETENTION_DAYS).toBe(730);
+    expect(env.NOTIFICATION_READ_RETENTION_DAYS).toBe(60);
+    expect(env.INDEXER_FAILURE_RETENTION_DAYS).toBe(180);
+    expect(env.INDEXED_EVENT_ARCHIVE_AFTER_DAYS).toBe(730);
     expect(env.INDEXER_START_LEDGER).toBe(5_698_164);
     expect(env.INDEXER_BATCH_SIZE).toBe(200);
     expect(rpcResilienceFromEnv(env)).toEqual({
@@ -69,6 +125,11 @@ describe("runtime settings defaults", () => {
 
 describe("runtime setting validation", () => {
   const cases: [string, string][] = [
+    ["EMAIL_VERIFICATION_REQUIRED", "yes"],
+    ["PASSWORD_RESET_TOKEN_TTL_MINUTES", "4"],
+    ["PASSWORD_RESET_TOKEN_TTL_MINUTES", "121"],
+    ["EMAIL_VERIFICATION_TOKEN_TTL_HOURS", "0"],
+    ["ACCOUNT_TOKEN_RETENTION_DAYS", "0"],
     ["LOGIN_MAX_ATTEMPTS", "-1"],
     ["LOGIN_MAX_ATTEMPTS", "0"],
     ["LOGIN_MAX_ATTEMPTS", "2.5"],
@@ -84,6 +145,23 @@ describe("runtime setting validation", () => {
     ["WEBHOOK_TIMEOUT_MS", "499"],
     ["WEBHOOK_TIMEOUT_MS", "30001"],
     ["WEBHOOK_TIMEOUT_MS", "abc"],
+    ["WEBHOOK_SECRET_ENCRYPTION_KEY", "short"],
+    ["WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY", "invalid"],
+    ["WEBHOOK_SECRET_KEY_VERSION", "version with spaces"],
+    ["WEBHOOK_SECRET_ROTATION_GRACE_HOURS", "0"],
+    ["WEBHOOK_SECRET_ROTATION_GRACE_HOURS", "169"],
+    ["RETENTION_DRY_RUN", "true"],
+    ["RETENTION_BATCH_SIZE", "0"],
+    ["RETENTION_BATCH_SIZE", "1001"],
+    ["RETENTION_MAX_BATCHES_PER_RUN", "21"],
+    ["WALLET_NONCE_RETENTION_DAYS", "0"],
+    ["IDEMPOTENCY_KEY_RETENTION_DAYS", "3651"],
+    ["REFRESH_TOKEN_RETENTION_DAYS", "1.5"],
+    ["WEBHOOK_DELIVERY_RETENTION_DAYS", "abc"],
+    ["WEBHOOK_FAILED_DELIVERY_RETENTION_DAYS", "0"],
+    ["NOTIFICATION_READ_RETENTION_DAYS", "3651"],
+    ["INDEXER_FAILURE_RETENTION_DAYS", "-1"],
+    ["INDEXED_EVENT_ARCHIVE_AFTER_DAYS", "3651"],
     ["INDEXER_START_LEDGER", "-1"],
     ["INDEXER_START_LEDGER", "1.5"],
     ["INDEXER_START_LEDGER", "abc"],

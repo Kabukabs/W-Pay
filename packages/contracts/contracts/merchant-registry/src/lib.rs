@@ -57,7 +57,8 @@ impl MerchantRegistry {
         Ok(())
     }
 
-    /// Self-service registration. Returns the new merchant id.
+    /// Self-service registration. `fee_bps` is retained as legacy metadata;
+    /// payment contracts use FeeManager as the fee source of truth.
     pub fn register(
         env: Env,
         owner: Address,
@@ -234,6 +235,7 @@ impl MerchantRegistry {
         Ok(())
     }
 
+    /// Updates legacy registry metadata only; this does not change FeeManager rates.
     pub fn set_fee_bps(env: Env, caller: Address, id: u64, fee_bps: u32) -> Result<(), Error> {
         caller.require_auth();
         access::require_role(&env, Role::Admin, &caller)?;

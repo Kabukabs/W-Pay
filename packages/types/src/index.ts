@@ -448,6 +448,36 @@ export type RegisterInput = z.infer<typeof RegisterSchema>;
 export const LoginSchema = z.object({ email, password });
 export type LoginInput = z.infer<typeof LoginSchema>;
 
+export const RequestPasswordResetSchema = z.object({ email });
+export type RequestPasswordResetInput = z.infer<typeof RequestPasswordResetSchema>;
+
+export const RequestEmailVerificationSchema = z.object({ email });
+export type RequestEmailVerificationInput = z.infer<typeof RequestEmailVerificationSchema>;
+
+const AccountTokenSchema = z.object({ token: z.string().min(32).max(128) });
+
+export const VerifyEmailSchema = AccountTokenSchema;
+export type VerifyEmailInput = z.infer<typeof VerifyEmailSchema>;
+
+export const ResetPasswordSchema = AccountTokenSchema.extend({ newPassword: password });
+export type ResetPasswordInput = z.infer<typeof ResetPasswordSchema>;
+
+export const ChangePasswordSchema = z
+  .object({ currentPassword: password, newPassword: password })
+  .refine((value) => value.currentPassword !== value.newPassword, {
+    path: ["newPassword"],
+    message: "new password must differ from the current password",
+  });
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
+export interface AccountActionAccepted {
+  accepted: true;
+}
+
+export interface PasswordChanged {
+  changed: true;
+}
+
 export const WalletChallengeSchema = z.object({
   address: StellarAddressSchema,
 });
@@ -673,6 +703,15 @@ export const CreateWebhookSchema = z.object({
 });
 export type CreateWebhookInput = z.infer<typeof CreateWebhookSchema>;
 
+export const UpdateWebhookSchema = z
+  .object({
+    url: z.string().url().max(500).optional(),
+    events: z.array(WebhookEventSchema).min(1).optional(),
+    active: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, "at least one field must be provided");
+export type UpdateWebhookInput = z.infer<typeof UpdateWebhookSchema>;
+
 export const CreateApiKeySchema = z.object({
   name: z.string().min(1).max(60),
   merchantId: z.string().optional(),
@@ -700,6 +739,7 @@ export interface PaymentRecord {
   amount: string;
   fee: string;
   net: string;
+  feeDrift: boolean;
   refunded: string;
   status: PaymentStatus;
   memo: string | null;
@@ -707,6 +747,11 @@ export interface PaymentRecord {
   contractPaymentId: string | null;
   createdAt: string;
   settledAt: string | null;
+}
+
+export interface EffectiveFeeRate {
+  feeBps: number;
+  source: "fee_manager" | "database_fallback";
 }
 
 export interface InvoiceRecord {

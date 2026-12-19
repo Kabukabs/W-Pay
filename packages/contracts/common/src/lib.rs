@@ -114,6 +114,7 @@ pub struct Merchant {
     pub owner: Address,
     pub settlement: Address,
     pub name: String,
+    /// Legacy registry metadata; all payment fee splits use FeeManager.
     pub fee_bps: u32,
     pub status: MerchantStatus,
     pub created_at: u64,

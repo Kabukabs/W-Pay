@@ -346,6 +346,8 @@ export const scv = {
   symbol: (value: string): xdr.ScVal => nativeToScVal(value, { type: "symbol" }),
   string: (value: string): xdr.ScVal => nativeToScVal(value, { type: "string" }),
   bool: (value: boolean): xdr.ScVal => nativeToScVal(value),
+  optionU32: (value: number | null): xdr.ScVal =>
+    value === null ? xdr.ScVal.scvVoid() : nativeToScVal(value, { type: "u32" }),
   bytes32: (hex: string): xdr.ScVal => {
     const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
     if (!/^[0-9a-fA-F]{64}$/.test(clean)) throw new Error("bytes32 must be 32 hex-encoded bytes");

@@ -34,6 +34,22 @@ describe("LoginThrottle", () => {
     await expect(limiter.record("person@example.com")).resolves.toMatchObject({ locked: false });
   });
 
+  it("limits account actions independently without storing plaintext identifiers", async () => {
+    const store = new MemoryRateLimitStore();
+    const limiter = new LoginThrottle({}, { maxAttempts: 1, windowMs: 60_000, store });
+
+    await expect(limiter.recordAction("password-reset", "Person@example.com")).resolves.toMatchObject({
+      locked: false,
+    });
+    await expect(limiter.recordAction("password-reset", "person@example.com")).resolves.toMatchObject({
+      locked: true,
+    });
+    await expect(limiter.recordAction("email-verification", "person@example.com")).resolves.toMatchObject({
+      locked: false,
+    });
+    expect(store.size()).toBe(2);
+  });
+
   it("releases the lock once the window expires", async () => {
     const limiter = throttle(1, 20);
     await limiter.record("person@example.com");

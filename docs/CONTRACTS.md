@@ -158,6 +158,12 @@ any computed fee above the configured cap and any `fee > amount`. Zero amounts
 cannot be split (error, not panic). Arithmetic uses checked operations so
 overflow returns an error rather than trapping.
 
+`FeeManager` is the authoritative source for the default and per-merchant rate.
+The `fee_bps` field and `set_fee_bps` entry point on `MerchantRegistry` are
+legacy registration metadata only; payment and subscription contracts do not
+consult them. API quotes read the effective rate from `FeeManager`, and admin
+rate changes are submitted through audited transaction-intent endpoints.
+
 Examples verified in tests: 200 bps of 10,000 → 200 fee / 9,800 net; 250 bps of
 10,000 → 250 / 9,750.
 

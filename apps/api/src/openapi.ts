@@ -122,6 +122,7 @@ const PAYMENT_RECORD = object(
     amount: STRING_I128,
     fee: STRING_I128,
     net: STRING_I128,
+    feeDrift: { type: "boolean" },
     refunded: STRING_I128,
     status: { type: "string", enum: ["PENDING", "SETTLED", "PARTIALLY_REFUNDED", "REFUNDED", "FAILED"] },
     memo: NULLABLE_STRING,
@@ -130,7 +131,7 @@ const PAYMENT_RECORD = object(
     createdAt: TIMESTAMP,
     settledAt: NULLABLE_TIMESTAMP,
   },
-  ["id", "merchantId", "payerAddress", "token", "amount", "fee", "net", "refunded", "status", "memo", "txHash", "contractPaymentId", "createdAt", "settledAt"],
+  ["id", "merchantId", "payerAddress", "token", "amount", "fee", "net", "feeDrift", "refunded", "status", "memo", "txHash", "contractPaymentId", "createdAt", "settledAt"],
 );
 
 const INVOICE_RECORD = object(
@@ -227,6 +228,14 @@ const MERCHANT_RECORD = object(
   ["id", "registryId", "name", "ownerAddress", "settlementAddress", "feeBps", "status", "website", "description", "createdAt"],
 );
 
+const EFFECTIVE_FEE_RATE = object(
+  {
+    feeBps: { type: "integer", minimum: 0, maximum: 1000 },
+    source: { type: "string", enum: ["fee_manager", "database_fallback"] },
+  },
+  ["feeBps", "source"],
+);
+
 const ESCROW_RECORD = object(
   {
     id: { type: "string" },
@@ -311,8 +320,9 @@ const SESSION_USER = object(
     role: { type: "string", enum: ["USER", "MERCHANT", "OPERATOR", "ADMIN"] },
     stellarAddress: NULLABLE_STRING,
     displayName: NULLABLE_STRING,
+    emailVerified: { type: "boolean" },
   },
-  ["id", "email", "role", "stellarAddress", "displayName"],
+  ["id", "email", "role", "stellarAddress", "displayName", "emailVerified"],
 );
 
 const AUTH_SESSION = object(
@@ -381,6 +391,16 @@ const WEBHOOK_ENDPOINT_CREATED = object(
     secret: { type: "string", description: "Signing secret returned once at creation time" },
   },
   ["id", "merchantId", "url", "events", "active", "createdAt", "secret"],
+);
+
+const WEBHOOK_SECRET_ROTATION = object(
+  {
+    id: { type: "string" },
+    merchantId: { type: "string" },
+    secret: { type: "string", description: "New signing secret returned once" },
+    previousSecretExpiresAt: TIMESTAMP,
+  },
+  ["id", "merchantId", "secret", "previousSecretExpiresAt"],
 );
 
 const WEBHOOK_DELIVERY = object(
@@ -585,11 +605,33 @@ const INDEXER_CONSISTENCY = object(
         paidInvoicesWithoutPayment: { type: "integer" },
         executedWindowsWithoutTx: { type: "integer" },
         unknownEvents: { type: "integer" },
+        feeDriftPayments: { type: "integer" },
       },
-      ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents"],
+      ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents", "feeDriftPayments"],
+    ),
+    feeDriftPayments: object(
+      {
+        count: { type: "integer" },
+        items: array(
+          object(
+            {
+              id: { type: "string" },
+              merchantId: { type: "string" },
+              contractPaymentId: NULLABLE_STRING,
+              txHash: NULLABLE_STRING,
+              amount: STRING_I128,
+              quotedFee: { type: "string" },
+              settledFee: STRING_I128,
+              settledNet: STRING_I128,
+            },
+            ["id", "merchantId", "contractPaymentId", "txHash", "amount", "quotedFee", "settledFee", "settledNet"],
+          ),
+        ),
+      },
+      ["count", "items"],
     ),
   },
-  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants"],
+  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants", "feeDriftPayments"],
 );
 
 const HEALTH_INDEXER = object(
@@ -946,6 +988,32 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["email", "password"],
   ),
+  RequestPasswordResetInput: object(
+    { email: { type: "string", format: "email", maxLength: 320 } },
+    ["email"],
+  ),
+  RequestEmailVerificationInput: object(
+    { email: { type: "string", format: "email", maxLength: 320 } },
+    ["email"],
+  ),
+  VerifyEmailInput: object(
+    { token: { type: "string", minLength: 32, maxLength: 128 } },
+    ["token"],
+  ),
+  ResetPasswordInput: object(
+    {
+      token: { type: "string", minLength: 32, maxLength: 128 },
+      newPassword: { type: "string", minLength: 10, maxLength: 128 },
+    },
+    ["token", "newPassword"],
+  ),
+  ChangePasswordInput: object(
+    {
+      currentPassword: { type: "string", minLength: 10, maxLength: 128 },
+      newPassword: { type: "string", minLength: 10, maxLength: 128 },
+    },
+    ["currentPassword", "newPassword"],
+  ),
   WalletChallengeInput: object({ address: ADDRESS }, ["address"]),
   WalletVerifyInput: object(
     {
@@ -960,7 +1028,13 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
       name: { type: "string", minLength: 1, maxLength: 64 },
       ownerAddress: ADDRESS,
       settlementAddress: ADDRESS,
-      feeBps: { type: "integer", minimum: 0, maximum: 1000, default: 250 },
+      feeBps: {
+        type: "integer",
+        minimum: 0,
+        maximum: 1000,
+        default: 250,
+        description: "Legacy fallback only; registered merchants use FeeManager.",
+      },
       website: { type: "string", format: "uri", maxLength: 200 },
       description: { type: "string", maxLength: 500 },
     },
@@ -972,6 +1046,15 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     website: { type: "string", format: "uri", maxLength: 200, nullable: true },
     description: { type: "string", maxLength: 500, nullable: true },
   }),
+  EffectiveFeeRate: EFFECTIVE_FEE_RATE,
+  FeeBpsInput: object(
+    { feeBps: { type: "integer", minimum: 0, maximum: 1000 } },
+    ["feeBps"],
+  ),
+  MerchantFeeOverrideInput: object(
+    { feeBps: { type: "integer", minimum: 0, maximum: 1000, nullable: true } },
+    ["feeBps"],
+  ),
   UpdateMerchantSettlementInput: object({ settlementAddress: ADDRESS }, ["settlementAddress"]),
   CreatePaymentInput: object(
     {
@@ -1101,6 +1184,22 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["merchantId", "url", "events"],
   ),
+  UpdateWebhookInput: object(
+    {
+      url: { type: "string", format: "uri", maxLength: 500 },
+      events: array({
+        type: "string",
+        enum: [
+          "payment.settled", "payment.refunded", "invoice.paid", "invoice.expired",
+          "escrow.released", "escrow.disputed", "refund.requested", "refund.approved",
+          "subscription.charged", "merchant.status_changed",
+        ],
+        minItems: 1,
+      }),
+      active: { type: "boolean" },
+    },
+    [],
+  ),
   CreateApiKeyInput: object(
     {
       name: { type: "string", minLength: 1, maxLength: 60 },
@@ -1170,6 +1269,12 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   AuthSession: AUTH_SESSION,
   SessionUser: SESSION_USER,
   AuthUser: AUTH_USER,
+  AccountActionAccepted: object(
+    { accepted: { type: "boolean", enum: [true] } },
+    ["accepted"],
+  ),
+  EmailVerified: object({ verified: { type: "boolean", enum: [true] } }, ["verified"]),
+  PasswordChanged: object({ changed: { type: "boolean", enum: [true] } }, ["changed"]),
   CsrfTokenResponse: object({ csrfToken: { type: "string" } }, ["csrfToken"]),
   WalletChallengeResponse: object(
     {
@@ -1224,6 +1329,7 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   NotificationPage: pageOf("NotificationRecord"),
   WebhookEndpoint: WEBHOOK_ENDPOINT,
   WebhookEndpointCreated: WEBHOOK_ENDPOINT_CREATED,
+  WebhookSecretRotation: WEBHOOK_SECRET_ROTATION,
   WebhookEndpointPage: pageOf("WebhookEndpoint"),
   WebhookDelivery: WEBHOOK_DELIVERY,
   WebhookDeliveryPage: pageOf("WebhookDelivery"),
@@ -1297,7 +1403,7 @@ export interface OpenApiRouteOptions {
   public?: boolean;
   roles?: UserRole[];
   body?: string;
-  status?: 200 | 201;
+  status?: 200 | 201 | 202;
   response?: SchemaLike;
   responseDescription?: string;
   query?: OpenApiQueryParam[];

@@ -8,12 +8,17 @@ import {
 } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
 import { backoffDelayMs, signWebhook } from "@wpay/shared";
+import type { CreateWebhookInput, UpdateWebhookInput, WebhookEvent } from "@wpay/types";
 import type { CreateWebhookInput, WebhookEvent } from "@wpay/types";
 import { createWebhookDeliveries } from "@wpay/database";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
 import { requireMerchantAccess, type AuthUser } from "../common";
+import {
+  WebhookSecretsService,
+  type WebhookSecretConfig,
+} from "./webhook-secrets";
 import {
   allowPrivateWebhookTargets,
   assertSafeWebhookUrl,
@@ -54,10 +59,11 @@ function serializeDelivery(row: DeliveryRow) {
 }
 
 /** Validated delivery settings; defaults match ServerEnvSchema. */
-export interface WebhookDeliveryConfig {
+export interface WebhookDeliveryConfig extends WebhookSecretConfig {
   NODE_ENV?: string;
   WEBHOOK_MAX_ATTEMPTS?: number;
   WEBHOOK_TIMEOUT_MS?: number;
+  WEBHOOK_SECRET_ROTATION_GRACE_HOURS?: number;
 }
 
 @Injectable()
@@ -68,7 +74,9 @@ export class WebhooksService implements OnModuleInit {
   private readonly audit: AuditService;
   readonly maxAttempts: number;
   readonly timeoutMs: number;
+  readonly rotationGraceHours: number;
   private readonly resolver?: HostResolver;
+  private readonly secrets: WebhookSecretsService;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -81,11 +89,18 @@ export class WebhooksService implements OnModuleInit {
     const env = config.env as WebhookDeliveryConfig;
     this.maxAttempts = env.WEBHOOK_MAX_ATTEMPTS ?? 6;
     this.timeoutMs = env.WEBHOOK_TIMEOUT_MS ?? 5_000;
+    this.rotationGraceHours = env.WEBHOOK_SECRET_ROTATION_GRACE_HOURS ?? 24;
     this.resolver = resolver;
+    this.secrets = new WebhookSecretsService(env);
   }
 
-  onModuleInit(): void {
-    if (this.config.env.NODE_ENV === "test" || process.env.WEBHOOK_WORKER === "off") return;
+  async onModuleInit(): Promise<void> {
+    if (this.config.env.NODE_ENV === "test") return;
+    if (this.secrets.hasActiveKey()) await this.backfillSecrets();
+    else if (await this.prisma.webhookEndpoint.findFirst({ select: { id: true } })) {
+      throw new Error("configure WEBHOOK_SECRET_ENCRYPTION_KEY before loading webhook endpoints");
+    }
+    if (process.env.WEBHOOK_WORKER === "off") return;
     // Delivery worker runs in-process; in a multi-replica deployment the DB
     // rows are locked per attempt with a conditional update so only one worker
     // claims a delivery.
@@ -104,14 +119,21 @@ export class WebhooksService implements OnModuleInit {
       resolver: this.resolver,
     });
     const secret = `${SECRET_PREFIX}${randomBytes(24).toString("hex")}`;
+    const encryptedSecret = this.secrets.encrypt(secret);
     const row = await this.prisma.webhookEndpoint.create({
       data: {
         merchantId: merchant.id,
         url: input.url,
-        secret,
+        secret: null,
+        ...encryptedSecret,
         events: input.events,
         active: true,
       },
+    });
+    await this.audit.record(user, "webhook.created", "WebhookEndpoint", row.id, {
+      merchantId: row.merchantId,
+      url: row.url,
+      events: row.events,
     });
     // The secret is returned exactly once.
     return {
@@ -130,7 +152,7 @@ export class WebhooksService implements OnModuleInit {
     if (!merchant) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, merchant);
     const rows = await this.prisma.webhookEndpoint.findMany({
-      where: { merchantId },
+      where: { merchantId, deletedAt: null },
       orderBy: { createdAt: "desc" },
     });
     return {
@@ -146,6 +168,93 @@ export class WebhooksService implements OnModuleInit {
     };
   }
 
+  async update(user: AuthUser, id: string, input: UpdateWebhookInput) {
+    const endpoint = await this.prisma.webhookEndpoint.findUnique({
+      where: { id },
+      include: { merchant: true },
+    });
+    if (!endpoint || endpoint.deletedAt) throw new NotFoundException("webhook not found");
+    requireMerchantAccess(user, endpoint.merchant);
+    if (input.url !== undefined) {
+      await assertSafeWebhookUrl(input.url, {
+        requireHttps: this.config.env.NODE_ENV === "production",
+        resolver: this.resolver,
+      });
+    }
+
+    const data = {
+      ...(input.url !== undefined ? { url: input.url } : {}),
+      ...(input.events !== undefined ? { events: input.events } : {}),
+      ...(input.active !== undefined ? { active: input.active } : {}),
+    };
+    const updated = await this.prisma.webhookEndpoint.update({
+      where: { id },
+      data,
+    });
+    await this.audit.record(user, "webhook.updated", "WebhookEndpoint", id, {
+      merchantId: endpoint.merchantId,
+      changedFields: Object.keys(data),
+      active: updated.active,
+    });
+    return {
+      id: updated.id,
+      merchantId: updated.merchantId,
+      url: updated.url,
+      events: updated.events,
+      active: updated.active,
+      createdAt: updated.createdAt.toISOString(),
+    };
+  }
+
+  async rotateSecret(user: AuthUser, id: string) {
+    const endpoint = await this.prisma.webhookEndpoint.findUnique({
+      where: { id },
+      include: { merchant: true },
+    });
+    if (!endpoint || endpoint.deletedAt) throw new NotFoundException("webhook not found");
+    requireMerchantAccess(user, endpoint.merchant);
+
+    const currentSecret = await this.currentSecret(endpoint);
+    const fresh = await this.prisma.webhookEndpoint.findUnique({ where: { id } });
+    if (!fresh) throw new NotFoundException("webhook not found");
+    const secret = `${SECRET_PREFIX}${randomBytes(24).toString("hex")}`;
+    const encryptedSecret = this.secrets.encrypt(secret);
+    const encryptedPrevious = this.secrets.encrypt(currentSecret);
+    const previousSecretExpiresAt = new Date(
+      Date.now() + this.rotationGraceHours * 60 * 60 * 1_000,
+    );
+    const changed = await this.prisma.webhookEndpoint.updateMany({
+      where: {
+        id,
+        deletedAt: null,
+        secretCiphertext: fresh.secretCiphertext,
+        secretKeyVersion: fresh.secretKeyVersion,
+      },
+      data: {
+        secret: null,
+        ...encryptedSecret,
+        previousSecretCiphertext: encryptedPrevious.secretCiphertext,
+        previousSecretIv: encryptedPrevious.secretIv,
+        previousSecretTag: encryptedPrevious.secretTag,
+        previousSecretKeyVersion: encryptedPrevious.secretKeyVersion,
+        previousSecretExpiresAt,
+      },
+    });
+    if (changed.count === 0) {
+      throw new ConflictException("webhook secret changed concurrently; retry rotation");
+    }
+    await this.audit.record(user, "webhook.secret.rotated", "WebhookEndpoint", id, {
+      merchantId: endpoint.merchantId,
+      previousSecretExpiresAt: previousSecretExpiresAt.toISOString(),
+    });
+    return {
+      id,
+      merchantId: endpoint.merchantId,
+      secret,
+      previousSecretExpiresAt: previousSecretExpiresAt.toISOString(),
+    };
+  }
+
   async remove(user: AuthUser, id: string): Promise<void> {
     const row = await this.prisma.webhookEndpoint.findUnique({
       where: { id },
@@ -153,7 +262,19 @@ export class WebhooksService implements OnModuleInit {
     });
     if (!row) throw new NotFoundException("webhook not found");
     requireMerchantAccess(user, row.merchant);
-    await this.prisma.webhookEndpoint.delete({ where: { id } });
+    if (row.deletedAt) return;
+    const removedAt = new Date();
+    const removed = await this.prisma.webhookEndpoint.updateMany({
+      where: { id, deletedAt: null },
+      data: { active: false, deletedAt: removedAt },
+    });
+    if (removed.count > 0) {
+      await this.audit.record(user, "webhook.deleted", "WebhookEndpoint", id, {
+        merchantId: row.merchantId,
+        deletedAt: removedAt.toISOString(),
+        deliveryHistoryRetained: true,
+      });
+    }
   }
 
   async deliveries(user: AuthUser, endpointId: string) {
@@ -181,6 +302,9 @@ export class WebhooksService implements OnModuleInit {
     });
     if (!delivery) throw new NotFoundException("delivery not found");
     requireMerchantAccess(user, delivery.endpoint.merchant);
+    if (!delivery.endpoint.active || delivery.endpoint.deletedAt) {
+      throw new ConflictException("cannot retry a delivery for an inactive webhook endpoint");
+    }
     const previous = {
       status: delivery.status,
       attempts: delivery.attempts,
@@ -239,6 +363,24 @@ export class WebhooksService implements OnModuleInit {
     payload: Record<string, unknown>,
     dedupeKey: string,
   ): Promise<void> {
+    try {
+      const endpoints = await this.prisma.webhookEndpoint.findMany({
+        where: { merchantId, active: true, deletedAt: null, events: { has: event } },
+      });
+      if (endpoints.length === 0) return;
+      await this.prisma.webhookDelivery.createMany({
+        data: endpoints.map((endpoint) => ({
+          endpointId: endpoint.id,
+          event,
+          payload: payload as object,
+          status: "PENDING",
+          attempts: 0,
+          nextAttemptAt: new Date(),
+        })),
+      });
+    } catch (error) {
+      this.logger.warn(`failed to enqueue ${event}: ${String(error)}`);
+    }
     await createWebhookDeliveries(this.prisma, {
       merchantId,
       event,
@@ -254,7 +396,11 @@ export class WebhooksService implements OnModuleInit {
     let delivered = 0;
     try {
       const deliveries = await this.prisma.webhookDelivery.findMany({
-        where: { status: "PENDING", nextAttemptAt: { lte: new Date() } },
+        where: {
+          status: "PENDING",
+          nextAttemptAt: { lte: new Date() },
+          endpoint: { is: { active: true, deletedAt: null } },
+        },
         include: { endpoint: true },
         orderBy: { nextAttemptAt: "asc" },
         take: limit,
@@ -284,6 +430,7 @@ export class WebhooksService implements OnModuleInit {
       include: { endpoint: true },
     });
     if (!delivery) return false;
+    if (!delivery.endpoint.active || delivery.endpoint.deletedAt) return false;
 
     const body = JSON.stringify({
       id: delivery.id,
@@ -291,7 +438,7 @@ export class WebhooksService implements OnModuleInit {
       createdAt: new Date().toISOString(),
       data: delivery.payload,
     });
-    const headers = await signWebhook(body, delivery.endpoint.secret);
+    const headers = await signWebhook(body, await this.signingSecrets(delivery.endpoint));
     let status: number | undefined;
     let error: string | undefined;
 
@@ -352,5 +499,112 @@ export class WebhooksService implements OnModuleInit {
       },
     });
     return false;
+  }
+
+  private async backfillSecrets(): Promise<void> {
+    let cursor: string | undefined;
+    while (true) {
+      const rows = await this.prisma.webhookEndpoint.findMany({
+        orderBy: { id: "asc" },
+        take: 100,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      if (rows.length === 0) return;
+      for (const row of rows) await this.signingSecrets(row);
+      cursor = rows[rows.length - 1]!.id;
+      if (rows.length < 100) return;
+    }
+  }
+
+  private async currentSecret(endpoint: {
+    id: string;
+    secret: string | null;
+    secretCiphertext: string | null;
+    secretIv: string | null;
+    secretTag: string | null;
+    secretKeyVersion: string | null;
+    previousSecretCiphertext: string | null;
+    previousSecretIv: string | null;
+    previousSecretTag: string | null;
+    previousSecretKeyVersion: string | null;
+    previousSecretExpiresAt: Date | null;
+  }): Promise<string> {
+    if (endpoint.secret) {
+      const plaintext = endpoint.secret;
+      await this.prisma.webhookEndpoint.update({
+        where: { id: endpoint.id },
+        data: { secret: null, ...this.secrets.encrypt(plaintext) },
+      });
+      return plaintext;
+    }
+    return this.secrets.decrypt(endpoint);
+  }
+
+  private async signingSecrets(endpoint: {
+    id: string;
+    secret: string | null;
+    secretCiphertext: string | null;
+    secretIv: string | null;
+    secretTag: string | null;
+    secretKeyVersion: string | null;
+    previousSecretCiphertext: string | null;
+    previousSecretIv: string | null;
+    previousSecretTag: string | null;
+    previousSecretKeyVersion: string | null;
+    previousSecretExpiresAt: Date | null;
+  }): Promise<string[]> {
+    const current = endpoint.secret
+      ? endpoint.secret
+      : this.secrets.decrypt(endpoint);
+    const currentNeedsEncryption =
+      endpoint.secret !== null ||
+      endpoint.secretKeyVersion !== this.secrets.activeVersion;
+    const previousIsValid =
+      endpoint.previousSecretExpiresAt != null &&
+      endpoint.previousSecretExpiresAt.getTime() > Date.now() &&
+      endpoint.previousSecretCiphertext != null;
+    const previous = previousIsValid
+      ? this.secrets.decrypt({
+          secretCiphertext: endpoint.previousSecretCiphertext,
+          secretIv: endpoint.previousSecretIv,
+          secretTag: endpoint.previousSecretTag,
+          secretKeyVersion: endpoint.previousSecretKeyVersion,
+        })
+      : null;
+    const previousNeedsEncryption =
+      previousIsValid &&
+      endpoint.previousSecretKeyVersion !== this.secrets.activeVersion;
+
+    const expiredPrevious =
+      (endpoint.previousSecretCiphertext != null || endpoint.previousSecretExpiresAt != null) &&
+      !previousIsValid;
+    if (currentNeedsEncryption || previousNeedsEncryption || expiredPrevious) {
+      const currentEncrypted = currentNeedsEncryption ? this.secrets.encrypt(current) : null;
+      const previousEncrypted =
+        previous !== null && previousNeedsEncryption ? this.secrets.encrypt(previous) : null;
+      await this.prisma.webhookEndpoint.update({
+        where: { id: endpoint.id },
+        data: {
+          ...(currentEncrypted ? { secret: null, ...currentEncrypted } : {}),
+          ...(previousEncrypted
+            ? {
+                previousSecretCiphertext: previousEncrypted.secretCiphertext,
+                previousSecretIv: previousEncrypted.secretIv,
+                previousSecretTag: previousEncrypted.secretTag,
+                previousSecretKeyVersion: previousEncrypted.secretKeyVersion,
+              }
+            : !previousIsValid
+              ? {
+                  previousSecretCiphertext: null,
+                  previousSecretIv: null,
+                  previousSecretTag: null,
+                  previousSecretKeyVersion: null,
+                  previousSecretExpiresAt: null,
+                }
+              : {}),
+        },
+      });
+    }
+    return previous ? [current, previous] : [current];
   }
 }

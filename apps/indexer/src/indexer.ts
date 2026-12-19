@@ -122,6 +122,20 @@ export interface ConsistencyReport {
     paidInvoicesWithoutPayment: number;
     executedWindowsWithoutTx: number;
     unknownEvents: number;
+    feeDriftPayments: number;
+  };
+  feeDriftPayments: {
+    count: number;
+    items: {
+      id: string;
+      merchantId: string;
+      contractPaymentId: string | null;
+      txHash: string | null;
+      amount: string;
+      quotedFee: string;
+      settledFee: string;
+      settledNet: string;
+    }[];
   };
 }
 
@@ -150,8 +164,9 @@ export function isDuplicateEventError(error: unknown): boolean {
  *
  * Each event is persisted and projected inside one transaction, so a crash can
  * never leave an event recorded without its domain update (or vice versa).
- * Idempotency comes from the unique (contractId, txHash, eventIndex) index: a
- * replay aborts that transaction and is counted as skipped.
+ * Idempotency comes from the unique (contractId, txHash, eventIndex) indexes
+ * on both the hot and archive tables. Event-scoped advisory locks serialize
+ * replay against archival, and archived identities are counted as skipped.
  */
 export class Indexer {
   private readonly server: Pick<ResilientRpcClient, "getEvents">;
@@ -395,9 +410,22 @@ export class Indexer {
       }
 
       const drafts: NotificationInput[] = [];
+      const eventLockKey = `${event.txHash}:${eventIndex}`;
       const webhookDrafts: WebhookDraft[] = [];
       try {
-        const didApply = await this.prisma.$transaction(async (tx) => {
+        const outcome = await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${contractId}), hashtext(${eventLockKey}))`;
+          const archived = await tx.indexedEventArchive.findUnique({
+            where: {
+              contractId_txHash_eventIndex: {
+                contractId,
+                txHash: event.txHash,
+                eventIndex,
+              },
+            },
+            select: { id: true },
+          });
+          if (archived) return { didApply: false, archived: true };
           await tx.indexedEvent.create({
             data: {
               contractId,
@@ -419,9 +447,9 @@ export class Indexer {
                 reason: malformed ? "event could not be decoded" : `projection planning failed: ${planError}`,
               },
             });
-            return false;
+            return { didApply: false, archived: false };
           }
-          if (!projection) return false;
+          if (!projection) return { didApply: false, archived: false };
           let rejection: string | null = null;
           const didApply = await applyProjection(
             tx,
@@ -447,8 +475,14 @@ export class Indexer {
           } else {
             for (const draft of webhookDrafts) await createWebhookDeliveries(tx, draft);
           }
-          return didApply;
+          return { didApply, archived: false };
         });
+        if (outcome.archived) {
+          skipped += 1;
+          lastLedger = Math.max(lastLedger, event.ledger);
+          continue;
+        }
+        const didApply = outcome.didApply;
         if (didApply) await this.emitNotifications(drafts);
         inserted += 1;
         if (didApply) {
@@ -696,11 +730,31 @@ export class Indexer {
     );
     const gapModel =
       "indexerGap" in this.prisma && this.prisma.indexerGap ? this.prisma.indexerGap : undefined;
-    const [checkpoints, byKind, range, failures, attempts, settledWithoutLink, paidWithoutPayment, executedWithoutTx, unresolvedGaps] =
+    const [
+      checkpoints,
+      activeByKind,
+      archivedByKind,
+      activeRange,
+      archivedRange,
+      failures,
+      attempts,
+      settledWithoutLink,
+      paidWithoutPayment,
+      executedWithoutTx,
+      feeDriftCount,
+      feeDriftRows,
+      unresolvedGaps,
+    ] =
       await Promise.all([
         this.prisma.indexerCheckpoint.findMany({ orderBy: { contractId: "asc" } }),
         this.prisma.indexedEvent.groupBy({ by: ["kind"], _count: { _all: true } }),
+        this.prisma.indexedEventArchive.groupBy({ by: ["kind"], _count: { _all: true } }),
         this.prisma.indexedEvent.aggregate({
+          _count: { _all: true },
+          _min: { ledger: true },
+          _max: { ledger: true },
+        }),
+        this.prisma.indexedEventArchive.aggregate({
           _count: { _all: true },
           _min: { ledger: true },
           _max: { ledger: true },
@@ -722,6 +776,22 @@ export class Indexer {
         }),
         this.prisma.invoice.count({ where: { status: "PAID", paymentId: null } }),
         this.prisma.settlementWindow.count({ where: { status: "EXECUTED", txHash: null } }),
+        this.prisma.payment.count({ where: { feeDrift: true } }),
+        this.prisma.payment.findMany({
+          where: { feeDrift: true },
+          orderBy: [{ settledAt: "desc" }, { id: "desc" }],
+          take: 20,
+          select: {
+            id: true,
+            merchantId: true,
+            contractPaymentId: true,
+            txHash: true,
+            amount: true,
+            quotedFee: true,
+            fee: true,
+            net: true,
+          },
+        }),
         gapModel
           ? gapModel.findMany({
               where: { resolvedAt: null },
@@ -731,7 +801,21 @@ export class Indexer {
           : Promise.resolve([]),
       ]);
 
-    const unknownEvents = byKind.find((row) => row.kind === "unknown")?._count._all ?? 0;
+    const byKindCounts = new Map<string, number>();
+    for (const row of [...activeByKind, ...archivedByKind]) {
+      byKindCounts.set(row.kind, (byKindCounts.get(row.kind) ?? 0) + row._count._all);
+    }
+    const byKind = [...byKindCounts].map(([kind, count]) => ({
+      kind,
+      _count: { _all: count },
+    }));
+    const oldestLedgers = [activeRange._min.ledger, archivedRange._min.ledger].filter(
+      (ledger): ledger is number => ledger !== null,
+    );
+    const latestLedgers = [activeRange._max.ledger, archivedRange._max.ledger].filter(
+      (ledger): ledger is number => ledger !== null,
+    );
+    const unknownEvents = byKindCounts.get("unknown") ?? 0;
     const checkpointById = new Map(checkpoints.map((row) => [row.contractId, row]));
     const contractIds = new Set([...configured.values(), ...checkpoints.map((row) => row.contractId)]);
     const contracts = [...contractIds].sort().map((contractId) => {
@@ -754,6 +838,7 @@ export class Indexer {
       paidInvoicesWithoutPayment: paidWithoutPayment,
       executedWindowsWithoutTx: executedWithoutTx,
       unknownEvents,
+      feeDriftPayments: feeDriftCount,
     };
     const stale = contracts.some((entry) => entry.configured && entry.stale);
     return {
@@ -762,13 +847,14 @@ export class Indexer {
         !stale &&
         failures.length === 0 &&
         unresolvedGaps.length === 0 &&
+        feeDriftCount === 0 &&
         Object.values(invariants).every((value) => value === 0),
       contracts,
       events: {
-        total: range._count._all,
+        total: activeRange._count._all + archivedRange._count._all,
         byKind: Object.fromEntries(byKind.map((row) => [row.kind, row._count._all])),
-        oldestLedger: range._min.ledger ?? null,
-        latestLedger: range._max.ledger ?? null,
+        oldestLedger: oldestLedgers.length > 0 ? Math.min(...oldestLedgers) : null,
+        latestLedger: latestLedgers.length > 0 ? Math.max(...latestLedgers) : null,
       },
       failures: {
         unresolved: failures.length,
@@ -789,6 +875,19 @@ export class Indexer {
         })),
       },
       invariants,
+      feeDriftPayments: {
+        count: feeDriftCount,
+        items: feeDriftRows.map((row) => ({
+          id: row.id,
+          merchantId: row.merchantId,
+          contractPaymentId: row.contractPaymentId?.toString() ?? null,
+          txHash: row.txHash,
+          amount: row.amount.toString(),
+          quotedFee: row.quotedFee?.toString() ?? "unknown",
+          settledFee: row.fee.toString(),
+          settledNet: row.net.toString(),
+        })),
+      },
     };
   }
 
@@ -798,9 +897,18 @@ export class Indexer {
       where: { id: merchantId },
       select: { registryId: true },
     });
-    const [indexedEvents, settledPayments, linkedPayments, pendingPayments] = await Promise.all([
+    const [liveIndexedEvents, archivedIndexedEvents, settledPayments, linkedPayments, pendingPayments] =
+      await Promise.all([
       merchant?.registryId
         ? this.prisma.indexedEvent.count({
+            where: {
+              kind: "payment",
+              payload: { path: ["data", "1"], equals: merchant.registryId.toString() },
+            },
+          })
+        : Promise.resolve(0),
+      merchant?.registryId
+        ? this.prisma.indexedEventArchive.count({
             where: {
               kind: "payment",
               payload: { path: ["data", "1"], equals: merchant.registryId.toString() },
@@ -812,8 +920,13 @@ export class Indexer {
         where: { merchantId, contractPaymentId: { not: null } },
       }),
       this.prisma.payment.count({ where: { merchantId, status: "PENDING" } }),
-    ]);
-    return { indexedEvents, settledPayments, linkedPayments, pendingPayments };
+      ]);
+    return {
+      indexedEvents: liveIndexedEvents + archivedIndexedEvents,
+      settledPayments,
+      linkedPayments,
+      pendingPayments,
+    };
   }
 }
 
@@ -938,6 +1051,12 @@ async function applyPaymentSettled(
   }
 
   const fee = p.fee ? BigInt(p.fee) : payment.fee;
+  const feeDrift =
+    (payment.quotedFee ?? payment.fee) !== fee || payment.net !== amount - fee;
+  payment = await tx.payment.update({
+    where: { id: payment.id },
+    data: {
+      status: "SETTLED",
   if (payment.status !== "SETTLED") {
     payment = await tx.payment.update({
       where: { id: payment.id },
@@ -966,6 +1085,14 @@ async function applyPaymentSettled(
       txHash: p.txHash,
       contractPaymentId: contractPaymentId.toString(),
       ledger: p.ledger,
+      contractPaymentId,
+      contractMerchantId: p.contractMerchantId
+        ? BigInt(p.contractMerchantId)
+        : payment.contractMerchantId,
+      feeDrift,
+      fee,
+      net: amount - fee,
+      settledAt: payment.settledAt ?? new Date(),
       amount: amount.toString(),
       fee: fee.toString(),
       net: payment.net.toString(),

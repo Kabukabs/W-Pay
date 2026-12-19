@@ -18,6 +18,7 @@ interface CheckpointRow {
 function fakePrisma(options: { failTransactionFor?: (contractId: string) => unknown } = {}) {
   const checkpoints = new Map<string, CheckpointRow>();
   const events: Record<string, unknown>[] = [];
+  const archivedEvents = new Map<string, { id: string }>();
   const failures: Record<string, unknown>[] = [];
   let failureId = 0;
 
@@ -98,6 +99,25 @@ function fakePrisma(options: { failTransactionFor?: (contractId: string) => unkn
     },
     $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
       const tx = {
+        $executeRaw: vi.fn(async () => 0),
+        indexedEventArchive: {
+          findUnique: vi.fn(
+            async ({
+              where,
+            }: {
+              where: {
+                contractId_txHash_eventIndex: {
+                  contractId: string;
+                  txHash: string;
+                  eventIndex: string;
+                };
+              };
+            }) => {
+              const { contractId, txHash, eventIndex } = where.contractId_txHash_eventIndex;
+              return archivedEvents.get(`${contractId}:${txHash}:${eventIndex}`) ?? null;
+            },
+          ),
+        },
         indexedEvent: {
           create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
             const forced = options.failTransactionFor?.(String(data.contractId));
@@ -125,7 +145,13 @@ function fakePrisma(options: { failTransactionFor?: (contractId: string) => unkn
     }),
   };
 
-  return { prisma: prisma as unknown as PrismaClient, checkpoints, events, failures };
+  return {
+    prisma: prisma as unknown as PrismaClient,
+    checkpoints,
+    events,
+    archivedEvents,
+    failures,
+  };
 }
 
 function unknownEvent(ledger: number, seed: string) {
@@ -151,6 +177,33 @@ function domainUniqueConflict(): Prisma.PrismaClientKnownRequestError {
 }
 
 describe("Indexer.runOnce contract isolation", () => {
+  it("skips archived event identities during historical replay", async () => {
+    const contract = contractId("C");
+    const db = fakePrisma();
+    const event = unknownEvent(120, "c");
+    db.archivedEvents.set(`${contract}:${event.txHash}:${event.id}`, { id: "archive_1" });
+    const getEvents = vi.fn(async () => ({
+      events: [event],
+      cursor: "archived-cursor",
+      latestLedger: 121,
+    }));
+    const indexer = new Indexer(db.prisma, {
+      rpcUrl: "http://127.0.0.1:1",
+      contracts: { paymentRouter: contract },
+      startLedger: 100,
+      batchSize: 10,
+      logger: () => undefined,
+    });
+    Object.assign(indexer as unknown as { server: unknown }, { server: { getEvents } });
+
+    const replay = await indexer.ingestContract("paymentRouter", contract);
+
+    expect(replay).toMatchObject({ inserted: 0, skipped: 1, failed: 0, lastLedger: 121 });
+    expect(db.events).toHaveLength(0);
+    expect(db.failures).toHaveLength(0);
+    expect(db.checkpoints.get(contract)).toMatchObject({ lastLedger: 121 });
+  });
+
   it("continues other contracts when one contract's RPC call fails and retries it next pass", async () => {
     const good = contractId("B");
     const bad = contractId("A");

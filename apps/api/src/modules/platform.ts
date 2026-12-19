@@ -907,6 +907,34 @@ export class PlatformService {
     await this.audit.record(user, "emergency.unpause_all", "EmergencyPause", null, {});
     return intent;
   }
+
+  async setDefaultFeeIntent(user: AuthUser, feeBps: number): Promise<TransactionIntent> {
+    const caller = requireStellarAddress(user);
+    const intent = await this.soroban.setDefaultFeeIntent(caller, feeBps);
+    if (!intent) throw new ServiceUnavailableException("FeeManager is not configured");
+    await this.audit.record(user, "fee.default.intent_created", "FeeManager", null, { feeBps });
+    return intent;
+  }
+
+  async setMerchantFeeIntent(
+    user: AuthUser,
+    merchantId: string,
+    feeBps: number | null,
+  ): Promise<TransactionIntent> {
+    const merchant = await this.prisma.merchant.findUnique({ where: { id: merchantId } });
+    if (!merchant) throw new NotFoundException("merchant not found");
+    const caller = requireStellarAddress(user);
+    const intent = await this.soroban.setMerchantFeeIntent(
+      caller,
+      merchant.ownerAddress,
+      feeBps,
+    );
+    if (!intent) throw new ServiceUnavailableException("FeeManager is not configured");
+    await this.audit.record(user, "fee.merchant.intent_created", "Merchant", merchantId, {
+      feeBps,
+    });
+    return intent;
+  }
 }
 
 const ApiKeySchema = z.object({
@@ -1099,6 +1127,14 @@ const IndexerReplaySchema = z.object({
   maxPages: z.coerce.number().int().min(1).max(50).default(10),
 });
 
+const FeeBpsSchema = z.object({
+  feeBps: z.number().int().min(0).max(1_000),
+});
+
+const MerchantFeeOverrideSchema = z.object({
+  feeBps: z.number().int().min(0).max(1_000).nullable(),
+});
+
 @ApiTags("admin")
 @Controller("admin")
 export class AdminController {
@@ -1143,6 +1179,29 @@ export class AdminController {
     return this.platform.unpauseAll(user);
   }
 
+  @ApiRoute({"summary":"Build an intent to update the default platform fee","description":"The signed FeeManager transaction is authoritative; this request is audited.","roles":["ADMIN"],"body":"FeeBpsInput","status":201,"response":"TransactionIntent","errors":[400,503]})
+  @Roles("ADMIN")
+  @Post("fees/default-intent")
+  setDefaultFee(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodPipe(FeeBpsSchema)) body: z.infer<typeof FeeBpsSchema>,
+  ) {
+    return this.platform.setDefaultFeeIntent(user, body.feeBps);
+  }
+
+  @ApiRoute({"summary":"Build an intent to set or clear a merchant fee override","description":"Pass null to clear the override and use the FeeManager default. The signed transaction request is audited.","roles":["ADMIN"],"params":[{"name":"id","description":"Merchant identifier"}],"body":"MerchantFeeOverrideInput","status":201,"response":"TransactionIntent","errors":[400,404,503]})
+  @Roles("ADMIN")
+  @Post("fees/merchants/:id/intent")
+  setMerchantFee(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body(new ZodPipe(MerchantFeeOverrideSchema))
+    body: z.infer<typeof MerchantFeeOverrideSchema>,
+  ) {
+    return this.platform.setMerchantFeeIntent(user, id, body.feeBps);
+  }
+
+  @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage"})
   @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage","errors":[400]})
   @Roles("OPERATOR" as UserRole)
   @Get("audit-logs")

@@ -84,6 +84,7 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
       stellarAddress: null,
       displayName: "Alice",
       passwordHash: "hash",
+      emailVerifiedAt: new Date(),
     };
 
     const initialToken = "initial-refresh-token";
@@ -182,10 +183,15 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
       env: {
         JWT_EXPIRES_IN: "15m",
         JWT_REFRESH_TTL_DAYS: 7,
+        EMAIL_VERIFICATION_REQUIRED: false,
       },
     };
     const audit = {
       record: vi.fn(async () => {}),
+    };
+    const email = {
+      sendVerification: vi.fn(async () => {}),
+      sendPasswordReset: vi.fn(async () => {}),
     };
 
     const service = new AuthService(
@@ -193,6 +199,7 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
       jwt as never,
       config as never,
       audit as never,
+      email as never,
     );
 
     return { service, initialToken, rows };
@@ -218,6 +225,14 @@ describe("AuthService.refresh concurrency & reuse detection (#119)", () => {
     const followUp = await service.refresh(winnerToken);
     expect(followUp.refreshToken).toBeTruthy();
     expect(followUp.refreshToken).not.toBe(winnerToken);
+  });
+
+  it("rejects an expired token even while its database row remains", async () => {
+    const { service, initialToken, rows } = makeHarness();
+    rows.get(hash(initialToken))!.expiresAt = new Date(Date.now() - 1);
+
+    await expect(service.refresh(initialToken)).rejects.toThrow(/refresh token expired/i);
+    expect(rows.size).toBe(1);
   });
 
   it("revokes the entire family when an old token is replayed after the grace window", async () => {

@@ -22,6 +22,7 @@ const MERCHANT = {
   id: "m_1",
   ownerUserId: "u_1",
   registryId: 7n,
+  ownerAddress: PAYER,
   feeBps: 250,
   name: "Acme",
   website: null,
@@ -82,6 +83,7 @@ function build(overrides: {
   const soroban = {
     configured: true,
     has: vi.fn(() => true),
+    effectiveFeeBps: vi.fn(async () => 250),
     gateway: { awaitTransaction: vi.fn() },
     verifyPaymentTransaction: vi.fn(),
     ...overrides.soroban,

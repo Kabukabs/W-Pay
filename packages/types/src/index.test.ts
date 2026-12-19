@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AmountSchema,
+  ChangePasswordSchema,
   CreateApiKeySchema,
   CreateEscrowSchema,
   CreateInvoiceSchema,
@@ -20,6 +21,9 @@ import {
   PayInvoiceIntentSchema,
   PositiveAmountSchema,
   RegisterSchema,
+  RequestEmailVerificationSchema,
+  RequestPasswordResetSchema,
+  ResetPasswordSchema,
   RequestRefundSchema,
   SETTLEMENT_MAX_ENTRIES,
   SETTLEMENT_MAX_PERIOD_SECS,
@@ -32,6 +36,7 @@ import {
   TxHashSchema,
   UpdateMerchantSchema,
   UpdatePaymentLinkSchema,
+  VerifyEmailSchema,
   WalletChallengeSchema,
   WebhookEventSchema,
 } from "./index";
@@ -92,6 +97,33 @@ describe("auth and merchant schemas", () => {
     ).toBe("Owner");
     expect(
       RegisterSchema.safeParse({ email: "owner@example.com", password: "short" }).success,
+    ).toBe(false);
+  });
+
+  it("validates account recovery tokens and distinct password changes", () => {
+    const token = "t".repeat(43);
+    expect(RequestPasswordResetSchema.parse({ email: "owner@example.com" }).email).toBe(
+      "owner@example.com",
+    );
+    expect(RequestEmailVerificationSchema.parse({ email: "owner@example.com" }).email).toBe(
+      "owner@example.com",
+    );
+    expect(VerifyEmailSchema.safeParse({ token }).success).toBe(true);
+    expect(VerifyEmailSchema.safeParse({ token: "short" }).success).toBe(false);
+    expect(ResetPasswordSchema.safeParse({ token, newPassword: "long-enough-password" }).success).toBe(
+      true,
+    );
+    expect(
+      ChangePasswordSchema.safeParse({
+        currentPassword: "old-correct-password",
+        newPassword: "new-correct-password",
+      }).success,
+    ).toBe(true);
+    expect(
+      ChangePasswordSchema.safeParse({
+        currentPassword: "same-correct-password",
+        newPassword: "same-correct-password",
+      }).success,
     ).toBe(false);
   });
 

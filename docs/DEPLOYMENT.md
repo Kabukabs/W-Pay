@@ -19,6 +19,9 @@ performed**, and the production steps below have not been executed.
 - [ ] `WEB_PUBLIC_URL` and `API_PUBLIC_URL` are real public **HTTPS** origins
       (no placeholders). Production refuses to boot otherwise.
 - [ ] `JWT_SECRET` is 32+ random characters and not a template value.
+- [ ] `WEBHOOK_SECRET_ENCRYPTION_KEY` is a secret-manager value containing 32
+      random bytes as 64 hex characters, with a unique
+      `WEBHOOK_SECRET_KEY_VERSION`; production refuses to boot without it.
 - [ ] `REDIS_URL` points at a reachable Redis (required in production unless
       `ALLOW_IN_MEMORY_RATE_LIMIT=1` is deliberately set).
 - [ ] `TRUST_PROXY` matches the proxy/ingress hop count (defaults to `1`) so
@@ -152,7 +155,7 @@ pnpm db:migrate     # prisma migrate deploy
 
 Run migrations before rolling pods. Take a backup first; a failed migration is
 not automatically reversible. Seed only the first time. The repository currently
-has 13 migrations: `0008_settlement_automation` adds settlement batch/entry
+has 14 migrations: `0008_settlement_automation` adds settlement batch/entry
 columns and indexes, `0009_payment_links` adds payment links plus the nullable
 `Invoice.paymentLinkId` link, `0010_notification_events` adds notification
 event metadata, the dedupe key and inbox indexes (`type`, `entityType`,
@@ -161,9 +164,16 @@ event metadata, the dedupe key and inbox indexes (`type`, `entityType`,
 `SettlementWindow.terminalAt` and a retry index, and
 `20261218000000_settlement_terminal_and_indexer_gap` adds
 `SettlementWindow.autoRetryable` plus the `IndexerGap` table. These migrations
-are additive. The hosted Vercel/Neon deployment was last migrated at 7, so all
-six post-0007 migrations are pending; run `pnpm db:migrate` against Neon before
-deploying the API code that uses them.
+and `20261219000000_webhook_secret_encryption` (which adds versioned encrypted
+secret fields and soft-delete metadata) are additive. The hosted Vercel/Neon
+deployment was last migrated at 7, so all seven post-0007 migrations are
+pending; run `pnpm db:migrate` against Neon before deploying the API code that
+uses them. The API encrypts legacy webhook secrets and clears their plaintext
+values in bounded startup batches. For this migration, configure the active key
+first, pause webhook writes/workers on the old API version, apply the migration,
+then deploy the new version and wait for startup backfill to finish before
+resuming workers. Verify no legacy plaintext remains with
+`SELECT COUNT(*) FROM "WebhookEndpoint" WHERE "secret" IS NOT NULL;`.
 
 Migration 0008 was validated locally on 2026-11-22 against PostgreSQL 16 through
 the real Prisma runner: migrations 0001–0007 were deployed, representative
@@ -344,7 +354,9 @@ need the schedule. Helm and Kubernetes manifests do not include the worker yet.
 kubectl create namespace wpay
 kubectl -n wpay create secret generic wpay-secrets \
   --from-literal=DATABASE_URL="..." \
-  --from-literal=JWT_SECRET="$(openssl rand -hex 32)"
+  --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=WEBHOOK_SECRET_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+  --from-literal=WEBHOOK_SECRET_KEY_VERSION=v1
 helm upgrade --install wpay helm/wpay -n wpay \
   --set image.registry=ghcr.io/<org> --set image.tag=<sha> \
   --set config.API_PUBLIC_URL=https://api.<your-domain> \
@@ -522,8 +534,12 @@ immediate pass. `GET /v1/internal/maintenance` is disabled unless
 `CRON_SECRET` is set in both Vercel and the GitHub repository secrets, and only
 accepts `Authorization: Bearer $CRON_SECRET`; it drains up to 50 due webhook
 deliveries, runs one indexer pass over every configured contract from the
-stored cursors, then runs settlement automation in the configured mode
-(`off` by default). All operations are idempotent, so overlapping runs are safe.
+stored cursors, runs settlement automation in the configured mode
+(`off` by default), and executes bounded data-retention batches. Retention
+counts and per-table errors are returned in the maintenance result; start with
+`RETENTION_DRY_RUN=1` and follow [DATA_RETENTION.md](DATA_RETENTION.md) before
+enabling deletion. Event archival preserves replay identities. All operations
+are idempotent, so overlapping runs are safe.
 The repository secret is configured and a manual dispatch on 2026-11-13
 returned `ok:true` across all 16 contracts. The hosted function predates the
 settlement-automation code and migrations 0008/0009, so those steps only take

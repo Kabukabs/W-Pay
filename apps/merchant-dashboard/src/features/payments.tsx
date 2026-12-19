@@ -48,6 +48,7 @@ export default function Payments({
                   <th scope="col">Created</th>
                   <th scope="col">Amount</th>
                   <th scope="col">Fee</th>
+                  <th scope="col">Net</th>
                   <th scope="col">Refunded</th>
                   <th scope="col">Status</th>
                   <th scope="col">Payer</th>
@@ -59,9 +60,11 @@ export default function Payments({
                     <td>{new Date(payment.createdAt).toLocaleString()}</td>
                     <td>{formatAmount(payment.amount)}</td>
                     <td>{formatAmount(payment.fee)}</td>
+                    <td>{formatAmount(payment.net)}</td>
                     <td>{formatAmount(payment.refunded)}</td>
                     <td>
                       <Badge tone={statusTone(payment.status)}>{payment.status}</Badge>
+                      {payment.feeDrift ? <Badge tone="warning">FEE DRIFT</Badge> : null}
                     </td>
                     <td className="wp-mono">{payment.payerAddress.slice(0, 8)}…</td>
                   </tr>

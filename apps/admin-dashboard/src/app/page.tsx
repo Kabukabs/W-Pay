@@ -6,6 +6,7 @@ import type { AdminMerchantRecord, HealthStatus } from "@wpay/sdk/api";
 import type { TransactionIntent } from "@wpay/types";
 import {
   Alert,
+  AccountPasswordChange,
   Badge,
   Brand,
   Button,
@@ -60,6 +61,7 @@ export default function AdminDashboard(): React.ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingIntent | null>(null);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const capabilities = adminCapabilities(session.user?.role);
   const isStaff = capabilities.staff;
@@ -174,6 +176,11 @@ export default function AdminDashboard(): React.ReactElement {
           <div className="wp-row">
             <Badge tone={badge.tone}>{badge.label}</Badge>
             <span className="wp-muted">{session.user?.email}</span>
+            {session.user && !session.user.email.endsWith("@wpay.local") ? (
+              <Button variant="secondary" small onClick={() => setChangingPassword((value) => !value)}>
+                Change password
+              </Button>
+            ) : null}
             <Button small variant="secondary" onClick={() => {
               clearPanelState();
               session.logout();
@@ -185,6 +192,17 @@ export default function AdminDashboard(): React.ReactElement {
       </nav>
 
       <main className="admin-shell">
+        {changingPassword ? (
+          <div style={{ marginBottom: 20 }}>
+            <AccountPasswordChange
+              onChangePassword={async (currentPassword, newPassword) => {
+                await session.api.auth.changePassword({ currentPassword, newPassword });
+                session.logout();
+              }}
+              onCancel={() => setChangingPassword(false)}
+            />
+          </div>
+        ) : null}
         <PageHeader
           title="Platform administration"
           description="Merchant onboarding, incident controls and indexed state."

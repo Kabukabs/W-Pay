@@ -4,11 +4,18 @@ import {
   Delete,
   Get,
   Module,
+  Patch,
   Param,
   Post,
   Query,
 } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
+import {
+  CreateWebhookSchema,
+  UpdateWebhookSchema,
+  type CreateWebhookInput,
+  type UpdateWebhookInput,
+} from "@wpay/types";
 import { CreateWebhookSchema, ResourceIdSchema, type CreateWebhookInput } from "@wpay/types";
 import { WebhooksService } from "./webhooks.service";
 import { CurrentUser, ZodPipe, type AuthUser } from "../common";
@@ -26,6 +33,22 @@ export class WebhooksController {
     @Body(new ZodPipe(CreateWebhookSchema)) input: CreateWebhookInput,
   ) {
     return this.webhooks.create(user, input);
+  }
+
+  @ApiRoute({"summary":"Update a webhook endpoint","body":"UpdateWebhookInput","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"WebhookEndpoint","errors":[400,403,404]})
+  @Patch(":id")
+  update(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body(new ZodPipe(UpdateWebhookSchema)) input: UpdateWebhookInput,
+  ) {
+    return this.webhooks.update(user, id, input);
+  }
+
+  @ApiRoute({"summary":"Rotate a webhook signing secret","description":"Returns the new secret once; the old secret remains valid during the configured grace window.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"WebhookSecretRotation","errors":[403,404,409]})
+  @Post(":id/rotate-secret")
+  rotateSecret(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.webhooks.rotateSecret(user, id);
   }
 
   @ApiRoute({"summary":"List webhook endpoints for a merchant","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"}],"status":200,"response":"WebhookEndpointPage","errors":[400,404]})

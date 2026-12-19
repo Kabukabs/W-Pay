@@ -75,6 +75,9 @@ function build(merchantRow = row()) {
     approveMerchantIntent: vi.fn(async () => INTENT),
     suspendMerchantIntent: vi.fn(async () => INTENT),
     reactivateMerchantIntent: vi.fn(async () => INTENT),
+    effectiveFeeBps: vi.fn(async (merchant: { registryId: bigint | null; feeBps: number }) =>
+      merchant.registryId === null ? merchant.feeBps : 125,
+    ),
     updateMerchantSettlementIntent: vi.fn(async () => INTENT),
   };
   const audit = { record: vi.fn(async () => undefined) };
@@ -91,6 +94,20 @@ beforeEach(() => {
 });
 
 describe("MerchantsService status notifications", () => {
+  it("reports the live FeeManager rate for registered merchants and the DB fallback otherwise", async () => {
+    const registered = build(row({ feeBps: 250 }));
+    await expect(registered.service.effectiveFee(USER, "m_1")).resolves.toEqual({
+      feeBps: 125,
+      source: "fee_manager",
+    });
+
+    const unregistered = build(row({ registryId: null }));
+    await expect(unregistered.service.effectiveFee(USER, "m_1")).resolves.toEqual({
+      feeBps: 250,
+      source: "database_fallback",
+    });
+  });
+
   it("emits lifecycle notifications for unregistered merchant approvals, suspensions and reactivations", async () => {
     const approved = build(row({ registryId: null, status: "PENDING" }));
     await approved.service.setStatus(USER, "m_1", "ACTIVE");

@@ -3,6 +3,7 @@
  * request bodies are the schemas from `@wpay/types`.
  */
 import type {
+  AccountActionAccepted,
   ApiErrorBody,
   AssetListResponse,
   CreateApiKeyInput,
@@ -13,18 +14,24 @@ import type {
   CreatePaymentLinkInput,
   CreatePlanInput,
   CreateWebhookInput,
+  ChangePasswordInput,
   EscrowRecord,
+  EffectiveFeeRate,
   InvoiceRecord,
   LoginInput,
   MerchantRecord,
   NotificationRecord,
   Page,
+  PasswordChanged,
   PaymentLinkRecord,
   PaymentRecord,
   PublicInvoiceRecord,
   PublicPaymentLinkRecord,
   RefundRecord,
   RegisterInput,
+  RequestEmailVerificationInput,
+  RequestPasswordResetInput,
+  ResetPasswordInput,
   RequestRefundInput,
   SubscribeInput,
   SubscriptionPlanRecord,
@@ -35,6 +42,8 @@ import type {
   TreasuryWithdrawInput,
   UpdateMerchantInput,
   UpdatePaymentLinkInput,
+  UpdateWebhookInput,
+  VerifyEmailInput,
   WalletVerifyInput,
 } from "@wpay/types";
 import { HttpClient, type ApiClientOptions, type RequestOptions } from "./http";
@@ -53,6 +62,7 @@ export interface AuthSession {
     role: string;
     stellarAddress: string | null;
     displayName: string | null;
+    emailVerified: boolean;
   };
 }
 
@@ -390,6 +400,20 @@ export interface ConsistencyReport {
     paidInvoicesWithoutPayment: number;
     executedWindowsWithoutTx: number;
     unknownEvents: number;
+    feeDriftPayments: number;
+  };
+  feeDriftPayments: {
+    count: number;
+    items: Array<{
+      id: string;
+      merchantId: string;
+      contractPaymentId: string | null;
+      txHash: string | null;
+      amount: string;
+      quotedFee: string;
+      settledFee: string;
+      settledNet: string;
+    }>;
   };
 }
 
@@ -414,6 +438,13 @@ export interface WebhookRecord {
   createdAt: string;
   /** Present only in the creation response. */
   secret?: string;
+}
+
+export interface WebhookSecretRotation {
+  id: string;
+  merchantId: string;
+  secret: string;
+  previousSecretExpiresAt: string;
 }
 
 export interface WebhookDeliveryRecord {
@@ -496,6 +527,36 @@ export class WPayApi {
       this.http.request<AuthSession>("POST", "/v1/auth/login", input, {
         skipAuthRefresh: true,
       }),
+    requestPasswordReset: (input: RequestPasswordResetInput) =>
+      this.http.request<AccountActionAccepted>(
+        "POST",
+        "/v1/auth/password-reset/request",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    resetPassword: (input: ResetPasswordInput) =>
+      this.http.request<PasswordChanged>(
+        "POST",
+        "/v1/auth/password-reset/confirm",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    requestEmailVerification: (input: RequestEmailVerificationInput) =>
+      this.http.request<AccountActionAccepted>(
+        "POST",
+        "/v1/auth/email/verification/request",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    verifyEmail: (input: VerifyEmailInput) =>
+      this.http.request<{ verified: true }>(
+        "POST",
+        "/v1/auth/email/verification/confirm",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    changePassword: (input: ChangePasswordInput) =>
+      this.http.request<PasswordChanged>("POST", "/v1/auth/password/change", input),
     csrf: () =>
       this.http.request<{ csrfToken: string }>("GET", "/v1/auth/csrf", undefined, {
         skipAuthRefresh: true,
@@ -528,6 +589,8 @@ export class WPayApi {
     list: (query: { status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<MerchantRecord>("/v1/merchants", query),
     get: (id: string) => this.http.request<MerchantRecord>("GET", `/v1/merchants/${id}`),
+    effectiveFee: (id: string) =>
+      this.http.request<EffectiveFeeRate>("GET", `/v1/merchants/${id}/fee`),
     update: (id: string, input: UpdateMerchantInput) =>
       this.http.request<MerchantRecord>("PATCH", `/v1/merchants/${id}`, input),
     approve: (id: string) =>
@@ -798,6 +861,13 @@ export class WPayApi {
   webhooks = {
     create: (input: CreateWebhookInput) =>
       this.http.request<WebhookRecord>("POST", "/v1/webhooks", input),
+    update: (id: string, input: UpdateWebhookInput) =>
+      this.http.request<WebhookRecord>("PATCH", `/v1/webhooks/${encodeURIComponent(id)}`, input),
+    rotateSecret: (id: string) =>
+      this.http.request<WebhookSecretRotation>(
+        "POST",
+        `/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`,
+      ),
     list: (merchantId: string) =>
       this.http.requestPage<WebhookRecord>("/v1/webhooks", { merchantId }),
     remove: (id: string) => this.http.request<void>("DELETE", `/v1/webhooks/${id}`),
@@ -847,6 +917,16 @@ export class WPayApi {
       /** ADMIN only. Builds an emergency unpause-all intent; requires a linked wallet. */
       unpause: () =>
         this.http.request<TransactionIntent>("POST", "/v1/admin/unpause"),
+      /** ADMIN only. Builds and audits an intent to change the FeeManager default rate. */
+      setDefaultFee: (feeBps: number) =>
+        this.http.request<TransactionIntent>("POST", "/v1/admin/fees/default-intent", { feeBps }),
+      /** ADMIN only. Builds and audits a merchant override intent; null clears the override. */
+      setMerchantFee: (merchantId: string, feeBps: number | null) =>
+        this.http.request<TransactionIntent>(
+          "POST",
+          `/v1/admin/fees/merchants/${encodeURIComponent(merchantId)}/intent`,
+          { feeBps },
+        ),
       /** OPERATOR or ADMIN. Paginated audit trail, filtered by action/entity. */
       auditLogs,
       /** OPERATOR or ADMIN. Checkpoints, unresolved failure count, and recent failures. */

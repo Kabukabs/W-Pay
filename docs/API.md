@@ -14,8 +14,9 @@ The hosted deployment has 7 migrations applied; migrations
 `0008_settlement_automation`, `0009_payment_links`,
 `0010_notification_events`, `0010_refresh_token_rotated_at`,
 `0011_settlement_terminal_at` and
-`20261218000000_settlement_terminal_and_indexer_gap` are pending on hosted,
-while the repository contains 13 migrations. Every amount is a decimal string of
+`20261218000000_settlement_terminal_and_indexer_gap`,
+`20261219000000_webhook_secret_encryption` are pending on hosted,
+while the repository contains 14 migrations. Every amount is a decimal string of
 base units (stroops for 7-decimal assets); for example `"10000000"` is `1.0000000`
 XLM. Amounts are strings because Soroban uses `i128`, which exceeds JavaScript's
 safe integer range.
@@ -32,19 +33,21 @@ safe integer range.
 - **Pagination, errors, idempotency, auth:** see the sections below. All paths in
   this document include the `/v1` global prefix.
 - **Hosted migration status:** this reference describes the repository code,
-  which has 13 migrations. The hosted database baseline is 7 migrations;
+  which has 14 migrations. The hosted database baseline is 7 migrations;
   `0008_settlement_automation`, `0009_payment_links`,
   `0010_notification_events`, `0010_refresh_token_rotated_at`,
   `0011_settlement_terminal_at` and
-  `20261218000000_settlement_terminal_and_indexer_gap` are pending and not
+  `20261218000000_settlement_terminal_and_indexer_gap`,
+  `20261219000000_webhook_secret_encryption` are pending and not
   applied there, so hosted behavior may lag this reference until redeployed.
 
-> **Hosted database:** the repository contains 13 migrations, including
+> **Hosted database:** the repository contains 14 migrations, including
 > `0008_settlement_automation`, `0009_payment_links`,
 > `0010_notification_events`, `0010_refresh_token_rotated_at`,
 > `0011_settlement_terminal_at` and
-> `20261218000000_settlement_terminal_and_indexer_gap`. The hosted Neon database
-> was last migrated at 7 migrations; all six are pending there until
+> `20261218000000_settlement_terminal_and_indexer_gap`,
+> `20261219000000_webhook_secret_encryption`. The hosted Neon database
+> was last migrated at 7 migrations; all seven are pending there until
 > `pnpm db:migrate` runs against the unpooled URL.
 
 ## Authentication
@@ -93,7 +96,8 @@ the same responses:
     "email": "merchant@example.com",
     "role": "USER",
     "stellarAddress": null,
-    "displayName": "Example Merchant"
+    "displayName": "Example Merchant",
+    "emailVerified": true
   }
 }
 ```
@@ -143,6 +147,17 @@ stateless and remain valid until expiry after logout; clients must discard them.
   below and do not embed a request id; correlate with the header.
 - Login has a separate per-email failure throttle that returns
   `429 ACCOUNT_LOCKED` (`too many failed sign-in attempts; try again later`).
+- Password-reset and email-verification requests return the same `202
+  {"accepted":true}` for known and unknown addresses and use a separate
+  per-normalized-email throttle. Account action tokens are random, stored only
+  as SHA-256 hashes, single-use and expiring. Configure `AUTH_EMAIL_API_KEY`
+  and `AUTH_EMAIL_FROM` for the Resend delivery adapter and set
+  `WEB_PUBLIC_URL` to the dashboard origin. `EMAIL_VERIFICATION_REQUIRED`
+  defaults to false; when enabled, new email/password accounts must verify
+  before sign-in. Existing accounts are marked verified by the migration.
+- Authenticated password changes and password resets revoke every refresh
+  session. Access JWTs remain valid until expiry, so clients should discard
+  them immediately after either operation.
 - Request bodies are standard JSON. Oversized or malformed JSON bodies produce
   `413 PAYLOAD_TOO_LARGE` (`request body too large`) or `400 BAD_REQUEST`
   (`invalid request`).
@@ -278,8 +293,8 @@ types are in [`packages/types/src/index.ts`](../packages/types/src/index.ts) and
 | Type | Fields |
 | --- | --- |
 | `TransactionIntent` | `xdr`, `networkPassphrase`, `contractId`, `method`, `description`, optional `paymentId`. Built unsigned; the caller signs and submits it. |
-| `MerchantRecord` | `id`, `registryId` (string or `null`), `name`, `ownerAddress`, `settlementAddress`, `feeBps`, `status` (`PENDING`/`ACTIVE`/`SUSPENDED`/`CLOSED`), `website`, `description`, `createdAt`. |
-| `PaymentRecord` | `id`, `merchantId`, `payerAddress`, `token`, `amount`, `fee`, `net`, `refunded`, `status` (`PENDING`/`SETTLED`/`PARTIALLY_REFUNDED`/`REFUNDED`/`FAILED`), `memo`, `txHash`, `contractPaymentId` (string or `null`), `createdAt`, `settledAt`. |
+| `MerchantRecord` | `id`, `registryId` (string or `null`), `name`, `ownerAddress`, `settlementAddress`, `feeBps` (legacy fallback/cache; FeeManager is authoritative on chain), `status` (`PENDING`/`ACTIVE`/`SUSPENDED`/`CLOSED`), `website`, `description`, `createdAt`. |
+| `PaymentRecord` | `id`, `merchantId`, `payerAddress`, `token`, `amount`, `fee`, `net`, `feeDrift` (whether settlement differed from the captured quote), `refunded`, `status` (`PENDING`/`SETTLED`/`PARTIALLY_REFUNDED`/`REFUNDED`/`FAILED`), `memo`, `txHash`, `contractPaymentId` (string or `null`), `createdAt`, `settledAt`. |
 | `InvoiceRecord` | `id`, `number`, `merchantId`, `token`, `amount`, `memo`, `status` (`OPEN`/`PAID`/`CANCELLED`/`EXPIRED`), `dueAt`, `paidAt`, `paymentId`, `contractInvoiceId`, `contractPaymentId`, `txHash`, `customerEmail`, `createdAt`. |
 | `PublicInvoiceRecord` | `InvoiceRecord` plus `merchantName`, `merchantWebsite`, `merchantDescription`, `feeBps`, `fee`, `net`, `asset` (`AssetRecord`), `paymentLinkId`; `customerEmail` and `paymentId` are forced to `null`. |
 | `PaymentLinkRecord` | `id`, `merchantId`, `slug`, `token`, `amount`, `memo`, `description`, `active`, `expiresAt`, `maxUses`, `uses`, `createdAt`, `updatedAt`. |
@@ -342,10 +357,15 @@ curl -s -X POST "$API/v1/auth/register" \
     "email": "owner@example.com",
     "role": "USER",
     "stellarAddress": null,
-    "displayName": "Owner"
+    "displayName": "Owner",
+    "emailVerified": false
   }
 }
 ```
+
+Registration creates a user account only, not a merchant. A merchant must be
+created separately with `POST /v1/merchants`. Existing email addresses return
+`409 CONFLICT`; the response does not include account details.
 
 #### `POST /v1/auth/login`
 
@@ -354,6 +374,55 @@ curl -s -X POST "$API/v1/auth/register" \
 - **Success:** `201` — `AuthSession`; rotates in new refresh/CSRF cookies.
 - **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` (`invalid email or password`), `429 ACCOUNT_LOCKED` after repeated failures for the email.
 - **SDK:** [`api.auth.login`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/auth/password-reset/request`
+
+- **Auth:** Public
+- **Body:** `{"email":"owner@example.com"}`.
+- **Success:** `202` — `{"accepted":true}` regardless of whether an account
+  exists; sends a reset email when appropriate.
+- **Errors:** `400 VALIDATION_FAILED`, `429 ACCOUNT_ACTION_RATE_LIMITED`.
+- **SDK:** `api.auth.requestPasswordReset`.
+
+#### `POST /v1/auth/password-reset/confirm`
+
+- **Auth:** Public
+- **Body:** `{"token":"<email token>","newPassword":"new-correct-password"}`.
+- **Success:** `200` — `{"changed":true}`; consumes the single-use token,
+  changes the password, revokes refresh sessions, and clears browser cookies.
+- **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` for invalid, expired,
+  or already-used tokens.
+- **SDK:** `api.auth.resetPassword`.
+
+#### `POST /v1/auth/email/verification/request`
+
+- **Auth:** Public
+- **Body:** `{"email":"owner@example.com"}`.
+- **Success:** `202` — `{"accepted":true}` regardless of whether an account
+  needs verification.
+- **Errors:** `400 VALIDATION_FAILED`, `429 ACCOUNT_ACTION_RATE_LIMITED`.
+- **SDK:** `api.auth.requestEmailVerification`.
+
+#### `POST /v1/auth/email/verification/confirm`
+
+- **Auth:** Public
+- **Body:** `{"token":"<email token>"}`.
+- **Success:** `200` — `{"verified":true}`; consumes the single-use token and
+  marks the account verified.
+- **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` for invalid, expired,
+  or already-used tokens.
+- **SDK:** `api.auth.verifyEmail`.
+
+#### `POST /v1/auth/password/change`
+
+- **Auth:** Required (JWT bearer).
+- **Body:** `{"currentPassword":"old-correct-password","newPassword":"new-correct-password"}`;
+  passwords are 10–128 characters and must differ.
+- **Success:** `200` — `{"changed":true}`; revokes all refresh sessions and
+  clears browser cookies.
+- **Errors:** `400 VALIDATION_FAILED`, `401 UNAUTHORIZED` for an incorrect
+  current password or wallet-only account.
+- **SDK:** `api.auth.changePassword`.
 
 #### `GET /v1/auth/csrf`
 
@@ -416,8 +485,8 @@ curl -s -X POST "$API/v1/auth/register" \
 #### `POST /v1/merchants`
 
 - **Auth:** Required (JWT bearer or API key).
-- **Body:** [`CreateMerchantSchema`](../packages/types/src/index.ts) — `name` (required, 1–64 chars), `ownerAddress` (required, `StellarAddressSchema`), `settlementAddress` (required, `StellarAddressSchema`), `feeBps` (optional, integer 0–1000, default 250), `website` (optional, `http` or `https` URL, max 200 chars), `description` (optional, max 500 chars).
-- **Success:** `201` — `MerchantRecord` with status `PENDING`. Non-staff callers must use their authenticated `stellarAddress` as `ownerAddress` and always receive the platform rate `feeBps: 250`; only `ADMIN`/`OPERATOR` may set `feeBps` and any owner address. `website`/`description` are optional and returned for public checkout.
+- **Body:** [`CreateMerchantSchema`](../packages/types/src/index.ts) — `name` (required, 1–64 chars), `ownerAddress` (required, `StellarAddressSchema`), `settlementAddress` (required, `StellarAddressSchema`), legacy `feeBps` (optional, integer 0–1000; ignored), `website` (optional, `http` or `https` URL, max 200 chars), `description` (optional, max 500 chars).
+- **Success:** `201` — `MerchantRecord` with status `PENDING`. Non-staff callers must use their authenticated `stellarAddress` as `ownerAddress`; the stored 250-bps value is only a fallback until on-chain registration. Registered merchant rates come from FeeManager. `website`/`description` are optional and returned for public checkout.
 - **Errors:** `400 VALIDATION_FAILED`, `403 FORBIDDEN` (`ownerAddress must match the Stellar wallet authenticated for this account`), `409 CONFLICT` (`address already registered as a merchant`).
 - **SDK:** [`api.merchants.create`](../packages/sdk/src/api.ts).
 
@@ -443,6 +512,14 @@ curl -s -X POST "$API/v1/merchants" \
 - **Success:** `200` — `MerchantRecord`.
 - **Errors:** `403 FORBIDDEN` (`merchant access denied`), `404 NOT_FOUND` (`merchant not found`).
 - **SDK:** [`api.merchants.get`](../packages/sdk/src/api.ts).
+
+#### `GET /v1/merchants/:id/fee`
+
+- **Auth:** Required (JWT bearer or API key); caller must have merchant access.
+- **Body:** none.
+- **Success:** `200` — `{ "feeBps": number, "source": "fee_manager" | "database_fallback" }`. Registered merchants are read live from FeeManager; only unregistered merchants use the stored fallback. A missing/unavailable FeeManager never silently falls back for a registered merchant.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `503 SERVICE_UNAVAILABLE` when the authoritative rate cannot be read.
+- **SDK:** [`api.merchants.effectiveFee`](../packages/sdk/src/api.ts).
 
 #### `PATCH /v1/merchants/:id`
 
@@ -490,8 +567,8 @@ curl -s -X PATCH "$API/v1/merchants/$MERCHANT_ID" \
 - **Auth:** Required (JWT bearer or API key); caller must have merchant access.
 - **Headers:** optional `Idempotency-Key` — see [Idempotency](#idempotency).
 - **Body:** [`CreatePaymentSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1 char), `token` (required, `StellarAddressSchema`), `amount` (required, `PositiveAmountSchema`), `memo` (optional, max 64 chars), `payerAddress` (optional, `StellarAddressSchema`; defaults to the authenticated user's linked `stellarAddress`).
-- **Success:** `201` — `{ "payment": PaymentRecord, "transaction": TransactionIntent | null }`. Splits `amount` into `fee` and `net` using the merchant `feeBps`. Creates the payment as `PENDING`; when the merchant has a `registryId` and `paymentRouter` is configured, includes an unsigned payment intent (otherwise `transaction` is `null`). A failed intent build deletes the pending row before returning the error.
-- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`payerAddress is required when the account has no wallet`), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `409 CONFLICT` (`merchant is not active`, or idempotency body mismatch/in-progress).
+- **Success:** `201` — `{ "payment": PaymentRecord, "transaction": TransactionIntent | null }`. For registered merchants, quotes use the live FeeManager rate; the 250-bps stored fallback is used only before on-chain registration. Creates the payment as `PENDING` and captures its quoted fee. When `registryId` and `paymentRouter` are configured, includes an unsigned payment intent; a failed intent build deletes the pending row.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` (`payerAddress is required when the account has no wallet`), `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`), `409 CONFLICT` (`merchant is not active`, or idempotency body mismatch/in-progress), `503 SERVICE_UNAVAILABLE` when the registered merchant's FeeManager rate cannot be read.
 - **SDK:** [`api.payments.create`](../packages/sdk/src/api.ts).
 
 ```bash
@@ -586,8 +663,8 @@ curl -s -X POST "$API/v1/payments" \
 
 - **Auth:** Public
 - **Body:** none.
-- **Success:** `200` — `PublicInvoiceRecord`: invoice fields plus `reference` (optional merchant-supplied note from `CreateInvoiceSchema.memo` or `CreatePaymentLinkSchema.memo`), `merchantName`, `merchantWebsite`, `merchantDescription`, `feeBps`, `fee`, `net`, resolved `asset` (code/issuer/network/verified/risk/decimals), and `paymentLinkId`. On this public checkout view, `memo` is always the canonical on-chain `PaymentRouter` memo (`invoice.number`) used by `payIntent` and `confirmPayment`; existing stored `Invoice.memo` / `PaymentLink.memo` values are preserved without migration and surfaced in `reference`. Internal `customerEmail` and `paymentId` are returned as `null`. `fee` is deducted from `amount`; the payer signs the full `amount`.
-- **Errors:** `404 NOT_FOUND` (`invoice not found`).
+- **Success:** `200` — `PublicInvoiceRecord`: invoice fields plus `reference` (optional merchant-supplied note from `CreateInvoiceSchema.memo` or `CreatePaymentLinkSchema.memo`), `merchantName`, `merchantWebsite`, `merchantDescription`, live `feeBps`, `fee`, `net`, resolved `asset` (code/issuer/network/verified/risk/decimals), and `paymentLinkId`. Registered merchants use FeeManager; the database fallback applies only before registration. On this public checkout view, `memo` is always the canonical on-chain `PaymentRouter` memo (`invoice.number`) used by `payIntent` and `confirmPayment`; existing stored `Invoice.memo` / `PaymentLink.memo` values are preserved and surfaced in `reference`. Internal `customerEmail` and `paymentId` are returned as `null`. `fee` is deducted from `amount`; the payer signs the full `amount`.
+- **Errors:** `404 NOT_FOUND` (`invoice not found`), `503 SERVICE_UNAVAILABLE` when the authoritative rate cannot be read.
 - **SDK:** [`api.invoices.public`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/invoices/public/:number/intent`
@@ -890,7 +967,7 @@ curl -s "$API/v1/assets?code=USDC"
 
 - **Auth:** Required; caller must have merchant access.
 - **Body:** [`CreateWebhookSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `url` (required, valid URL max 500 chars; must be absolute `http`/`https`, contain no credentials, and must be `https` when `NODE_ENV=production`; hosts `localhost`, `.localhost`, `.local`, `.internal`, `.home.arpa` and loopback/private/link-local/reserved/ multicast IPs or DNS results are rejected), `events` (required, non-empty array of `payment.settled`, `payment.refunded`, `invoice.paid`, `invoice.expired`, `escrow.released`, `escrow.disputed`, `refund.requested`, `refund.approved`, `subscription.charged`, `merchant.status_changed`).
-- **Success:** `201` — `WebhookRecord` with `id`, `merchantId`, `url`, `events`, `active`, `createdAt`, and the signing `secret` (`whsec_<48 hex>`). The secret is returned **only** in this creation response.
+- **Success:** `201` — `WebhookRecord` with `id`, `merchantId`, `url`, `events`, `active`, `createdAt`, and the signing `secret` (`whsec_<48 hex>`). The secret is returned **only** in this creation response. The database stores an AES-256-GCM ciphertext, IV, authentication tag, and key version; plaintext is never persisted by the API.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` from URL guard (`webhook url must be ...`, `webhook url host is not allowed`, `webhook url resolves to a private or reserved address`, etc.), `403 FORBIDDEN`, `404 NOT_FOUND`.
 - **SDK:** [`api.webhooks.create`](../packages/sdk/src/api.ts).
 
@@ -921,11 +998,27 @@ curl -s -X POST "$API/v1/webhooks" \
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`).
 - **SDK:** [`api.webhooks.list`](../packages/sdk/src/api.ts).
 
+#### `PATCH /v1/webhooks/:id`
+
+- **Auth:** Required; caller must have merchant access via the endpoint's merchant.
+- **Body:** [`UpdateWebhookSchema`](../packages/types/src/index.ts) accepts one or more of `url`, `events`, and `active`; empty updates and empty event lists are rejected. URL changes repeat the full scheme, credential, HTTPS-in-production, hostname, DNS and SSRF checks used during creation.
+- **Success:** `200` — the updated endpoint without a secret. Deactivating an endpoint stops new deliveries and pauses pending delivery attempts without deleting history.
+- **Errors:** `400 VALIDATION_FAILED` or URL-guard `400 BAD_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`.
+- **SDK:** [`api.webhooks.update`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/webhooks/:id/rotate-secret`
+
+- **Auth:** Required; caller must have merchant access via the endpoint's merchant.
+- **Body:** none.
+- **Success:** `201` — `{ id, merchantId, secret, previousSecretExpiresAt }`. The new secret is returned once. For `WEBHOOK_SECRET_ROTATION_GRACE_HOURS` (default 24, maximum 168), deliveries carry comma-separated HMAC signatures for both the current and previous secret in `x-wpay-signature`; the existing `verifyWebhook` helper accepts either. A subsequent rotation replaces the prior overlap secret.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` if another rotation wins concurrently.
+- **SDK:** [`api.webhooks.rotateSecret`](../packages/sdk/src/api.ts).
+
 #### `DELETE /v1/webhooks/:id`
 
 - **Auth:** Required; caller must have merchant access via the endpoint's merchant.
 - **Body:** none.
-- **Success:** `200` — `{ "deleted": true }`.
+- **Success:** `200` — `{ "deleted": true }`. Deletion is a soft delete: it disables the endpoint, retains its delivery history, and writes a sanitized audit record. Deleted endpoints are omitted from endpoint lists and no longer receive deliveries.
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
 - **SDK:** [`api.webhooks.remove`](../packages/sdk/src/api.ts).
 
@@ -948,7 +1041,9 @@ curl -s -X POST "$API/v1/webhooks" \
 
 Delivery details: each attempt POSTs JSON
 `{ "id": delivery.id, "event": delivery.event, "createdAt": "<iso>", "data": delivery.payload }`
-with headers `x-wpay-signature: sha256=<hex>` and `x-wpay-timestamp: <unix>`.
+with headers `x-wpay-signature: sha256=<hex>[,sha256=<hex>]` and
+`x-wpay-timestamp: <unix>`. During rotation overlap, the signature header has
+one HMAC per valid secret, separated by commas.
 The HMAC-SHA256 is over `"<timestamp>.<raw body>"` using the endpoint secret;
 verify using a constant-time comparison and reject timestamps outside a
 five-minute window. Delivery timeouts, non-2xx responses and redirects are
@@ -956,6 +1051,17 @@ recorded as failures; attempts are retried with backoff up to
 `WEBHOOK_MAX_ATTEMPTS` (default 6). Redirects are disabled. The request body
 must be treated as untrusted input.
 
+Webhook encryption requires `WEBHOOK_SECRET_ENCRYPTION_KEY` (32 random bytes,
+64 hex characters) and `WEBHOOK_SECRET_KEY_VERSION`. Production refuses to boot
+without a valid active key. Existing plaintext rows are encrypted and cleared
+in bounded batches at API startup before webhook workers run. To rotate the
+encryption key, deploy the new active key/version while retaining the old key
+and version as `WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY` and
+`WEBHOOK_SECRET_PREVIOUS_KEY_VERSION`; startup re-encrypts stored current and
+overlap secrets with the active key. Keep the previous key configured until all
+instances have completed startup and then remove it. Do not mix old and new
+application configurations during the re-encryption rollout. Keep both keys in
+the deployment secret manager; never place them in source control or logs.
 The `data` object is event-specific. IDs and monetary values are strings
 (amounts are base units); timestamps are ISO-8601 strings and `ledger` is a
 number. The corresponding TypeScript payload map is
@@ -1262,15 +1368,31 @@ typed client methods.
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
 - **Body:** none.
-- **Success:** `200` — consistency report: `generatedAt`, `ok`, `contracts: [{ contractId, configured, lastLedger, cursor, lagMinutes, stale }]`, `events: { total, byKind, oldestLedger, latestLedger }`, `failures: { unresolved, oldestUnresolvedAt, maxAttempts }`, `invariants: { settledWithoutContractLink, paidInvoicesWithoutPayment, executedWindowsWithoutTx, unknownEvents }`. `ok` is true only when no configured contract is stale (30 min), there are no unresolved failures, and every invariant is zero.
+- **Success:** `200` — consistency report: `generatedAt`, `ok`, `contracts: [{ contractId, configured, lastLedger, cursor, lagMinutes, stale }]`, `events: { total, byKind, oldestLedger, latestLedger }`, `failures: { unresolved, oldestUnresolvedAt, maxAttempts }`, `invariants: { settledWithoutContractLink, paidInvoicesWithoutPayment, executedWindowsWithoutTx, unknownEvents, feeDriftPayments }`, and `feeDriftPayments: { count, items }` with up to 20 affected payments. Settlement writes the on-chain fee/net as the authoritative values and preserves the original `quotedFee`; `feeDrift` is set when they differ. `ok` is false while any fee drift remains, in addition to stale contracts, unresolved failures/gaps, or other invariant violations.
 - **Errors:** `403 FORBIDDEN`.
 - **SDK:** [`api.admin.indexerConsistency`](../packages/sdk/src/api.ts) (typed `ConsistencyReport`).
+
+#### `POST /v1/admin/fees/default-intent`
+
+- **Auth:** Required; role: `ADMIN`.
+- **Body:** `{ "feeBps": integer }`, 0–1000.
+- **Success:** `201` — unsigned `TransactionIntent` for `FeeManager.set_default_fee`; creates an audit record. The admin wallet must sign and submit the intent before the default changes.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` when no admin wallet is linked, `503 SERVICE_UNAVAILABLE` when FeeManager is not configured.
+- **SDK:** [`api.admin.setDefaultFee`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/admin/fees/merchants/:id/intent`
+
+- **Auth:** Required; role: `ADMIN`.
+- **Body:** `{ "feeBps": integer | null }`, 0–1000; pass `null` to clear the override.
+- **Success:** `201` — unsigned `TransactionIntent` for `FeeManager.set_merchant_fee`; creates an audit record. The admin wallet must sign and submit the intent before the override changes.
+- **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` when no admin wallet is linked, `404 NOT_FOUND`, `503 SERVICE_UNAVAILABLE` when FeeManager is not configured.
+- **SDK:** [`api.admin.setMerchantFee`](../packages/sdk/src/api.ts).
 
 #### `GET /v1/admin/merchants`
 
 - **Auth:** Required; role: `OPERATOR` (`ADMIN` bypasses role checks).
 - **Query:** `status` (optional merchant status filter).
-- **Success:** `200` — `{ "items": [...], "nextCursor": null }`, newest first, fixed cap 100. Each item: `id`, `name`, `ownerAddress`, `settlementAddress`, `status`, `feeBps`, `registryId`, `createdAt` (no `website`/`description`).
+- **Success:** `200` — `{ "items": [...], "nextCursor": null }`, newest first, fixed cap 100. Each item: `id`, `name`, `ownerAddress`, `settlementAddress`, `status`, `feeBps` (legacy fallback/cache, not authoritative for registered merchants), `registryId`, `createdAt` (no `website`/`description`).
 - **Errors:** `403 FORBIDDEN`.
 - **SDK:** [`api.admin.merchants`](../packages/sdk/src/api.ts) (callable or `api.admin.merchants.list`; typed `AdminMerchantRecord`).
 
@@ -1286,7 +1408,7 @@ typed client methods.
 
 - **Auth:** Public route guarded by `Authorization: Bearer $CRON_SECRET`; returns `404 NOT_FOUND` when `CRON_SECRET` is unset and `401 UNAUTHORIZED` (`invalid cron credential`) when the header does not match (constant-time comparison).
 - **Body:** none.
-- **Success:** `200` — maintenance result `{ ok: true, webhooks: { delivered, error }, invoices: { expired, error }, indexer, settlement, durationMs }`. Drains up to 50 due webhook deliveries, expires overdue open invoices, runs one indexer pass over configured contracts, and runs the automatic settlement worker when configured. `ok` is `false` if any stage had an error or if the indexer recorded failed event projections (`indexer.failed > 0`, which are persisted as `IndexerFailure` rows for manual replay/investigation).
+- **Success:** `200` — maintenance result `{ ok: true, webhooks: { delivered, error }, invoices: { expired, error }, indexer, settlement, retention, durationMs }`. Drains up to 50 due webhook deliveries, expires overdue open invoices, runs one indexer pass over configured contracts, runs the automatic settlement worker when configured, and executes bounded retention batches. `retention.steps` reports per-table scanned/deleted/archived/remaining counts, dry-run `wouldDelete`/`wouldArchive` counts, and errors. `ok` is `false` if any stage had an error or if the indexer recorded failed event projections (`indexer.failed > 0`, which are persisted as `IndexerFailure` rows for manual replay/investigation).
 - **Errors:** `401 UNAUTHORIZED`, `404 NOT_FOUND` (secret unset), `502 MAINTENANCE_DEGRADED` (`maintenance pass completed with errors`, with the full `result` in `details`).
 - **SDK:** no typed method; invoke from the scheduler with the bearer secret.
 

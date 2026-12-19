@@ -1,4 +1,10 @@
-import { BadRequestException, Inject, Injectable, Logger } from "@nestjs/common";
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { Address, Transaction, TransactionBuilder, rpc, scValToNative } from "@stellar/stellar-sdk";
 import { resolveRpcUrls, rpcResilienceFromEnv } from "@wpay/config";
 import {
@@ -6,6 +12,7 @@ import {
   SorobanGateway,
   calls,
   keypairSigner,
+  scv,
   type RpcEndpointHealth,
   type RpcHealthReport,
   type WalletSigner,
@@ -101,6 +108,43 @@ export class SorobanService {
 
   has(name: Parameters<SorobanGateway["hasContract"]>[0]): boolean {
     return this.gateway.hasContract(name);
+  }
+
+  async feeBpsFor(ownerAddress: string): Promise<number> {
+    if (!this.gateway.hasContract("feeManager")) {
+      throw new ServiceUnavailableException(
+        "FeeManager is not configured; on-chain fee quotes are unavailable",
+      );
+    }
+    let value: unknown;
+    try {
+      value = await this.gateway.read<unknown>({
+        contract: "feeManager",
+        method: "fee_bps_for",
+        args: [scv.address(ownerAddress)],
+        source: ownerAddress,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`failed to read effective FeeManager rate: ${message}`);
+      throw new ServiceUnavailableException("could not read the authoritative on-chain fee rate");
+    }
+    const bps = toBigInt(value);
+    if (bps === null || bps < 0n || bps > 1_000n) {
+      throw new ServiceUnavailableException("FeeManager returned an invalid basis-point rate");
+    }
+    return Number(bps);
+  }
+
+  /** Unregistered merchants use the explicit DB fallback; registered merchants always read FeeManager. */
+  effectiveFeeBps(merchant: {
+    ownerAddress: string;
+    registryId: bigint | null;
+    feeBps: number;
+  }): Promise<number> {
+    return merchant.registryId === null
+      ? Promise.resolve(merchant.feeBps)
+      : this.feeBpsFor(merchant.ownerAddress);
   }
 
   /** Live RPC probe used by readiness checks; never throws. */
@@ -233,6 +277,28 @@ export class SorobanService {
       input.payer,
       calls.createPayment(input),
       "Pay merchant through PaymentRouter",
+    );
+  }
+
+  setDefaultFeeIntent(caller: string, bps: number): Promise<TransactionIntent | null> {
+    return this.intent(
+      "feeManager",
+      caller,
+      calls.setDefaultFee(caller, bps),
+      "Update FeeManager default fee",
+    );
+  }
+
+  setMerchantFeeIntent(
+    caller: string,
+    merchant: string,
+    bps: number | null,
+  ): Promise<TransactionIntent | null> {
+    return this.intent(
+      "feeManager",
+      caller,
+      calls.setMerchantFee(caller, merchant, bps),
+      bps === null ? "Clear FeeManager merchant fee override" : "Set FeeManager merchant fee override",
     );
   }
 

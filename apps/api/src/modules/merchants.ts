@@ -97,9 +97,9 @@ export class MerchantsService {
         name: input.name,
         ownerAddress: input.ownerAddress,
         settlementAddress: input.settlementAddress,
-        // Self-service merchants cannot choose their own fee; only staff may
-        // override the platform rate.
-        feeBps: isStaff ? input.feeBps : 250,
+        // This column is only a fallback until on-chain registration. FeeManager
+        // is authoritative for registered merchants; legacy request values are ignored.
+        feeBps: 250,
         website: input.website ?? null,
         description: input.description ?? null,
         status: "PENDING",
@@ -133,6 +133,16 @@ export class MerchantsService {
     if (!row) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, row);
     return toMerchantRecord(row);
+  }
+
+  async effectiveFee(user: AuthUser, id: string) {
+    const row = await this.prisma.merchant.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException("merchant not found");
+    requireMerchantAccess(user, row);
+    return {
+      feeBps: await this.soroban.effectiveFeeBps(row),
+      source: row.registryId === null ? "database_fallback" : "fee_manager",
+    } as const;
   }
 
   async update(user: AuthUser, id: string, input: UpdateMerchantInput): Promise<MerchantRecord> {
@@ -295,6 +305,12 @@ export class MerchantsController {
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string): Promise<MerchantRecord> {
     return this.merchants.get(user, id);
+  }
+
+  @ApiRoute({"summary":"Read the effective merchant fee rate","description":"Registered merchants use the live FeeManager rate. Unregistered merchants use the stored fallback rate.","params":[{"name":"id","description":"Merchant identifier"}],"status":200,"response":"EffectiveFeeRate","errors":[404,503]})
+  @Get(":id/fee")
+  effectiveFee(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.merchants.effectiveFee(user, id);
   }
 
   @ApiRoute({"summary":"Update merchant profile fields","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantInput","status":200,"response":"MerchantRecord","errors":[404]})

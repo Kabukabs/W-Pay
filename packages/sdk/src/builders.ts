@@ -34,6 +34,24 @@ export const calls = {
     };
   },
 
+  /** FeeManager.set_default_fee(caller, bps) */
+  setDefaultFee(caller: string, bps: number): ContractCall {
+    return {
+      contract: "feeManager",
+      method: "set_default_fee",
+      args: [scv.address(caller), scv.u32(bps)],
+    };
+  },
+
+  /** FeeManager.set_merchant_fee(caller, merchant, Some(bps) | None) */
+  setMerchantFee(caller: string, merchant: string, bps: number | null): ContractCall {
+    return {
+      contract: "feeManager",
+      method: "set_merchant_fee",
+      args: [scv.address(caller), scv.address(merchant), scv.optionU32(bps)],
+    };
+  },
+
   /** InvoiceManager.create(owner, merchant_id, token, amount, due_at, memo) */
   createInvoice(input: {
     owner: string;
