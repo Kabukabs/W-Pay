@@ -17,6 +17,7 @@ import {
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
+import { timingSafeEqual } from "node:crypto";
 import type { Response } from "express";
 import { z } from "zod";
 import {
@@ -77,6 +78,29 @@ import { runIdempotent } from "../idempotency";
 /* Health + metrics                                                    */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Build version reported by /health. Injected at build or startup (APP_VERSION,
+ * then GIT_SHA), falling back to the package version npm/pnpm sets.
+ */
+function buildVersion(): string {
+  return process.env.APP_VERSION || process.env.GIT_SHA || process.env.npm_package_version || "unknown";
+}
+
+/**
+ * Metrics expose business counters, so they are gated. With METRICS_TOKEN set a
+ * matching bearer token is required. Without it they stay open outside
+ * production, and in production only when METRICS_PUBLIC=1 opts in.
+ */
+function metricsAllowed(authorization: string | undefined): boolean {
+  const token = process.env.METRICS_TOKEN;
+  if (token) {
+    const given = Buffer.from(authorization?.replace(/^Bearer\s+/i, "") ?? "");
+    const expected = Buffer.from(token);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  }
+  return process.env.NODE_ENV !== "production" || process.env.METRICS_PUBLIC === "1";
+}
+
 @ApiTags("health")
 @Controller("health")
 export class HealthController {
@@ -111,7 +135,7 @@ export class HealthController {
       status:
         database === "up" && soroban !== "down" && redis !== "down" ? "ok" : "degraded",
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
-      version: "0.1.0",
+      version: buildVersion(),
       database,
       soroban,
       redis,
@@ -207,10 +231,16 @@ export class HealthController {
   }
 
   /** Minimal Prometheus exposition; the full stack scrapes this endpoint. */
-  @ApiRoute({"summary":"Prometheus metrics exposition","description":"Plain-text Prometheus metrics for the API, database and indexer.","public":true,"status":200,"response":{"type":"string"},"responseDescription":"Prometheus text exposition format"})
+  @ApiRoute({"summary":"Prometheus metrics exposition","description":"Plain-text Prometheus metrics for the API, database and indexer.","public":true,"status":200,"response":{"type":"string"},"responseDescription":"Prometheus text exposition format","errors":[403]})
   @Public()
   @Get("/metrics")
-  async metrics(@Res() response: Response): Promise<void> {
+  async metrics(
+    @Res() response: Response,
+    @Headers("authorization") authorization?: string,
+  ): Promise<void> {
+    if (!metricsAllowed(authorization)) {
+      throw new ForbiddenException("metrics are restricted");
+    }
     let databaseUp = 1;
     let payments = 0;
     let invoices = 0;
