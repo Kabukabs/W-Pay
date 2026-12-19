@@ -91,6 +91,9 @@ model User {
   stellarAddress String?   @unique
   emailVerifiedAt DateTime?
   role           UserRole  @default(USER)
+  // bumped on logout-all, refresh reuse and password changes; access tokens
+  // carry the value they were issued with and are rejected once it moves on
+  tokenVersion   Int       @default(0)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 

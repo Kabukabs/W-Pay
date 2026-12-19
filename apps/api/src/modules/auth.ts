@@ -79,6 +79,8 @@ type AccountUser = {
   stellarAddress: string | null;
   displayName: string | null;
   emailVerifiedAt: Date | null;
+  /** Bumped to invalidate every access token issued before it. */
+  tokenVersion?: number;
 };
 
 /** Response body returned to browsers. The refresh token never appears here. */
@@ -210,10 +212,13 @@ export class AuthService {
     };
   }
 
-  private async accessToken(user: SessionUser): Promise<{ accessToken: string; expiresIn: number }> {
+  private async accessToken(
+    user: SessionUser,
+    tokenVersion = 0,
+  ): Promise<{ accessToken: string; expiresIn: number }> {
     const expiresIn = parseDurationSeconds(this.config.env.JWT_EXPIRES_IN, 3_600);
     const accessToken = await this.jwt.signAsync(
-      { sub: user.id, email: user.email, role: user.role, address: user.stellarAddress },
+      { sub: user.id, email: user.email, role: user.role, address: user.stellarAddress, tv: tokenVersion },
       { expiresIn },
     );
     return { accessToken, expiresIn };
@@ -226,7 +231,7 @@ export class AuthService {
 
   private async session(account: AccountUser): Promise<IssuedSession> {
     const user = this.toSessionUser(account);
-    const access = await this.accessToken(user);
+    const access = await this.accessToken(user, account.tokenVersion);
     const refreshToken = randomBytes(48).toString("base64url");
     const { expiresAt, refreshExpiresIn } = this.refreshExpiry();
     await this.prisma.refreshToken.create({
@@ -476,7 +481,10 @@ export class AuthService {
       if (claimed.count !== 1) return null;
       await tx.user.update({
         where: { id: record.userId },
-        data: { passwordHash: await bcrypt.hash(input.newPassword, 12) },
+        data: {
+          passwordHash: await bcrypt.hash(input.newPassword, 12),
+          tokenVersion: { increment: 1 },
+        },
       });
       await tx.refreshToken.updateMany({
         where: { userId: record.userId, revokedAt: null },
@@ -513,7 +521,10 @@ export class AuthService {
     const now = new Date();
     const passwordHash = await bcrypt.hash(input.newPassword, 12);
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: userId }, data: { passwordHash } });
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash, tokenVersion: { increment: 1 } },
+      });
       await tx.refreshToken.updateMany({
         where: { userId, revokedAt: null },
         data: { revokedAt: now },
@@ -617,12 +628,16 @@ export class AuthService {
       throw new UnauthorizedException("refresh token already rotated");
     }
     if (outcome.status === "reuse_detected") {
+      await this.prisma.user.update({
+        where: { id: outcome.user.id },
+        data: { tokenVersion: { increment: 1 } },
+      });
       await this.securityEvent("auth.refresh.reuse_detected", outcome.user);
       throw new UnauthorizedException("refresh token reuse detected");
     }
 
     const user = this.toSessionUser(outcome.user);
-    const access = await this.accessToken(user);
+    const access = await this.accessToken(user, outcome.user.tokenVersion);
     return {
       ...access,
       refreshToken: nextToken,
@@ -649,6 +664,11 @@ export class AuthService {
     await this.prisma.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
+    });
+    // old access tokens carry the previous version and stop working
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { tokenVersion: { increment: 1 } },
     });
     await this.securityEvent("auth.logout_all", { id: userId });
     return { revoked: true };
