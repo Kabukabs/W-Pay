@@ -36,6 +36,12 @@
       "require": "./dist/session.js",
       "default": "./dist/session.js"
     },
+    "./wallet-adapters": {
+      "types": "./dist/wallet-adapters.d.ts",
+      "import": "./dist/esm/wallet-adapters.js",
+      "require": "./dist/wallet-adapters.js",
+      "default": "./dist/wallet-adapters.js"
+    },
     "./tabs": {
       "types": "./dist/tabs.d.ts",
       "import": "./dist/esm/tabs.js",
