@@ -723,10 +723,13 @@ export class AuthService {
     }
     if (!valid) return rejected("invalid wallet signature");
 
-    await this.prisma.walletNonce.update({
-      where: { id: record.id },
+    // Claim the challenge atomically: only one concurrent request can flip
+    // usedAt from null, so a challenge can mint at most one session.
+    const claimed = await this.prisma.walletNonce.updateMany({
+      where: { id: record.id, usedAt: null, expiresAt: { gt: new Date() } },
       data: { usedAt: new Date() },
     });
+    if (claimed.count === 0) return rejected("challenge already used");
 
     const existing = await this.prisma.user.findUnique({
       where: { stellarAddress: input.address },

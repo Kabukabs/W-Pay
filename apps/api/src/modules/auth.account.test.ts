@@ -169,6 +169,18 @@ function createPrisma() {
         Object.assign(row, data);
         return row;
       }),
+      updateMany: vi.fn(
+        async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+          let count = 0;
+          for (const row of state.walletNonces) {
+            if (matches(row, where)) {
+              Object.assign(row, data);
+              count += 1;
+            }
+          }
+          return { count };
+        },
+      ),
     },
     $executeRaw: vi.fn(async () => 1),
     $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)),
@@ -820,6 +832,25 @@ describe("AuthService refresh, logout, and wallet authentication", () => {
     ).rejects.toThrow("db down");
     expect(audit.record).toHaveBeenCalled();
     expect(prisma).toBeDefined();
+  });
+
+  it("lets only one of two racing verifications consume a challenge", async () => {
+    const { service, state } = setup();
+    const keypair = Keypair.random();
+    const address = keypair.publicKey();
+    const challenge = await service.challenge(address);
+    const signature = keypair.sign(Buffer.from(challenge.message, "utf8")).toString("base64");
+    const input = { address, nonce: challenge.nonce, signature };
+
+    const results = await Promise.allSettled([
+      service.verifyWallet(input),
+      service.verifyWallet(input),
+    ]);
+
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const failed = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
+    expect(String(failed.reason)).toMatch(/challenge already used/);
+    expect(state.walletNonces[0]?.usedAt).toBeInstanceOf(Date);
   });
 });
 
