@@ -588,6 +588,9 @@ model IndexerFailure {
   projection Json?
   attempts   Int       @default(1)
   resolvedAt DateTime?
+  // set when an operator resolves the failure; `reason` is never rewritten
+  resolutionNote String?
+  resolvedBy     String?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 

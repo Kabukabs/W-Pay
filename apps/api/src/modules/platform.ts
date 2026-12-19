@@ -1147,6 +1147,10 @@ export class NotificationsController {
   }
 }
 
+const IndexerResolveSchema = z
+  .object({ note: z.string().trim().min(1).max(500).optional() })
+  .optional();
+
 const IndexerReplaySchema = z.object({
   contract: z.string().min(1),
   fromLedger: z.coerce.number().int().min(0).optional(),
@@ -1296,19 +1300,32 @@ export class AdminController {
     };
   }
 
-  @ApiRoute({"summary":"Mark an indexer failure resolved","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"IndexerResolveResponse","errors":[404]})
+  @ApiRoute({"summary":"Mark an indexer failure resolved","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"IndexerResolveResponse","errors":[404,409]})
   @Roles("OPERATOR" as UserRole)
   @Post("indexer/failures/:id/resolve")
-  async resolveIndexerFailure(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+  async resolveIndexerFailure(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body(new ZodPipe(IndexerResolveSchema)) body: z.infer<typeof IndexerResolveSchema>,
+  ) {
     const row = await this.prisma.indexerFailure.findUnique({ where: { id } });
     if (!row) throw new NotFoundException("indexer failure not found");
-    await this.prisma.indexerFailure.update({
-      where: { id },
-      data: { resolvedAt: new Date(), reason: "manually resolved by operator" },
+    // The original reason stays as it was; only the resolution fields are
+    // written, and only while the row is still unresolved.
+    const updated = await this.prisma.indexerFailure.updateMany({
+      where: { id, resolvedAt: null },
+      data: {
+        resolvedAt: new Date(),
+        resolutionNote: body?.note ?? null,
+        resolvedBy: user.id,
+      },
     });
+    if (updated.count === 0) throw new ConflictException("indexer failure is already resolved");
     await this.audit.record(user, "indexer.failure.resolve", "IndexerFailure", id, {
       contractId: row.contractId,
       txHash: row.txHash,
+      reason: row.reason,
+      note: body?.note ?? null,
     });
     return { resolved: true };
   }
