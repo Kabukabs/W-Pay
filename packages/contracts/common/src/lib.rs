@@ -5,8 +5,19 @@
 //! one place means a security fix only has to be made once.
 
 #![no_std]
+// Events::publish and update_current_contract_wasm are deprecated in SDK 29, but
+// the tuple event schema is consumed by the indexer; migrate events and the
+// decoder together.
+#![allow(deprecated)]
 
-use soroban_sdk::{contractclient, contracterror, contracttype, Address, Env, String};
+use soroban_sdk::{contractclient, contracterror, contracttype, Address, BytesN, Env, String};
+
+/// Maximum time between creating an escrow and its `release_at` timestamp.
+///
+/// Mirrors `ESCROW_MAX_RELEASE_HORIZON_MS` in `@wpay/types`; both the contract
+/// and the API enforce the same 365-day window so direct contract callers and
+/// API clients agree on what is a valid release date.
+pub const MAX_ESCROW_RELEASE_HORIZON_SECS: u64 = 365 * 24 * 60 * 60;
 
 /// Errors shared by every W-Pay contract.
 ///
@@ -148,6 +159,16 @@ pub trait PaymentRouterInterface {
     ) -> Result<i128, Error>;
 }
 
+/// Narrow view of `UpgradeManager` used by upgradeable contracts.
+///
+/// Only `consume_upgrade` is exposed: a target contract calls it after its own
+/// admin authorizes an upgrade, and UpgradeManager verifies that the exact
+/// wasm hash was approved for that target after its timelock.
+#[contractclient(name = "UpgradeManagerClient")]
+pub trait UpgradeManagerInterface {
+    fn consume_upgrade(env: Env, target: Address, wasm_hash: BytesN<32>) -> Result<(), Error>;
+}
+
 #[contracttype]
 #[derive(Clone, Debug)]
 pub enum Key {
@@ -159,6 +180,8 @@ pub enum Key {
     PauseAuthority,
     /// Local pause flag.
     Paused,
+    /// UpgradeManager contract authorized to approve wasm upgrades.
+    UpgradeManager,
 }
 
 /// Role based access control backed by instance storage.
@@ -364,6 +387,71 @@ pub mod validation {
         if timestamp <= env.ledger().timestamp() {
             return Err(Error::InvalidInput);
         }
+        Ok(())
+    }
+
+    /// Rejects a deadline that is not strictly in the future or that lies more
+    /// than `horizon_secs` beyond the current ledger timestamp.
+    pub fn require_future_within(
+        env: &soroban_sdk::Env,
+        timestamp: u64,
+        horizon_secs: u64,
+    ) -> Result<(), Error> {
+        require_future(env, timestamp)?;
+        if timestamp.saturating_sub(env.ledger().timestamp()) > horizon_secs {
+            return Err(Error::LimitExceeded);
+        }
+        Ok(())
+    }
+}
+
+/// Timelocked, target-bound wasm upgrade hook shared by every upgradeable
+/// contract.
+///
+/// A contract stores the `UpgradeManager` address once with
+/// [`set_manager`] (admin only). Its `upgrade` entry point then calls
+/// [`apply`], which requires a local `Admin`, asks `UpgradeManager` to consume
+/// an approval bound to this contract's address and the exact wasm hash, and
+/// only then updates the contract's wasm. State is preserved because the
+/// contract id does not change; the `Key::Initialized` guard still rejects
+/// re-initialization after an upgrade.
+pub mod upgrade {
+    use super::{access, Error, Key, Role, UpgradeManagerClient};
+    use soroban_sdk::{symbol_short, Address, BytesN, Env};
+
+    /// Configures the `UpgradeManager` that may authorize upgrades for this
+    /// contract. Admin only and requires the caller's authorization.
+    pub fn set_manager(env: &Env, caller: &Address, manager: &Address) -> Result<(), Error> {
+        caller.require_auth();
+        access::require_role(env, Role::Admin, caller)?;
+        env.storage().instance().set(&Key::UpgradeManager, manager);
+        env.events()
+            .publish((symbol_short!("upmgr"),), (caller, manager));
+        Ok(())
+    }
+
+    pub fn manager(env: &Env) -> Option<Address> {
+        env.storage().instance().get(&Key::UpgradeManager)
+    }
+
+    /// Applies a wasm hash authorized by `UpgradeManager` for this contract.
+    pub fn apply(env: &Env, caller: &Address, wasm_hash: &BytesN<32>) -> Result<(), Error> {
+        caller.require_auth();
+        access::require_role(env, Role::Admin, caller)?;
+        let manager = manager(env).ok_or(Error::NotInitialized)?;
+        let target = env.current_contract_address();
+        match UpgradeManagerClient::new(env, &manager).try_consume_upgrade(&target, wasm_hash) {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(Error::Unauthorized),
+            Err(Ok(err)) => return Err(err),
+            Err(Err(_)) => return Err(Error::Unauthorized),
+        }
+        env.deployer()
+            .update_current_contract_wasm(wasm_hash.clone());
+        env.events().publish(
+            (symbol_short!("upgraded"),),
+            (target, wasm_hash.clone(), caller.clone()),
+        );
         Ok(())
     }
 }

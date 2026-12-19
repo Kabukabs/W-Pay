@@ -128,6 +128,12 @@ Automation routes:
 | `GET /v1/admin/settlements/reconciliation` | `OPERATOR` (scoped for merchants) | Per-token payable/allocated totals, treasury fees, window status and invariant counters; mixed-asset sums are never reported as one total |
 | `POST /v1/admin/settlements/:id/retry` | `ADMIN` | Clear a batch's backoff after investigation |
 
+The admin dashboard Settlements tab exposes these controls directly: automation
+status and prepare runs for `OPERATOR` and `ADMIN`, confirmation-gated signed
+execute runs and failed-batch retry for `ADMIN`, and reconciliation totals with
+optional merchant/token filters and highlighted invariant failures for both
+staff roles. The API and curl examples remain available for automation.
+
 The manual operator flow above remains available and is still required when
 automation is `off`, when a batch is non-retryably blocked, or when an operator
 wants to re-check the intent before signing. Automatic execution signs with the

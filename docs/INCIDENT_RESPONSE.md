@@ -117,7 +117,29 @@ reconcile. Off-chain merchant/user records not on chain require the backup.
 4. If funds moved to a wrong destination, legal/ops handling depends on the
    destination; there is no admin seizure path by design.
 
-### 4.8 Maintenance catch-up failing
+### 4.8 Unexpected or unapproved contract upgrade
+
+1. Treat as SEV-1 if a pending, approved or applied wasm hash is not part of a
+   reviewed release. Pause the affected contracts with the Pauser authority.
+2. Inspect the upgrade state without signing anything:
+   `pnpm upgrade:testnet status <contract>`. Check `upgrade_manager` matches the
+   expected `UpgradeManager`, and inspect `pending` and `approved` on the manager.
+3. If a proposal or approval exists that was not authorized, have the
+   `UpgradeManager` admin call `cancel(caller, target)` (or
+   `pnpm upgrade:testnet cancel <contract>`) to remove it. Cancelling clears both
+   pending proposals and unconsumed approvals, and `consume_upgrade` will then
+   reject the target.
+4. If `apply` already ran, the wasm changed while storage was preserved. Do not
+   attempt to "downgrade" with an unreviewed hash: prepare a reviewed replacement
+   wasm, run the same target-bound proposal/timelock/apply flow, and preserve all
+   transaction hashes and events (`upmgr`, `propose`, `execute`, `consume`,
+   `upgraded`, `cancel`).
+5. If an admin key may be compromised, follow 4.5 (pause, rotate/revoke) before
+   cancelling; a compromised admin can re-propose until its authority is removed.
+6. Record the target contract, wasm hash, executor, proposal/execution/apply
+   transaction hashes and whether any approval was consumed.
+
+### 4.9 Maintenance catch-up failing
 
 While this workflow fails, webhooks, invoice expiry, indexing and settlement
 are not being caught up.

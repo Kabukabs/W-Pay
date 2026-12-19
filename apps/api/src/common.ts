@@ -46,6 +46,24 @@ export interface AuthUser {
   viaApiKey: boolean;
 }
 
+/** Requires a linked wallet before building a wallet-signed transaction intent. */
+export function requireStellarAddress(user: AuthUser): string {
+  if (!user.stellarAddress) {
+    throw new BadRequestException("a linked Stellar address is required for this action");
+  }
+  return user.stellarAddress;
+}
+
+export function requireWalletAddress(
+  user: AuthUser,
+  expectedAddress: string,
+  message: string,
+): string {
+  const address = requireStellarAddress(user);
+  if (address !== expectedAddress) throw new ForbiddenException(message);
+  return address;
+}
+
 /**
  * Decodes an opaque page cursor emitted by `encodeCursor` into a Prisma
  * `cursor` clause. Invalid cursors are a client error, never a 500.

@@ -476,6 +476,20 @@ describe("OpenAPI document", () => {
     }
     expect(components.schemas.ApiErrorBody?.properties).toBeDefined();
     expect(components.schemas.CreatePaymentInput?.properties).toBeDefined();
+    const withdrawProperties = components.schemas.WithdrawInput?.properties as
+      | Record<string, JsonObject>
+      | undefined;
+    expect(withdrawProperties?.token?.pattern).toBe("^C[A-Z2-7]{55}$");
+    expect(withdrawProperties?.to?.pattern).toBe("^G[A-Z2-7]{55}$");
+    expect(withdrawProperties?.amount?.maxLength).toBe(39);
+    const refundRejectProperties = components.schemas.RejectRefundInput?.properties as
+      | Record<string, JsonObject>
+      | undefined;
+    expect(refundRejectProperties?.reason?.maxLength).toBe(128);
+    expect(refundRejectProperties?.reason?.pattern).toBe("^[^\\u0000-\\u001F\\u007F]+$");
+    const settlementCreatedProperties = components.schemas.SettlementBatchCreatedResponse
+      ?.properties as Record<string, JsonObject> | undefined;
+    expect(settlementCreatedProperties?.intent?.nullable).not.toBe(true);
     const paymentProperties = components.schemas.PaymentRecord?.properties as Record<string, JsonObject>;
     expect(paymentProperties.amount?.type).toBe("string");
     expect(paymentProperties.fee?.type).toBe("string");

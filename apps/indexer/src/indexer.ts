@@ -5,7 +5,15 @@ import {
   type RpcClientOptions,
   type RpcHealthReport,
 } from "@wpay/sdk";
-import { Prisma, createNotification, type NotificationInput, type PrismaClient } from "@wpay/database";
+import {
+  Prisma,
+  createNotification,
+  createWebhookDeliveries,
+  type NotificationInput,
+  type PrismaClient,
+  type WebhookDeliveryInput,
+} from "@wpay/database";
+import type { WebhookEvent, WebhookEventDataMap } from "@wpay/types";
 import {
   decodeEvent,
   eventPayload,
@@ -26,6 +34,13 @@ export interface IndexerOptions {
 }
 
 export type IngestStatus = "succeeded" | "failed" | "skipped";
+type WebhookDraft = {
+  [Event in WebhookEvent]: Omit<WebhookDeliveryInput, "event" | "payload"> & {
+    event: Event;
+    payload: WebhookEventDataMap[Event] & Record<string, unknown>;
+  };
+}[WebhookEvent];
+export type WebhookCollector = (draft: WebhookDraft) => void;
 
 export interface IngestResult {
   contract: ContractName;
@@ -289,10 +304,21 @@ export class Indexer {
     for (const row of rows) {
       const projection = row.projection as unknown as Projection;
       const drafts: NotificationInput[] = [];
+      const webhookDrafts: WebhookDraft[] = [];
       try {
-        const applied = await this.prisma.$transaction((tx) =>
-          applyProjection(tx, projection, (draft) => drafts.push(draft)),
-        );
+        const applied = await this.prisma.$transaction(async (tx) => {
+          const didApply = await applyProjection(
+            tx,
+            projection,
+            (draft) => drafts.push(draft),
+            undefined,
+            (draft) => webhookDrafts.push(draft),
+          );
+          if (didApply) {
+            for (const draft of webhookDrafts) await createWebhookDeliveries(tx, draft);
+          }
+          return didApply;
+        });
         if (applied) {
           await this.emitNotifications(drafts);
           await this.prisma.indexerFailure.update({
@@ -385,6 +411,7 @@ export class Indexer {
 
       const drafts: NotificationInput[] = [];
       const eventLockKey = `${event.txHash}:${eventIndex}`;
+      const webhookDrafts: WebhookDraft[] = [];
       try {
         const outcome = await this.prisma.$transaction(async (tx) => {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${contractId}), hashtext(${eventLockKey}))`;
@@ -431,6 +458,7 @@ export class Indexer {
             (reason) => {
               rejection = reason;
             },
+            (draft) => webhookDrafts.push(draft),
           );
           if (!didApply) {
             await tx.indexerFailure.create({
@@ -444,6 +472,8 @@ export class Indexer {
                 projection: projection as unknown as Prisma.InputJsonValue,
               },
             });
+          } else {
+            for (const draft of webhookDrafts) await createWebhookDeliveries(tx, draft);
           }
           return { didApply, archived: false };
         });
@@ -939,6 +969,7 @@ async function applyPaymentSettled(
   p: Extract<Projection, { type: "payment.settled" }>,
   notify?: NotificationCollector,
   reject?: (reason: string) => void,
+  webhook?: WebhookCollector,
 ): Promise<boolean> {
   const fail = (reason: string): false => {
     reject?.(reason);
@@ -1011,10 +1042,8 @@ async function applyPaymentSettled(
     return fail("payment merchant does not match the event registry merchant");
   }
 
-  // A settled payment must never be re-pointed at a different transaction, but
-  // replaying the same settle event is an idempotent no-op rather than a
-  // permanent dead-letter failure.
-  if (payment.status === "SETTLED") return payment.txHash === p.txHash;
+  // A settled payment must never be re-pointed at a different transaction.
+  if (payment.status === "SETTLED" && payment.txHash !== p.txHash) return false;
 
   const alreadyLinked = await tx.payment.findUnique({ where: { contractPaymentId } });
   if (alreadyLinked && alreadyLinked.id !== payment.id) {
@@ -1028,7 +1057,33 @@ async function applyPaymentSettled(
     where: { id: payment.id },
     data: {
       status: "SETTLED",
+  if (payment.status !== "SETTLED") {
+    payment = await tx.payment.update({
+      where: { id: payment.id },
+      data: {
+        status: "SETTLED",
+        txHash: p.txHash,
+        ledger: p.ledger,
+        contractPaymentId,
+        contractMerchantId: p.contractMerchantId
+          ? BigInt(p.contractMerchantId)
+          : payment.contractMerchantId,
+        fee,
+        net: amount - fee,
+        settledAt: payment.settledAt ?? new Date(),
+      },
+    });
+  }
+
+  webhook?.({
+    merchantId: payment.merchantId,
+    event: "payment.settled",
+    dedupeKey: `${payment.id}:${p.txHash}`,
+    payload: {
+      paymentId: payment.id,
+      merchantId: payment.merchantId,
       txHash: p.txHash,
+      contractPaymentId: contractPaymentId.toString(),
       ledger: p.ledger,
       contractPaymentId,
       contractMerchantId: p.contractMerchantId
@@ -1038,6 +1093,9 @@ async function applyPaymentSettled(
       fee,
       net: amount - fee,
       settledAt: payment.settledAt ?? new Date(),
+      amount: amount.toString(),
+      fee: fee.toString(),
+      net: payment.net.toString(),
     },
   });
 
@@ -1074,9 +1132,8 @@ async function applyPaymentSettled(
         ],
       }
     : { status: "OPEN" as const };
-  let linkedInvoices = 0;
   if (payment.memo) {
-    const memoResult = await tx.invoice.updateMany({
+    await tx.invoice.updateMany({
       where: {
         number: payment.memo,
         merchantId: payment.merchantId,
@@ -1093,9 +1150,8 @@ async function applyPaymentSettled(
         txHash: p.txHash,
       },
     });
-    linkedInvoices += memoResult.count;
   }
-  const contractResult = await tx.invoice.updateMany({
+  await tx.invoice.updateMany({
     where: {
       contractPaymentId,
       merchantId: payment.merchantId,
@@ -1111,9 +1167,8 @@ async function applyPaymentSettled(
       txHash: p.txHash,
     },
   });
-  linkedInvoices += contractResult.count;
 
-  if (linkedInvoices > 0 && typeof tx.invoice.findMany === "function") {
+  if (typeof tx.invoice.findMany === "function") {
     const invoices = await tx.invoice.findMany({
       where: {
         txHash: p.txHash,
@@ -1123,6 +1178,19 @@ async function applyPaymentSettled(
       select: { id: true, number: true, merchantId: true, amount: true },
     });
     for (const invoice of invoices) {
+      webhook?.({
+        merchantId: invoice.merchantId,
+        event: "invoice.paid",
+        dedupeKey: `${invoice.id}:${p.txHash}`,
+        payload: {
+          invoiceId: invoice.id,
+          number: invoice.number,
+          merchantId: invoice.merchantId,
+          amount: invoice.amount.toString(),
+          paymentId: payment.id,
+          txHash: p.txHash,
+        },
+      });
       notify?.({
         type: "invoice.paid",
         title: "Invoice paid",
@@ -1150,10 +1218,11 @@ export async function applyProjection(
   projection: Projection,
   notify?: NotificationCollector,
   reject?: (reason: string) => void,
+  webhook?: WebhookCollector,
 ): Promise<boolean> {
   switch (projection.type) {
     case "payment.settled":
-      return applyPaymentSettled(tx, projection, notify, reject);
+      return applyPaymentSettled(tx, projection, notify, reject, webhook);
 
     case "payment.refunded": {
       const payment = await tx.payment.findUnique({
@@ -1164,11 +1233,26 @@ export async function applyProjection(
       // Cumulative refunds only grow; a replayed older event must not lower
       // the recorded total or un-refund a payment.
       if (refunded < payment.refunded) return true;
+      const status = refunded >= payment.net ? "REFUNDED" : "PARTIALLY_REFUNDED";
       await tx.payment.update({
         where: { id: payment.id },
         data: {
           refunded,
-          status: refunded >= payment.net ? "REFUNDED" : "PARTIALLY_REFUNDED",
+          status,
+        },
+      });
+      webhook?.({
+        merchantId: payment.merchantId,
+        event: "payment.refunded",
+        dedupeKey: `${payment.id}:${projection.txHash}`,
+        payload: {
+          paymentId: payment.id,
+          merchantId: payment.merchantId,
+          contractPaymentId: projection.contractPaymentId,
+          refunded: refunded.toString(),
+          amount: payment.net.toString(),
+          status,
+          txHash: projection.txHash,
         },
       });
       return true;
@@ -1217,6 +1301,20 @@ export async function applyProjection(
         },
         dedupeKey: `refund.requested:${refund.id}`,
       });
+      webhook?.({
+        merchantId: refund.merchantId,
+        event: "refund.requested",
+        dedupeKey: `${refund.id}:${projection.txHash}`,
+        payload: {
+          refundId: refund.id,
+          paymentId: refund.paymentId,
+          merchantId: refund.merchantId,
+          amount: refund.amount.toString(),
+          reason: refund.reason,
+          contractRefundId: projection.contractRefundId,
+          txHash: projection.txHash,
+        },
+      });
       return true;
     }
 
@@ -1259,16 +1357,46 @@ export async function applyProjection(
             },
             dedupeKey: `${projection.type}:${refund.id}`,
           });
+          if (approved) {
+            webhook?.({
+              merchantId: refund.merchantId,
+              event: "refund.approved",
+              dedupeKey: `${refund.id}:${projection.txHash}`,
+              payload: {
+                refundId: refund.id,
+                paymentId: refund.paymentId,
+                merchantId: refund.merchantId,
+                amount: refund.amount.toString(),
+                contractRefundId: projection.contractRefundId,
+                txHash: projection.txHash,
+              },
+            });
+          }
         }
         return true;
       }
-      const existing = await tx.refund.count({
-        where: {
-          contractRefundId,
-          status: { in: ["APPROVED", "REJECTED"] },
-        },
-      });
-      return existing > 0;
+      const existing = (
+        await tx.refund.findMany({
+          where: { contractRefundId, status: target },
+          take: 1,
+        })
+      )[0] ?? null;
+      if (existing && projection.type === "refund.approved") {
+        webhook?.({
+          merchantId: existing.merchantId,
+          event: "refund.approved",
+          dedupeKey: `${existing.id}:${projection.txHash}`,
+          payload: {
+            refundId: existing.id,
+            paymentId: existing.paymentId,
+            merchantId: existing.merchantId,
+            amount: existing.amount.toString(),
+            contractRefundId: projection.contractRefundId,
+            txHash: projection.txHash,
+          },
+        });
+      }
+      return existing !== null;
     }
 
     case "escrow.created": {
@@ -1368,6 +1496,45 @@ export async function applyProjection(
             },
             dedupeKey: `${eventType}:${escrow.id}:${projection.txHash}`,
           });
+          if (projection.status === "DISPUTED") {
+            webhook?.({
+              merchantId: escrow.merchantId,
+              event: "escrow.disputed",
+              dedupeKey: `${escrow.id}:${projection.txHash}`,
+              payload: {
+                escrowId: escrow.id,
+                merchantId: escrow.merchantId,
+                contractEscrowId: projection.contractEscrowId,
+                previousStatus: escrow.status,
+                status: "DISPUTED",
+                resolved,
+                amount: escrow.amount.toString(),
+                payerAddress: escrow.payerAddress,
+                payeeAddress: escrow.payeeAddress,
+                arbiterAddress: escrow.arbiterAddress,
+                txHash: projection.txHash,
+              },
+            });
+          } else if (projection.status === "RELEASED") {
+            webhook?.({
+              merchantId: escrow.merchantId,
+              event: "escrow.released",
+              dedupeKey: `${escrow.id}:${projection.txHash}`,
+              payload: {
+                escrowId: escrow.id,
+                merchantId: escrow.merchantId,
+                contractEscrowId: projection.contractEscrowId,
+                previousStatus: escrow.status,
+                status: "RELEASED",
+                resolved,
+                amount: escrow.amount.toString(),
+                payerAddress: escrow.payerAddress,
+                payeeAddress: escrow.payeeAddress,
+                arbiterAddress: escrow.arbiterAddress,
+                txHash: projection.txHash,
+              },
+            });
+          }
         }
         return true;
       }
@@ -1456,6 +1623,23 @@ export async function applyProjection(
         },
         dedupeKey: `invoice.paid:${invoice.id}:${projection.txHash}`,
       });
+      webhook?.({
+        merchantId: invoice.merchantId,
+        event: "invoice.paid",
+        dedupeKey: `${invoice.id}:${projection.txHash}`,
+        payload: {
+          invoiceId: invoice.id,
+          number: invoice.number,
+          merchantId: invoice.merchantId,
+          amount: invoice.amount.toString(),
+          paymentId,
+          txHash: projection.txHash,
+          contractInvoiceId: projection.contractInvoiceId,
+          ...(projection.contractPaymentId
+            ? { contractPaymentId: projection.contractPaymentId }
+            : {}),
+        },
+      });
       return true;
     }
 
@@ -1488,6 +1672,23 @@ export async function applyProjection(
             },
             dedupeKey: `${eventType}:${invoice.id}`,
           });
+          if (projection.status === "EXPIRED") {
+            webhook?.({
+              merchantId: invoice.merchantId,
+              event: "invoice.expired",
+              dedupeKey: invoice.id,
+              payload: {
+                invoiceId: invoice.id,
+                number: invoice.number,
+                merchantId: invoice.merchantId,
+                amount: invoice.amount.toString(),
+                dueAt: invoice.dueAt.toISOString(),
+                status: projection.status,
+                contractInvoiceId: projection.contractInvoiceId,
+                txHash: projection.txHash,
+              },
+            });
+          }
         }
         return true;
       }
@@ -1581,6 +1782,24 @@ export async function applyProjection(
           txHash: projection.txHash,
         },
       });
+      if (plan) {
+        webhook?.({
+          merchantId: plan.merchantId,
+          event: "subscription.charged",
+          dedupeKey: `${subscription.id}:${projection.txHash}`,
+          payload: {
+            subscriptionId: subscription.id,
+            planId: subscription.planId,
+            merchantId: plan.merchantId,
+            contractSubId: projection.contractSubId,
+            amount: projection.amount,
+            cyclesCharged: projection.cyclesCharged,
+            prepaid: (prepaid > 0n ? prepaid : 0n).toString(),
+            status: "ACTIVE",
+            txHash: projection.txHash,
+          },
+        });
+      }
       return true;
     }
 
@@ -1775,6 +1994,18 @@ export async function applyProjection(
               txHash: projection.txHash,
             },
             dedupeKey: `${eventType}:${merchant.id}:${projection.txHash}`,
+          });
+          webhook?.({
+            merchantId: merchant.id,
+            event: "merchant.status_changed",
+            dedupeKey: `${merchant.id}:${projection.txHash}`,
+            payload: {
+              merchantId: merchant.id,
+              registryId: projection.registryId,
+              previousStatus: merchant.status,
+              status: projection.status,
+              txHash: projection.txHash,
+            },
           });
         }
         return true;

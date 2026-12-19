@@ -34,9 +34,9 @@ release. Items marked **OWNER** cannot be completed by the repository alone.
 - [ ] Mainnet deployment record created; old records preserved
 - [ ] Contract source hashes recorded and reproducible
 - [ ] Storage TTL extension implemented and tested — **OPEN (G-07)**
-- [ ] Upgrade and migration procedure rehearsed on Testnet
+- [ ] Every upgradeable contract linked to `UpgradeManager`; `propose`/`cancel`/`execute`/`apply` and wrong-target/stale-hash rejection rehearsed on Testnet with `scripts/upgrade-contracts.cjs`
 - [ ] Emergency pause verified by an authorized non-admin signer
-- [ ] Escrow release/refund/dispute paths verified on Testnet
+- [ ] Escrow release/refund/dispute paths verified on Testnet, including the `release_at` boundary (payee release allowed, payer refund disallowed) and the 365-day creation horizon
 - [ ] Subscription limits/expiry/revocation verified on Testnet
 
 ## 4. Payments and reconciliation

@@ -9,7 +9,6 @@ import type { AuthUser } from "../common";
 import type { PrismaService } from "../prisma.service";
 import type { SorobanService } from "../soroban.service";
 import type { AuditService } from "../audit.service";
-import type { WebhooksService } from "../webhooks/webhooks.service";
 
 const PAYER = `G${"A".repeat(55)}`;
 const TOKEN = `C${"B".repeat(55)}`;
@@ -68,7 +67,6 @@ function build(options: {
     prisma as unknown as PrismaService,
     soroban as unknown as SorobanService,
     { record: vi.fn() } as unknown as AuditService,
-    { enqueueForMerchant: vi.fn() } as unknown as WebhooksService,
   );
   return { service, soroban, intent };
 }

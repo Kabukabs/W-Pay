@@ -279,6 +279,22 @@ impl SettlementManager {
         env.storage().instance().get(&DataKey::Count).unwrap_or(0)
     }
 
+    pub fn set_upgrade_manager(env: Env, caller: Address, manager: Address) -> Result<(), Error> {
+        wpay_common::upgrade::set_manager(&env, &caller, &manager)
+    }
+
+    pub fn upgrade_manager(env: Env) -> Option<Address> {
+        wpay_common::upgrade::manager(&env)
+    }
+
+    pub fn upgrade(
+        env: Env,
+        caller: Address,
+        wasm_hash: soroban_sdk::BytesN<32>,
+    ) -> Result<(), Error> {
+        wpay_common::upgrade::apply(&env, &caller, &wasm_hash)
+    }
+
     pub fn grant_role(
         env: Env,
         caller: Address,

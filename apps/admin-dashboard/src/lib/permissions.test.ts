@@ -16,7 +16,14 @@ describe("admin capabilities", () => {
     expect(caps.settlementCancellation).toBe(true);
     expect(caps.merchantReview).toBe(true);
     expect(caps.auditRead).toBe(true);
+    expect(caps.settlementAutomationRead).toBe(true);
+    expect(caps.settlementAutomationPrepare).toBe(true);
+    expect(caps.settlementAutomationExecute).toBe(true);
+    expect(caps.settlementRetry).toBe(true);
+    expect(caps.settlementReconciliationRead).toBe(true);
     expect(caps.indexerReadAndResolve).toBe(true);
+    expect(caps.indexerConsistencyRead).toBe(true);
+    expect(caps.indexerReplay).toBe(true);
     expect(treasuryWithdrawDisabled("ADMIN", true)).toBe(false);
     expect(settlementCancelDisabled("ADMIN")).toBe(false);
   });
@@ -30,7 +37,15 @@ describe("admin capabilities", () => {
     expect(caps.settlementBatchPrep).toBe(true);
     expect(caps.merchantReview).toBe(true);
     expect(caps.auditRead).toBe(true);
+    expect(caps.settlementAutomationRead).toBe(true);
+    expect(caps.settlementAutomationPrepare).toBe(true);
+    expect(caps.settlementAutomationExecute).toBe(false);
+    expect(caps.settlementRetry).toBe(false);
+    expect(caps.settlementReconciliationRead).toBe(true);
+    expect(caps.settlementExecutionSigning).toBe(false);
     expect(caps.indexerReadAndResolve).toBe(true);
+    expect(caps.indexerConsistencyRead).toBe(true);
+    expect(caps.indexerReplay).toBe(false);
     expect(treasuryWithdrawDisabled("OPERATOR", true)).toBe(true);
     expect(settlementCancelDisabled("OPERATOR")).toBe(true);
     expect(adminOnlyReason("Treasury withdrawals", "OPERATOR")).toMatch(/ADMIN/);
@@ -44,6 +59,11 @@ describe("admin capabilities", () => {
       expect(caps.merchantReview).toBe(false);
       expect(caps.auditRead).toBe(false);
       expect(caps.indexerReadAndResolve).toBe(false);
+      expect(caps.settlementAutomationRead).toBe(false);
+      expect(caps.settlementAutomationPrepare).toBe(false);
+      expect(caps.settlementRetry).toBe(false);
+      expect(caps.indexerConsistencyRead).toBe(false);
+      expect(caps.indexerReplay).toBe(false);
     }
   });
 

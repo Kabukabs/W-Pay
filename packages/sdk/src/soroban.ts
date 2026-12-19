@@ -65,6 +65,13 @@ export type TransactionOutcome =
   | { status: "FAILED"; hash: string; ledger?: number; error?: string }
   | { status: "NOT_FOUND"; hash: string };
 
+export class SorobanSimulationError extends Error {
+  constructor(readonly simulationError: string) {
+    super(`simulation failed: ${simulationError}`);
+    this.name = "SorobanSimulationError";
+  }
+}
+
 export interface AwaitTransactionOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -316,7 +323,7 @@ export class SorobanGateway {
       timeoutMs: request.timeoutMs,
     });
     if (rpc.Api.isSimulationError(simulation)) {
-      throw new Error(`simulation failed: ${simulation.error}`);
+      throw new SorobanSimulationError(simulation.error);
     }
     if (!simulation.result) {
       throw new Error("simulation returned no value");

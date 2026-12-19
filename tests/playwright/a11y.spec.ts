@@ -596,6 +596,85 @@ test.describe("admin dashboard accessibility", () => {
           ],
         });
       }
+      if (path === "/v1/admin/settlements/automation") {
+        return json(200, {
+          mode: "prepare",
+          operatorAddress: WALLET,
+          executorAvailable: true,
+          items: [
+            {
+              id: "set_auto_a11y",
+              token: CONTRACT,
+              status: "FAILED",
+              total: "25000000",
+              periodStart: now,
+              periodEnd: now,
+              windowIdOnChain: null,
+              txHash: null,
+              attempts: 1,
+              lastError: "horizon timeout",
+              lastAttemptAt: now,
+              nextAttemptAt: now,
+              terminalAt: null,
+              createdAt: now,
+              executedAt: null,
+              entries: [],
+            },
+          ],
+          nextCursor: null,
+        });
+      }
+      if (path === "/v1/admin/settlements/reconciliation") {
+        return json(200, {
+          generatedAt: now,
+          filters: { merchantId: null, token: null },
+          settings: {
+            mode: "prepare",
+            holdHours: 24,
+            maxEntries: 100,
+            retryMinutes: 5,
+            alertMinutes: 30,
+            executorAvailable: true,
+          },
+          tokens: [],
+          invariants: {
+            settledWithoutTx: 0,
+            paidInvoicesWithoutPayment: 0,
+            executedWithoutTx: 0,
+            unallocatedPayments: 0,
+            windowTotalMismatch: [],
+          },
+          payments: null,
+          merchants: null,
+          windows: null,
+          treasury: null,
+        });
+      }
+      if (path === "/v1/admin/indexer/consistency") {
+        return json(200, {
+          generatedAt: now,
+          ok: true,
+          contracts: [
+            {
+              contractId: CONTRACT,
+              configured: true,
+              lastLedger: 5698170,
+              cursor: null,
+              lagMinutes: 1,
+              stale: false,
+            },
+          ],
+          events: { total: 1, byKind: { payment: 1 }, oldestLedger: 1, latestLedger: 5698170 },
+          failures: { unresolved: 0, oldestUnresolvedAt: null, maxAttempts: 0 },
+          gaps: { unresolved: 0, oldestDetectedAt: null, items: [] },
+          invariants: {
+            settledWithoutContractLink: 0,
+            paidInvoicesWithoutPayment: 0,
+            executedWindowsWithoutTx: 0,
+            unknownEvents: 0,
+          },
+        });
+      }
       if (path === "/v1/treasury/overview") {
         return json(200, {
           vaultConfigured: true,

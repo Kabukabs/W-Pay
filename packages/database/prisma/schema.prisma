@@ -444,6 +444,7 @@ model WebhookDelivery {
   endpointId     String
   event          String
   payload        Json
+  dedupeKey      String?               @unique
   status         WebhookDeliveryStatus @default(PENDING)
   attempts       Int                   @default(0)
   responseStatus Int?

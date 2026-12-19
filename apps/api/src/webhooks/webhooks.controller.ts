@@ -16,6 +16,7 @@ import {
   type CreateWebhookInput,
   type UpdateWebhookInput,
 } from "@wpay/types";
+import { CreateWebhookSchema, ResourceIdSchema, type CreateWebhookInput } from "@wpay/types";
 import { WebhooksService } from "./webhooks.service";
 import { CurrentUser, ZodPipe, type AuthUser } from "../common";
 import { ApiRoute } from "../openapi";
@@ -52,7 +53,10 @@ export class WebhooksController {
 
   @ApiRoute({"summary":"List webhook endpoints for a merchant","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"}],"status":200,"response":"WebhookEndpointPage","errors":[400,404]})
   @Get()
-  list(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId: string) {
+  list(
+    @CurrentUser() user: AuthUser,
+    @Query("merchantId", new ZodPipe(ResourceIdSchema)) merchantId: string,
+  ) {
     return this.webhooks.list(user, merchantId);
   }
 

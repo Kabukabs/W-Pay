@@ -23,7 +23,7 @@ Soroban SDK 29. Build target: `wasm32v1-none` (see `scripts/build-contracts.sh`)
 | `settlement-manager` | Settlement batches and execution records |
 | `treasury-vault` | Fee custody and authorized withdrawals |
 | `emergency-pause` | Global/per-contract pause with authority or admin |
-| `upgrade-manager` | Wasm hash proposals, delay, upgrade execution |
+| `upgrade-manager` | Target-bound timelocked wasm upgrade approvals and self-upgrade |
 | `price-oracle` | Admin-published asset prices with staleness bounds |
 | `governance` | Proposals, voting, execution threshold |
 | `impact-nft` | Non-transferable impact receipts |
@@ -41,7 +41,27 @@ remaining refundable amount. The platform fee is held by the treasury and is not
 refundable through the settlement-funded refund flow.
 
 **Escrow**: `FUNDED → RELEASED` or `FUNDED → REFUNDED`; `FUNDED → DISPUTED →
-RELEASED/REFUNDED`. Only the payer may open a dispute; the operator resolves it.
+RELEASED/REFUNDED`. Either the payer or the payee may open a dispute; only the
+arbiter recorded at creation can resolve it.
+
+`EscrowManager.create` validates the release window before pulling funds:
+
+- `release_at` must be strictly greater than the current ledger timestamp.
+  Zero, past and equal-to-now values return `Error::InvalidInput`.
+- `release_at - now` must not exceed `MAX_ESCROW_RELEASE_HORIZON_SECS`
+  (`365 * 24 * 60 * 60` = 31,536,000 seconds, 365 days). A timestamp exactly at
+  the horizon is accepted; anything further returns `Error::LimitExceeded`.
+- The API and `@wpay/types` enforce the same 365-day window: past/zero values
+  fail with `releaseAt must be in the future` and values beyond the horizon fail
+  with `releaseAt must be no more than 365 days in the future` (HTTP `400`).
+- Boundary semantics are strict on the two sides of `release_at`:
+  - At `now == release_at`, the payee may `release` (`now >= release_at`) while
+    the payer may no longer `refund` (`now < release_at`).
+  - Before `release_at`, the payer or arbiter may release and the payer may
+    refund. The arbiter may release or refund at any time, including at the
+    exact boundary.
+  - Disputes can be opened by either party while the escrow is `FUNDED`; the
+    recorded arbiter resolves them to either terminal state.
 
 **Refund request**: `PENDING → APPROVED → EXECUTED` or `PENDING → REJECTED`.
 Approval must be authorized by the merchant's **settlement address**, because
@@ -256,10 +276,73 @@ network) deploy; nothing is deployed as part of CI. See
 [DEPLOYMENTS.md](../DEPLOYMENTS.md) for the required verification steps and
 what to publish after a real deployment.
 
+## Upgrades
+
+Every contract except `upgrade-manager` itself is upgradeable through the same
+target-bound flow implemented in `wpay_common::upgrade`:
+
+1. **Link** — the target's admin calls `set_upgrade_manager(caller, manager)`
+   once. `upgrade_manager()` returns the configured `UpgradeManager` address
+   (event `upmgr` with data `(caller, manager)`). Contracts with no manager
+   configured reject `upgrade`.
+2. **Propose** — an `UpgradeManager` admin calls
+   `propose(caller, target, wasm_hash)`, returning `executable_at = now + delay`.
+   The proposal is stored as `PendingUpgrade { target, wasm_hash, proposed_at,
+   executable_at }` with event `propose` topics `(propose,)` and data
+   `(caller, target, wasm_hash, executable_at)`. Re-proposing replaces the
+   single pending proposal (including its target) and restarts the delay;
+   `pending()` exposes it, and `is_ready()` is true only after the delay.
+3. **Execute after the timelock** — an `UpgradeManager` admin calls
+   `execute(caller, target)`. It requires the pending target to match exactly
+   (`Unauthorized` otherwise) and `now >= executable_at`
+   (`TimelockNotElapsed` before). It clears the pending proposal, records
+   `Approved(target) = { target, wasm_hash, approved_at, approved_by }`, and
+   emits `execute` topics `(execute,)` data `(caller, target, wasm_hash)`.
+   `approved(target)` returns the approved hash until consumed or cancelled.
+4. **Apply on the target** — the target's admin calls
+   `target.upgrade(caller, wasm_hash)`. The target requires the caller's auth and
+   local `Admin` role, then calls `UpgradeManager.consume_upgrade(target,
+   wasm_hash)` (authorized by the target contract address). The manager checks
+   the stored approval for that exact target and hash, removes it before
+   returning, and emits `consume` topics `(consume,)` data `(target, wasm_hash)`.
+   Only after consumption succeeds does the target call
+   `update_current_contract_wasm` and emit `upgraded` topics `(upgraded,)` data
+   `(target, wasm_hash, caller)`. Storage is preserved because the contract id
+   does not change, and `Key::Initialized` still prevents re-initialization.
+5. **Cancel / replace** — an `UpgradeManager` admin calls
+   `cancel(caller, target)`. It removes the pending proposal only when its target
+   matches (otherwise `Unauthorized`), otherwise removes an unconsumed approval
+   for `target`, otherwise returns `NotFound`; both emit `cancel` topics
+   `(cancel,)` data `(caller, target, wasm_hash)`.
+
+Rejections: applying before `execute` fails with `NotFound`; an early `execute`
+fails with `TimelockNotElapsed`; cancelled, re-proposed/stale or wrong-target
+approvals fail (`NotFound` or `Unauthorized`); a hash that differs from the
+approved hash fails with `InvalidInput` and leaves the approval intact; a second
+apply fails with `NotFound` because the approval was consumed; a non-admin caller
+fails with `Unauthorized`.
+
+`UpgradeManager` itself has no `set_upgrade_manager`; it self-upgrades with
+`propose(admin, <upgradeManager id>, wasm_hash)` → delay →
+`upgrade_self(caller)`, which requires the pending target to equal the manager's
+own address, and emits `upgraded` with `(current_contract_id, wasm_hash,
+caller)`. Its fixed delay bounds are 1 hour to 30 days.
+
+The deployment and upgrade rehearsal script is
+`scripts/upgrade-contracts.cjs` (`pnpm upgrade:testnet <command> ...`). It
+provides `link`, `propose`, `execute`, `apply`, `cancel` and `status`; see
+[DEPLOYMENT.md](DEPLOYMENT.md#contract-upgrades-target-bound). The manager's
+timelock is enforced only when admins follow this flow; direct admin setters
+still require multisig custody, and `governance` does not execute upgrades
+automatically.
+
 ## Known limitations
 
 - Fee splitting happens inside `payment-router` and trusts the fee manager's
   configuration; a compromised fee manager admin can set fees up to the cap.
 - `price-oracle` trusts its publisher; consumers must check staleness.
-- Upgrade execution is delayed but not timelocked by governance in all paths.
+- Upgrades require both the `UpgradeManager` admin and the target contract admin
+  to sign the `execute` and `upgrade` calls. Governance does not execute upgrades
+  automatically, and Testnet delay values are not a substitute for multisig key
+  custody. See [KEY_MANAGEMENT.md](KEY_MANAGEMENT.md).
 - No formal verification and no external audit.

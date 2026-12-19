@@ -173,6 +173,7 @@ export function Select(props: {
   id?: string;
   describedBy?: string;
   invalid?: boolean;
+  disabled?: boolean;
 }): ReactNode {
   return (
     <select
@@ -182,6 +183,7 @@ export function Select(props: {
       aria-label={props.ariaLabel}
       aria-describedby={props.describedBy}
       aria-invalid={props.invalid || undefined}
+      disabled={props.disabled}
       onChange={(event) => props.onChange(event.target.value)}
     >
       {props.options.map((option) => (

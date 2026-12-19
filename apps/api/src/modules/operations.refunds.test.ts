@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ForbiddenException, NotFoundException } from "@nestjs/common";
+import { BadRequestException, ForbiddenException, NotFoundException } from "@nestjs/common";
 import type { AuthUser } from "../common";
 import { RefundsService, canAccessRefund, refundListScope } from "./operations";
 
@@ -40,7 +40,6 @@ function makeService(overrides: { findMany?: ReturnType<typeof vi.fn>; findUniqu
   };
   const service = new RefundsService(
     { refund } as never,
-    {} as never,
     {} as never,
     {} as never,
   );
@@ -213,26 +212,44 @@ function lifecycleService(rowOverrides: Record<string, unknown> = {}) {
     notification,
   };
   const audit = { record: vi.fn(async () => undefined) };
-  const webhooks = { enqueueForMerchant: vi.fn(async () => undefined) };
+  const soroban = { approveRefundIntent: vi.fn(async () => ({ xdr: "intent" })) };
   const service = new RefundsService(
     prisma as never,
-    { approveRefundIntent: vi.fn() } as never,
+    soroban as never,
     audit as never,
-    webhooks as never,
   );
-  return { service, notification, audit, webhooks, refundCreate, refundUpdate };
+  return { service, notification, audit, refundCreate, refundUpdate, soroban };
 }
+
+describe("RefundsService wallet-bound approval", () => {
+  it.each([
+    ["unlinked account", user({ role: "ADMIN" }), BadRequestException],
+    [
+      "API key without a wallet",
+      user({ role: "ADMIN", viaApiKey: true, stellarAddress: null }),
+      BadRequestException,
+    ],
+    ["different wallet", user({ role: "ADMIN", stellarAddress: OTHER_PAYER }), ForbiddenException],
+  ] as const)("rejects %s before building or recording approval", async (_name, actor, error) => {
+    const { service, audit, refundUpdate, soroban } = lifecycleService({
+      contractRefundId: 9n,
+    });
+    await expect(service.approve(actor, "ref_1")).rejects.toBeInstanceOf(error);
+    expect(soroban.approveRefundIntent).not.toHaveBeenCalled();
+    expect(refundUpdate).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+});
 
 describe("RefundsService lifecycle notifications", () => {
   it("emits refund.requested with refund, payment, merchant and reason metadata", async () => {
-    const { service, notification, webhooks } = lifecycleService();
+    const { service, notification } = lifecycleService();
     const result = await service.request(user({ stellarAddress: PAYER }), {
       paymentId: "pay_1",
       amount: "500",
       reason: "damaged",
     });
     expect(result.id).toBe("ref_1");
-    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
     expect(notification.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         type: "refund.requested",
@@ -252,7 +269,7 @@ describe("RefundsService lifecycle notifications", () => {
   });
 
   it("still records a refund request when notification storage fails", async () => {
-    const { service, notification, webhooks } = lifecycleService();
+    const { service, notification } = lifecycleService();
     notification.create.mockRejectedValueOnce(new Error("notification store down"));
     const result = await service.request(user({ stellarAddress: PAYER }), {
       paymentId: "pay_1",
@@ -260,7 +277,6 @@ describe("RefundsService lifecycle notifications", () => {
       reason: "damaged",
     });
     expect(result.id).toBe("ref_1");
-    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
   });
 
   it("emits refund.approved and refund.rejected notifications", async () => {

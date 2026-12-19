@@ -164,6 +164,16 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   it("blocks delivery when the stored target is no longer safe", async () => {
     const target = await endpoint(["payment.settled"], "http://10.0.0.5/hook");
     await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "ssrf" });
+    const target = await prisma.webhookEndpoint.create({
+      data: {
+        merchantId,
+        url: "http://10.0.0.5/hook",
+        secret: `whsec_${run}private`,
+        events: ["payment.settled"],
+        active: true,
+      },
+    });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "ssrf" }, "ssrf");
 
     delete process.env.WEBHOOK_ALLOW_PRIVATE_TARGETS;
     try {
@@ -182,7 +192,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     const subscribed = await endpoint(["payment.settled"]);
     await endpoint(["refund.approved"]);
 
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "p1" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "p1" }, "p1");
 
     const queued = await prisma.webhookDelivery.findMany({
       where: { endpoint: { merchantId } },
@@ -197,7 +207,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     const target = await endpoint();
     responses = [200];
     captured.length = 0;
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "abc" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "abc" }, "abc");
 
     const delivered = await service.drain();
     expect(delivered).toBeGreaterThanOrEqual(1);
@@ -321,7 +331,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   it("claims each delivery once when two workers drain concurrently", async () => {
     await endpoint();
     responses = [200, 200];
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "once" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "once" }, "once");
 
     const other = new WebhooksService(prisma as never, config);
     await Promise.all([service.drain(), other.drain()]);
@@ -332,7 +342,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   it("retries a failing endpoint and then dead-letters it", async () => {
     const target = await endpoint();
     responses = [500, 500];
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "retry" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "retry" }, "retry");
 
     // First attempt fails and schedules a backoff.
     expect(await service.drain()).toBe(0);
@@ -503,6 +513,17 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     // Port 1 is reserved and refuses connections.
     const target = await endpoint(["payment.settled"], "http://127.0.0.1:1/hook");
     await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "down" });
+    const target = await prisma.webhookEndpoint.create({
+      data: {
+        merchantId,
+        // Port 1 is reserved and refuses connections.
+        url: "http://127.0.0.1:1/hook",
+        secret: `whsec_${run}dead`,
+        events: ["payment.settled"],
+        active: true,
+      },
+    });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "down" }, "down");
     await service.drain();
 
     const delivery = await prisma.webhookDelivery.findFirst({ where: { endpointId: target.id } });
