@@ -37,6 +37,7 @@ function row(overrides: Record<string, unknown> = {}) {
     website: "https://acme.test",
     description: "Store",
     createdAt: new Date(),
+    updatedAt: new Date("2026-12-17T00:00:00.000Z"),
     ownerUserId: "u_1",
     ...overrides,
   };
@@ -49,14 +50,25 @@ function build(merchantRow = row()) {
       ...data,
     })),
   };
+  const merchant = {
+    findUnique: vi.fn(async () => merchantRow),
+    update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
+      ...merchantRow,
+      ...data,
+    })),
+  };
+  const webhookEndpoint = {
+    findMany: vi.fn(async () => [{ id: "wh_1" }]),
+  };
+  const webhookDelivery = {
+    createMany: vi.fn(async () => ({ count: 1 })),
+  };
+  const tx = { merchant, webhookEndpoint, webhookDelivery };
   const prisma = {
-    merchant: {
-      findUnique: vi.fn(async () => merchantRow),
-      update: vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
-        ...merchantRow,
-        ...data,
-      })),
-    },
+    merchant,
+    $transaction: vi.fn(async (callback: (client: typeof tx) => Promise<unknown>) =>
+      callback(tx),
+    ),
     notification,
   };
   const soroban = {
@@ -71,7 +83,7 @@ function build(merchantRow = row()) {
     soroban as unknown as SorobanService,
     audit as unknown as AuditService,
   );
-  return { service, prisma, soroban, audit, notification };
+  return { service, prisma, soroban, audit, notification, webhookDelivery };
 }
 
 beforeEach(() => {
@@ -82,6 +94,23 @@ describe("MerchantsService status notifications", () => {
   it("emits lifecycle notifications for unregistered merchant approvals, suspensions and reactivations", async () => {
     const approved = build(row({ registryId: null, status: "PENDING" }));
     await approved.service.setStatus(USER, "m_1", "ACTIVE");
+    expect(approved.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            event: "merchant.status_changed",
+            dedupeKey: expect.stringMatching(/^merchant\.status_changed:m_1:/),
+            payload: {
+              merchantId: "m_1",
+              registryId: null,
+              previousStatus: "PENDING",
+              status: "ACTIVE",
+            },
+          }),
+        ],
+      }),
+    );
     expect(approved.notification.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         type: "merchant.approved",

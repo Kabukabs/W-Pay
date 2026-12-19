@@ -42,7 +42,6 @@ function makeService(overrides: { findMany?: ReturnType<typeof vi.fn>; findUniqu
     { refund } as never,
     {} as never,
     {} as never,
-    {} as never,
   );
   return { service, refund };
 }
@@ -213,15 +212,13 @@ function lifecycleService(rowOverrides: Record<string, unknown> = {}) {
     notification,
   };
   const audit = { record: vi.fn(async () => undefined) };
-  const webhooks = { enqueueForMerchant: vi.fn(async () => undefined) };
   const soroban = { approveRefundIntent: vi.fn(async () => ({ xdr: "intent" })) };
   const service = new RefundsService(
     prisma as never,
     soroban as never,
     audit as never,
-    webhooks as never,
   );
-  return { service, notification, audit, webhooks, refundCreate, refundUpdate, soroban };
+  return { service, notification, audit, refundCreate, refundUpdate, soroban };
 }
 
 describe("RefundsService wallet-bound approval", () => {
@@ -246,14 +243,13 @@ describe("RefundsService wallet-bound approval", () => {
 
 describe("RefundsService lifecycle notifications", () => {
   it("emits refund.requested with refund, payment, merchant and reason metadata", async () => {
-    const { service, notification, webhooks } = lifecycleService();
+    const { service, notification } = lifecycleService();
     const result = await service.request(user({ stellarAddress: PAYER }), {
       paymentId: "pay_1",
       amount: "500",
       reason: "damaged",
     });
     expect(result.id).toBe("ref_1");
-    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
     expect(notification.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         type: "refund.requested",
@@ -273,7 +269,7 @@ describe("RefundsService lifecycle notifications", () => {
   });
 
   it("still records a refund request when notification storage fails", async () => {
-    const { service, notification, webhooks } = lifecycleService();
+    const { service, notification } = lifecycleService();
     notification.create.mockRejectedValueOnce(new Error("notification store down"));
     const result = await service.request(user({ stellarAddress: PAYER }), {
       paymentId: "pay_1",
@@ -281,7 +277,6 @@ describe("RefundsService lifecycle notifications", () => {
       reason: "damaged",
     });
     expect(result.id).toBe("ref_1");
-    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
   });
 
   it("emits refund.approved and refund.rejected notifications", async () => {

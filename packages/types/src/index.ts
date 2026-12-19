@@ -287,6 +287,112 @@ export const webhookEvents = [
 export const WebhookEventSchema = z.enum(webhookEvents);
 export type WebhookEvent = z.infer<typeof WebhookEventSchema>;
 
+export interface WebhookEventDataMap {
+  "payment.settled": {
+    paymentId: string;
+    merchantId: string;
+    txHash: string;
+    contractPaymentId: string;
+    ledger: number;
+    amount: string;
+    fee: string;
+    net: string;
+  };
+  "payment.refunded": {
+    paymentId: string;
+    merchantId: string;
+    contractPaymentId: string;
+    refunded: string;
+    amount: string;
+    status: "PARTIALLY_REFUNDED" | "REFUNDED";
+    txHash: string;
+  };
+  "invoice.paid": {
+    invoiceId: string;
+    number: string;
+    merchantId: string;
+    amount: string;
+    paymentId: string | null;
+    txHash: string;
+    contractInvoiceId?: string;
+    contractPaymentId?: string;
+  };
+  "invoice.expired": {
+    invoiceId: string;
+    number: string;
+    merchantId: string;
+    amount: string;
+    dueAt: string;
+    status: "EXPIRED";
+    contractInvoiceId?: string;
+    txHash?: string;
+  };
+  "escrow.released": {
+    escrowId: string;
+    merchantId: string;
+    contractEscrowId: string;
+    previousStatus: string;
+    status: "RELEASED";
+    resolved: boolean;
+    amount: string;
+    payerAddress: string;
+    payeeAddress: string;
+    arbiterAddress: string;
+    txHash: string;
+  };
+  "escrow.disputed": {
+    escrowId: string;
+    merchantId: string;
+    contractEscrowId: string;
+    previousStatus: string;
+    status: "DISPUTED";
+    resolved: boolean;
+    amount: string;
+    payerAddress: string;
+    payeeAddress: string;
+    arbiterAddress: string;
+    txHash: string;
+  };
+  "refund.requested": {
+    refundId: string;
+    paymentId: string;
+    merchantId: string;
+    amount: string;
+    reason: string;
+    contractRefundId: string;
+    txHash: string;
+  };
+  "refund.approved": {
+    refundId: string;
+    paymentId: string;
+    merchantId: string;
+    amount: string;
+    contractRefundId: string;
+    txHash: string;
+  };
+  "subscription.charged": {
+    subscriptionId: string;
+    planId: string;
+    merchantId: string;
+    contractSubId: string;
+    amount: string;
+    cyclesCharged: string;
+    prepaid: string;
+    status: string;
+    txHash: string;
+  };
+  "merchant.status_changed": {
+    merchantId: string;
+    registryId: string | null;
+    previousStatus: string;
+    status: "ACTIVE" | "SUSPENDED" | "CLOSED";
+    txHash?: string;
+  };
+}
+
+export type WebhookEventData<Event extends WebhookEvent = WebhookEvent> =
+  WebhookEventDataMap[Event];
+
 export const notificationEventTypes = [
   "payment.settled",
   "payment.failed",

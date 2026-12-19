@@ -23,6 +23,10 @@ export {
   type NotificationCreateResult,
   type NotificationInput,
 } from "./notifications";
+export {
+  createWebhookDeliveries,
+  type WebhookDeliveryInput,
+} from "./webhooks";
 
 /** dto -> database: decimal string to BigInt, rejecting nonsense. */
 export function toDbAmount(value: string): bigint {

@@ -29,8 +29,6 @@ import { Prisma, createNotification } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
-import { WebhooksService } from "../webhooks/webhooks.service";
-import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
   ZodPipe,
@@ -84,7 +82,6 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly soroban: SorobanService,
     private readonly audit: AuditService,
-    private readonly webhooks: WebhooksService,
   ) {}
 
   async create(
@@ -393,14 +390,6 @@ export class PaymentsService {
         txHash,
         contractPaymentId: verified.contractPaymentId.toString(),
       });
-      await this.webhooks.enqueueForMerchant(row.merchantId, "payment.settled", {
-        paymentId: id,
-        merchantId: row.merchantId,
-        amount: row.amount.toString(),
-        txHash,
-        contractPaymentId: verified.contractPaymentId.toString(),
-      });
-
       // A confirmed payment can settle an invoice linked by memo or contract id.
       const linkedInvoices =
         typeof this.prisma.invoice?.findMany === "function"
@@ -508,7 +497,6 @@ export class PaymentsController {
 }
 
 @Module({
-  imports: [WebhooksModule],
   controllers: [PaymentsController],
   providers: [PaymentsService],
   exports: [PaymentsService],

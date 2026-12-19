@@ -28,7 +28,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { createNotification } from "@wpay/database";
+import { createNotification, createWebhookDeliveries } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -191,7 +191,21 @@ export class MerchantsService {
       return { merchant: toMerchantRecord(row), transaction };
     }
 
-    const updated = await this.prisma.merchant.update({ where: { id }, data: { status } });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const merchant = await tx.merchant.update({ where: { id }, data: { status } });
+      await createWebhookDeliveries(tx, {
+        merchantId: id,
+        event: "merchant.status_changed",
+        dedupeKey: `${id}:${merchant.updatedAt.toISOString()}`,
+        payload: {
+          merchantId: id,
+          registryId: merchant.registryId?.toString() ?? null,
+          previousStatus: row.status,
+          status,
+        },
+      });
+      return merchant;
+    });
     await this.audit.record(user, `merchant.${status.toLowerCase()}`, "Merchant", id, {});
     const eventType =
       status === "SUSPENDED"

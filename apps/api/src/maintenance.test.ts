@@ -35,10 +35,19 @@ function service(
 ) {
   const drain = vi.fn(overrides.drain ?? (async () => 2));
   const updateMany = vi.fn().mockResolvedValue({ count: 0 });
-  const invoice = { updateMany, ...overrides.invoice };
+  const invoice = { findMany: vi.fn(async () => []), updateMany, ...overrides.invoice };
+  const transactionClient = {
+    invoice,
+    webhookEndpoint: { findMany: vi.fn(async () => []) },
+    webhookDelivery: { createMany: vi.fn(async () => ({ count: 0 })) },
+  };
   const instance = new MaintenanceService(
     {
       invoice,
+      $transaction: vi.fn(
+        async (fn: (client: typeof transactionClient) => Promise<unknown>) =>
+          fn(transactionClient),
+      ),
       ...(overrides.notification ? { notification: overrides.notification } : {}),
     } as unknown as PrismaService,
     { drain } as unknown as WebhooksService,

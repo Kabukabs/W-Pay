@@ -30,6 +30,7 @@ import {
 import { clampPageSize, describeAsset, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
 import { Prisma, createNotification } from "@wpay/database";
+import { expireInvoiceAndQueueWebhook } from "../invoice-expiry";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -257,11 +258,8 @@ export class InvoicesService {
     if (row.status !== "OPEN") throw new ConflictException("invoice is not open");
     if (row.dueAt.getTime() < Date.now()) {
       // Persist the expiry so public listings stop advertising a payable invoice.
-      const expired = await this.prisma.invoice.updateMany({
-        where: { id: row.id, status: "OPEN" },
-        data: { status: "EXPIRED" },
-      });
-      if (expired.count > 0) {
+      const expired = await expireInvoiceAndQueueWebhook(this.prisma, row);
+      if (expired) {
         await createNotification(this.prisma, {
           type: "invoice.expired",
           title: "Invoice expired",
@@ -379,11 +377,8 @@ export class InvoicesService {
     // payment submitted before the deadline remains valid even if the customer
     // waits to confirm it.
     if (verified.createdAt && verified.createdAt.getTime() > row.dueAt.getTime()) {
-      const expired = await this.prisma.invoice.updateMany({
-        where: { id: row.id, status: "OPEN" },
-        data: { status: "EXPIRED" },
-      });
-      if (expired.count > 0) {
+      const expired = await expireInvoiceAndQueueWebhook(this.prisma, row, { txHash });
+      if (expired) {
         await createNotification(this.prisma, {
           type: "invoice.expired",
           title: "Invoice expired",

@@ -2,7 +2,6 @@ import {
   ConflictException,
   Inject,
   Injectable,
-  Logger,
   NotFoundException,
   Optional,
   type OnModuleInit,
@@ -10,6 +9,7 @@ import {
 import { randomBytes } from "node:crypto";
 import { backoffDelayMs, signWebhook } from "@wpay/shared";
 import type { CreateWebhookInput, WebhookEvent } from "@wpay/types";
+import { createWebhookDeliveries } from "@wpay/database";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
@@ -62,7 +62,6 @@ export interface WebhookDeliveryConfig {
 
 @Injectable()
 export class WebhooksService implements OnModuleInit {
-  private readonly logger = new Logger("webhooks");
   private timer?: NodeJS.Timeout;
   private running = false;
   private readonly config: AppConfig;
@@ -238,25 +237,14 @@ export class WebhooksService implements OnModuleInit {
     merchantId: string,
     event: WebhookEvent,
     payload: Record<string, unknown>,
+    dedupeKey: string,
   ): Promise<void> {
-    try {
-      const endpoints = await this.prisma.webhookEndpoint.findMany({
-        where: { merchantId, active: true, events: { has: event } },
-      });
-      if (endpoints.length === 0) return;
-      await this.prisma.webhookDelivery.createMany({
-        data: endpoints.map((endpoint) => ({
-          endpointId: endpoint.id,
-          event,
-          payload: payload as object,
-          status: "PENDING",
-          attempts: 0,
-          nextAttemptAt: new Date(),
-        })),
-      });
-    } catch (error) {
-      this.logger.warn(`failed to enqueue ${event}: ${String(error)}`);
-    }
+    await createWebhookDeliveries(this.prisma, {
+      merchantId,
+      event,
+      payload,
+      dedupeKey,
+    });
   }
 
   /** Attempts all due deliveries. Safe to call repeatedly. */

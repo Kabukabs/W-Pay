@@ -50,8 +50,6 @@ import { createNotification, Prisma } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
-import { WebhooksService } from "../webhooks/webhooks.service";
-import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
   ZodPipe,
@@ -479,7 +477,6 @@ export class RefundsService {
     private readonly prisma: PrismaService,
     private readonly soroban: SorobanService,
     private readonly audit: AuditService,
-    private readonly webhooks: WebhooksService,
   ) {}
 
   async request(user: AuthUser, input: RequestRefundInput): Promise<RefundRecord> {
@@ -505,11 +502,6 @@ export class RefundsService {
       },
     });
     await this.audit.record(user, "refund.requested", "Refund", row.id, { amount: input.amount });
-    await this.webhooks.enqueueForMerchant(payment.merchantId, "refund.requested", {
-      refundId: row.id,
-      paymentId: payment.id,
-      amount: input.amount,
-    });
     await createNotification(this.prisma, {
       type: "refund.requested",
       title: "Refund requested",
@@ -622,11 +614,6 @@ export class RefundsService {
       data: { status: "APPROVED", decidedAt: new Date() },
     });
     await this.audit.record(user, "refund.approved", "Refund", id, {});
-    await this.webhooks.enqueueForMerchant(row.merchantId, "refund.approved", {
-      refundId: id,
-      paymentId: row.paymentId,
-      amount: row.amount.toString(),
-    });
     await createNotification(this.prisma, {
       type: "refund.approved",
       title: "Refund approved",
@@ -1078,7 +1065,6 @@ export class SubscriptionsController {
 }
 
 @Module({
-  imports: [WebhooksModule],
   controllers: [EscrowsController, RefundsController, SubscriptionsController],
   providers: [EscrowsService, RefundsService, SubscriptionsService],
   exports: [EscrowsService, RefundsService, SubscriptionsService],

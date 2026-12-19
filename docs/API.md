@@ -956,6 +956,29 @@ recorded as failures; attempts are retried with backoff up to
 `WEBHOOK_MAX_ATTEMPTS` (default 6). Redirects are disabled. The request body
 must be treated as untrusted input.
 
+The `data` object is event-specific. IDs and monetary values are strings
+(amounts are base units); timestamps are ISO-8601 strings and `ledger` is a
+number. The corresponding TypeScript payload map is
+[`WebhookEventDataMap`](../packages/types/src/index.ts).
+
+| Event | `data` fields |
+| --- | --- |
+| `payment.settled` | `paymentId`, `merchantId`, `txHash`, `contractPaymentId`, `ledger`, `amount`, `fee`, `net` |
+| `payment.refunded` | `paymentId`, `merchantId`, `contractPaymentId`, `refunded`, `amount`, `status`, `txHash` |
+| `invoice.paid` | `invoiceId`, `number`, `merchantId`, `amount`, nullable `paymentId`, `txHash`; optional `contractInvoiceId`, `contractPaymentId` |
+| `invoice.expired` | `invoiceId`, `number`, `merchantId`, `amount`, `dueAt`, `status`; optional `contractInvoiceId`, `txHash` |
+| `escrow.released`, `escrow.disputed` | `escrowId`, `merchantId`, `contractEscrowId`, `previousStatus`, `status`, `resolved`, `amount`, `payerAddress`, `payeeAddress`, `arbiterAddress`, `txHash` |
+| `refund.requested` | `refundId`, `paymentId`, `merchantId`, `amount`, `reason`, `contractRefundId`, `txHash` |
+| `refund.approved` | `refundId`, `paymentId`, `merchantId`, `amount`, `contractRefundId`, `txHash` |
+| `subscription.charged` | `subscriptionId`, `planId`, `merchantId`, `contractSubId`, `amount`, `cyclesCharged`, `prepaid`, `status`, `txHash` |
+| `merchant.status_changed` | `merchantId`, nullable `registryId`, `previousStatus`, `status`; chain-backed changes include `txHash` |
+
+Chain-backed events are queued in the same database transaction as their
+successful indexer projection. Local invoice expiry is queued atomically with
+the `OPEN` to `EXPIRED` transition. A unique per-endpoint event key makes
+projection retries idempotent; delivery is at-least-once, so consumers should
+also deduplicate using the envelope `id`.
+
 ### Health, analytics, treasury, settlements and admin
 
 #### `GET /v1/health`
