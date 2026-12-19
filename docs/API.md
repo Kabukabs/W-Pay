@@ -1081,9 +1081,10 @@ curl -s -X POST "$API/v1/webhooks" \
 #### `GET /v1/webhooks/:id/deliveries`
 
 - **Auth:** Required; caller must have merchant access via the endpoint's merchant.
+- **Query:** `limit` (1–100, default 20) and `cursor` (opaque `nextCursor` from the previous page).
 - **Body:** none.
-- **Success:** `200` — `{ "items": WebhookDeliveryRecord[], "nextCursor": null }`, newest first, fixed cap 50. Record fields: `id`, `endpointId`, `event`, `status`, `attempts`, `responseStatus`, `lastError`, `nextAttemptAt`, `createdAt`, `deliveredAt`.
-- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
+- **Success:** `200` — `{ "items": WebhookDeliveryRecord[], "nextCursor": string | null }`, newest first. Record fields: `id`, `endpointId`, `event`, `status`, `attempts`, `responseStatus`, `lastError`, `nextAttemptAt`, `createdAt`, `deliveredAt`.
+- **Errors:** `400 VALIDATION_FAILED` (malformed `cursor`), `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
 - **SDK:** [`api.webhooks.deliveries`](../packages/sdk/src/api.ts).
 
 #### `POST /v1/webhooks/deliveries/:deliveryId/retry`

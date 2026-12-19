@@ -8,13 +8,14 @@ import {
   type OnModuleInit,
 } from "@nestjs/common";
 import { randomBytes } from "node:crypto";
-import { backoffDelayMs, signWebhook } from "@wpay/shared";
+import { clampPageSize } from "@wpay/config";
+import { backoffDelayMs, encodeCursor, signWebhook } from "@wpay/shared";
 import type { CreateWebhookInput, UpdateWebhookInput, WebhookEvent } from "@wpay/types";
 import { createWebhookDeliveries } from "@wpay/database";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
-import { requireMerchantAccess, type AuthUser } from "../common";
+import { pageCursor, requireMerchantAccess, type AuthUser } from "../common";
 import {
   WebhookSecretsService,
   type WebhookSecretConfig,
@@ -278,21 +279,28 @@ export class WebhooksService implements OnModuleInit {
     }
   }
 
-  async deliveries(user: AuthUser, endpointId: string) {
+  async deliveries(
+    user: AuthUser,
+    endpointId: string,
+    query: { limit?: number; cursor?: string } = {},
+  ) {
     const endpoint = await this.prisma.webhookEndpoint.findUnique({
       where: { id: endpointId },
       include: { merchant: true },
     });
     if (!endpoint) throw new NotFoundException("webhook not found");
     requireMerchantAccess(user, endpoint.merchant);
+    const limit = clampPageSize(query.limit ?? 50);
     const rows = await this.prisma.webhookDelivery.findMany({
       where: { endpointId },
-      orderBy: { createdAt: "desc" },
-      take: 50,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+      ...pageCursor(query.cursor),
     });
+    const items = rows.slice(0, limit);
     return {
-      items: rows.map(serializeDelivery),
-      nextCursor: null,
+      items: items.map(serializeDelivery),
+      nextCursor: rows.length > limit ? encodeCursor(items[items.length - 1]!.id) : null,
     };
   }
 
