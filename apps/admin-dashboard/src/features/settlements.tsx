@@ -8,6 +8,8 @@ import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { adminCapabilities, adminOnlyReason, settlementCancelDisabled } from "../lib/permissions";
 import { TableRegion } from "../components/TableRegion";
+import SettlementAutomationPanel from "./settlement-automation";
+import SettlementReconciliationPanel from "./settlement-reconciliation";
 
 export default function SettlementsPanel({
   api,
@@ -22,8 +24,12 @@ export default function SettlementsPanel({
     after: () => Promise<void>,
   ) => void;
 }): React.ReactElement {
-  const canCancel = adminCapabilities(role).settlementCancellation;
+  const capabilities = adminCapabilities(role);
+  const canCancel = capabilities.settlementCancellation;
   const cancelDisabled = settlementCancelDisabled(role);
+  const canExecute = capabilities.settlementExecutionSigning;
+  const [refreshKey, setRefreshKey] = useState(0);
+  const markMutated = useCallback(() => setRefreshKey((current) => current + 1), []);
   const [items, setItems] = usePanelState<SettlementBatchSummary[]>("a:settlements:items", []);
   const [token, setToken] = usePanelState("a:settlements:token", "");
   const [periodStart, setPeriodStart] = usePanelState("a:settlements:periodStart", "");
@@ -130,6 +136,10 @@ export default function SettlementsPanel({
   }
 
   async function execute(id: string): Promise<void> {
+    if (!canExecute) {
+      setError(adminOnlyReason("Settlement execution", role));
+      return;
+    }
     if (!window.confirm("Execute this settlement window? Funds will move on-chain.")) {
       return;
     }
@@ -167,6 +177,13 @@ export default function SettlementsPanel({
 
   return (
     <div className="wp-stack">
+      <SettlementAutomationPanel
+        api={api}
+        role={role}
+        refreshKey={refreshKey}
+        onMutated={markMutated}
+      />
+      <SettlementReconciliationPanel api={api} refreshKey={refreshKey} />
       <Card
         title="Open settlement batch"
         description="Entries must pay each merchant's settlement address. Amounts are in stroops."
@@ -203,11 +220,12 @@ export default function SettlementsPanel({
       </Card>
 
       <Card title="Settlement windows">
-        {!canCancel ? (
+        {!canCancel || !canExecute ? (
           <div id="settlement-cancel-admin-only" style={{ marginBottom: 12 }}>
             <Alert tone="info">
-              {adminOnlyReason("Settlement cancellation", role)} Batch creation, linking and
-              settlement intent preparation remain available to OPERATOR accounts.
+              {adminOnlyReason("Settlement cancellation", role)} Settlement execution is also
+              restricted to ADMIN accounts. Batch creation, linking and settlement intent
+              preparation remain available to OPERATOR accounts.
             </Alert>
           </div>
         ) : null}
@@ -255,7 +273,18 @@ export default function SettlementsPanel({
                           Build intents
                         </Button>
                         {row.status === "CLOSED" ? (
-                          <Button small onClick={() => void execute(row.id)}>
+                          <Button
+                            small
+                            variant="danger"
+                            onClick={() => void execute(row.id)}
+                            disabled={!canExecute}
+                            title={
+                              canExecute ? undefined : adminOnlyReason("Settlement execution", role)
+                            }
+                            ariaDescribedBy={
+                              canExecute ? undefined : "settlement-cancel-admin-only"
+                            }
+                          >
                             Execute
                           </Button>
                         ) : null}

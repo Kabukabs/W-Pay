@@ -56,6 +56,13 @@ and `wpay_indexer_contract_last_success_timestamp_seconds` series. Operators use
 | `POST /v1/admin/indexer/replay` | `ADMIN` | Reset a contract checkpoint and replay bounded pages (audit-logged) |
 | `GET /v1/admin/indexer/consistency` | `OPERATOR` | Cross-check checkpoints, failures and projection invariants |
 
+The admin dashboard Indexer tab shows the consistency report (checkpoints, lag,
+stale contracts, unresolved failures/gaps and projection invariants) to both
+staff roles. It also provides an `ADMIN`-only replay form with the configured
+contract, optional `fromLedger` and `maxPages` (1–50) inputs, a confirmation
+that explains checkpoint mutation and audit logging, result counts, and a
+continuation control while `done` is false.
+
 ## RPC failover and cancellation
 
 Every `getEvents` call goes through `ResilientRpcClient`:
