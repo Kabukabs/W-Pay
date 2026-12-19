@@ -124,6 +124,13 @@ export interface ConsistencyReport {
     unknownEvents: number;
     feeDriftPayments: number;
   };
+  pending: {
+    escrows: number;
+    subscriptionPlans: number;
+    subscriptions: number;
+    settlementWindows: number;
+    stale: number;
+  };
   feeDriftPayments: {
     count: number;
     items: {
@@ -744,6 +751,11 @@ export class Indexer {
       feeDriftCount,
       feeDriftRows,
       unresolvedGaps,
+      pendingEscrows,
+      pendingPlans,
+      pendingSubscriptions,
+      pendingWindows,
+      stalePending,
     ] =
       await Promise.all([
         this.prisma.indexerCheckpoint.findMany({ orderBy: { contractId: "asc" } }),
@@ -799,6 +811,32 @@ export class Indexer {
               take: 50,
             })
           : Promise.resolve([]),
+        countOptional(this.prisma.escrow, { status: "CREATED", contractEscrowId: null }),
+        countOptional(this.prisma.subscriptionPlan, { active: false, planIdOnChain: null }),
+        countOptional(this.prisma.subscription, { status: "PENDING", contractSubId: null }),
+        countOptional(this.prisma.settlementWindow, { status: "PENDING", windowIdOnChain: null }),
+        countOptional(this.prisma.escrow, {
+          status: "CREATED",
+          contractEscrowId: null,
+          createdAt: { lt: new Date(now - staleAfterMinutes * 60_000) },
+        }).then(async (escrows) =>
+          escrows +
+            (await countOptional(this.prisma.subscriptionPlan, {
+              active: false,
+              planIdOnChain: null,
+              createdAt: { lt: new Date(now - staleAfterMinutes * 60_000) },
+            })) +
+            (await countOptional(this.prisma.subscription, {
+              status: "PENDING",
+              contractSubId: null,
+              createdAt: { lt: new Date(now - staleAfterMinutes * 60_000) },
+            })) +
+            (await countOptional(this.prisma.settlementWindow, {
+              status: "PENDING",
+              windowIdOnChain: null,
+              createdAt: { lt: new Date(now - staleAfterMinutes * 60_000) },
+            })),
+        ),
       ]);
 
     const byKindCounts = new Map<string, number>();
@@ -875,6 +913,13 @@ export class Indexer {
         })),
       },
       invariants,
+      pending: {
+        escrows: pendingEscrows,
+        subscriptionPlans: pendingPlans,
+        subscriptions: pendingSubscriptions,
+        settlementWindows: pendingWindows,
+        stale: stalePending,
+      },
       feeDriftPayments: {
         count: feeDriftCount,
         items: feeDriftRows.map((row) => ({
@@ -928,6 +973,14 @@ export class Indexer {
       pendingPayments,
     };
   }
+}
+
+function countOptional(model: unknown, where: Record<string, unknown>): Promise<number> {
+  const count = (
+    model as { count?: (args: { where: Record<string, unknown> }) => Promise<number> } | undefined
+  )?.count;
+  if (typeof count !== "function") return Promise.resolve(0);
+  return count.call(model, { where }).catch(() => 0);
 }
 
 function single<T>(rows: T[]): T | null {
@@ -1053,10 +1106,6 @@ async function applyPaymentSettled(
   const fee = p.fee ? BigInt(p.fee) : payment.fee;
   const feeDrift =
     (payment.quotedFee ?? payment.fee) !== fee || payment.net !== amount - fee;
-  payment = await tx.payment.update({
-    where: { id: payment.id },
-    data: {
-      status: "SETTLED",
   if (payment.status !== "SETTLED") {
     payment = await tx.payment.update({
       where: { id: payment.id },
@@ -1085,13 +1134,7 @@ async function applyPaymentSettled(
       txHash: p.txHash,
       contractPaymentId: contractPaymentId.toString(),
       ledger: p.ledger,
-      contractPaymentId,
-      contractMerchantId: p.contractMerchantId
-        ? BigInt(p.contractMerchantId)
-        : payment.contractMerchantId,
       feeDrift,
-      fee,
-      net: amount - fee,
       settledAt: payment.settledAt ?? new Date(),
       amount: amount.toString(),
       fee: fee.toString(),
@@ -1721,7 +1764,8 @@ export async function applyProjection(
       if (!plan) return false;
       await tx.subscriptionPlan.update({
         where: { id: plan.id },
-        data: { planIdOnChain: BigInt(projection.planIdOnChain) },
+        // The plan becomes usable only once the on-chain event links it.
+        data: { planIdOnChain: BigInt(projection.planIdOnChain), active: true },
       });
       return true;
     }
@@ -1884,6 +1928,7 @@ export async function applyProjection(
         data: {
           windowIdOnChain: onChainId,
           txHash: projection.txHash,
+          status: "OPEN",
         },
       });
       return true;

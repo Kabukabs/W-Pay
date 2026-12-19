@@ -4,7 +4,7 @@ import type { AuthUser } from "../common";
 import type { PrismaService } from "../prisma.service";
 import type { SorobanService } from "../soroban.service";
 import type { AuditService } from "../audit.service";
-import type { WebhooksService } from "../webhooks/webhooks.service";
+import { hashRequest } from "../idempotency";
 
 const user: AuthUser = {
   id: "u_1",
@@ -68,7 +68,6 @@ function build() {
       effectiveFeeBps: async () => 250,
     } as unknown as SorobanService,
     { record: vi.fn().mockResolvedValue(undefined) } as unknown as AuditService,
-    { enqueueForMerchant: vi.fn() } as unknown as WebhooksService,
   );
   return { prisma, service };
 }
@@ -102,7 +101,7 @@ describe("payment idempotency key expiry", () => {
     const response = { payment: { id: "existing-payment" }, transaction: null };
     prisma.idempotencyKey.findUnique.mockResolvedValue({
       id: "idempotency_1",
-      requestHash: JSON.stringify(input),
+      requestHash: hashRequest(input),
       response,
       expiresAt: new Date(Date.now() + 60_000),
     });

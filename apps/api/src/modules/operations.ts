@@ -5,18 +5,24 @@ import {
   Controller,
   ForbiddenException,
   Get,
+  Headers,
   Injectable,
   Module,
   NotFoundException,
   Param,
   Post,
   Query,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
 import {
   CreateEscrowSchema,
   CreatePlanSchema,
+  EscrowListQuerySchema,
+  EscrowResolveSchema,
   escrowReleaseAtError,
+  RefundListQuerySchema,
+  RejectRefundSchema,
   RequestRefundSchema,
   SubscribeSchema,
   SubscriptionListQuerySchema,
@@ -58,6 +64,7 @@ import {
   type AuthUser,
 } from "../common";
 import { ApiRoute } from "../openapi";
+import { runIdempotent } from "../idempotency";
 
 /* ------------------------------------------------------------------ */
 /* Escrows                                                             */
@@ -182,39 +189,54 @@ export class EscrowsService {
   async create(
     user: AuthUser,
     input: CreateEscrowInput,
+    idempotencyKey?: string,
   ): Promise<{ escrow: EscrowRecord; transaction: TransactionIntent | null }> {
-    const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-    if (!merchant) throw new NotFoundException("merchant not found");
-    requireMerchantAccess(user, merchant);
-    const releaseAtError = escrowReleaseAtError(input.releaseAt);
-    if (releaseAtError) {
-      throw new BadRequestException(releaseAtError);
-    }
-    const row = await this.prisma.escrow.create({
-      data: {
-        merchantId: merchant.id,
-        payerAddress: input.payerAddress,
-        payeeAddress: input.payeeAddress,
-        arbiterAddress: input.arbiterAddress,
-        token: input.token,
-        amount: BigInt(input.amount),
-        releaseAt: input.releaseAt,
-        status: "CREATED",
+    return runIdempotent(this.prisma, {
+      scope: `escrow.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        const releaseAtError = escrowReleaseAtError(input.releaseAt);
+        if (releaseAtError) {
+          throw new BadRequestException(releaseAtError);
+        }
+        // Build the wallet intent before inserting anything: an unconfigured
+        // contract, missing signer or simulation failure must not leave a
+        // CREATED escrow that the customer can never fund.
+        const transaction = await this.soroban.escrowIntent({
+          payer: input.payerAddress,
+          payee: input.payeeAddress,
+          arbiter: input.arbiterAddress,
+          token: input.token,
+          amount: BigInt(input.amount),
+          releaseAt: Math.floor(input.releaseAt.getTime() / 1000),
+        });
+        if (!transaction) {
+          throw new ServiceUnavailableException("unable to build escrow transaction intent");
+        }
+        const row = await this.prisma.escrow.create({
+          data: {
+            merchantId: merchant.id,
+            payerAddress: input.payerAddress,
+            payeeAddress: input.payeeAddress,
+            arbiterAddress: input.arbiterAddress,
+            token: input.token,
+            amount: BigInt(input.amount),
+            releaseAt: input.releaseAt,
+            // Pending until the indexer observes escrow.created and marks FUNDED.
+            status: "CREATED",
+          },
+        });
+        await this.audit.record(user, "escrow.created", "Escrow", row.id, {
+          amount: input.amount,
+          payerAddress: input.payerAddress,
+        });
+        return { escrow: toEscrow(user, row), transaction };
       },
     });
-    const transaction = await this.soroban.escrowIntent({
-      payer: input.payerAddress,
-      payee: input.payeeAddress,
-      arbiter: input.arbiterAddress,
-      token: input.token,
-      amount: BigInt(input.amount),
-      releaseAt: Math.floor(input.releaseAt.getTime() / 1000),
-    });
-    await this.audit.record(user, "escrow.created", "Escrow", row.id, {
-      amount: input.amount,
-      payerAddress: input.payerAddress,
-    });
-    return { escrow: toEscrow(user, row), transaction };
   }
 
   async list(
@@ -343,13 +365,14 @@ export class EscrowsService {
 export class EscrowsController {
   constructor(private readonly escrows: EscrowsService) {}
 
-  @ApiRoute({"summary":"Create an escrow","description":"The authenticated linked wallet must match payerAddress; no escrow is created when it does not.","body":"CreateEscrowInput","status":201,"response":"EscrowRecord","errors":[400,403,404,409,503]})
+  @ApiRoute({"summary":"Create an escrow","description":"The authenticated linked wallet must match payerAddress; no escrow is created when the transaction intent cannot be built.","body":"CreateEscrowInput","status":201,"response":"EscrowRecord","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,403,404,409,503]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(CreateEscrowSchema)) input: CreateEscrowInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.escrows.create(user, input);
+    return this.escrows.create(user, input, idempotencyKey);
   }
 
   @ApiRoute({"summary":"List escrows","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"status","description":"Escrow status filter","schema":{"type":"string","enum":["CREATED","FUNDED","RELEASED","REFUNDED","DISPUTED","RESOLVED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"EscrowPage","errors":[400]})
@@ -472,46 +495,57 @@ export class RefundsService {
     private readonly audit: AuditService,
   ) {}
 
-  async request(user: AuthUser, input: RequestRefundInput): Promise<RefundRecord> {
-    const payment = await this.prisma.payment.findUnique({
-      where: { id: input.paymentId },
-      include: { merchant: true },
-    });
-    if (!payment) throw new NotFoundException("payment not found");
-    const isPayer = user.stellarAddress !== null && payment.payerAddress === user.stellarAddress;
-    if (!isPayer) requireMerchantAccess(user, payment.merchant);
-    const remaining = payment.net - payment.refunded;
-    if (BigInt(input.amount) > remaining) {
-      throw new BadRequestException("refund exceeds the merchant's unrefunded net proceeds");
-    }
-    const row = await this.prisma.refund.create({
-      data: {
-        paymentId: payment.id,
-        merchantId: payment.merchantId,
-        payerAddress: payment.payerAddress,
-        amount: BigInt(input.amount),
-        reason: input.reason,
-        status: "PENDING",
+  async request(
+    user: AuthUser,
+    input: RequestRefundInput,
+    idempotencyKey?: string,
+  ): Promise<RefundRecord> {
+    return runIdempotent(this.prisma, {
+      scope: `refund.request:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const payment = await this.prisma.payment.findUnique({
+          where: { id: input.paymentId },
+          include: { merchant: true },
+        });
+        if (!payment) throw new NotFoundException("payment not found");
+        const isPayer = user.stellarAddress !== null && payment.payerAddress === user.stellarAddress;
+        if (!isPayer) requireMerchantAccess(user, payment.merchant);
+        const remaining = payment.net - payment.refunded;
+        if (BigInt(input.amount) > remaining) {
+          throw new BadRequestException("refund exceeds the merchant's unrefunded net proceeds");
+        }
+        const row = await this.prisma.refund.create({
+          data: {
+            paymentId: payment.id,
+            merchantId: payment.merchantId,
+            payerAddress: payment.payerAddress,
+            amount: BigInt(input.amount),
+            reason: input.reason,
+            status: "PENDING",
+          },
+        });
+        await this.audit.record(user, "refund.requested", "Refund", row.id, { amount: input.amount });
+        await createNotification(this.prisma, {
+          type: "refund.requested",
+          title: "Refund requested",
+          body: `A refund of ${row.amount.toString()} was requested for payment ${payment.id}.`,
+          merchantId: payment.merchantId,
+          entityType: "Refund",
+          entityId: row.id,
+          metadata: {
+            refundId: row.id,
+            paymentId: payment.id,
+            merchantId: payment.merchantId,
+            amount: row.amount.toString(),
+            reason: row.reason,
+          },
+          dedupeKey: `refund.requested:${row.id}`,
+        });
+        return toRefund(row, payment.token);
       },
     });
-    await this.audit.record(user, "refund.requested", "Refund", row.id, { amount: input.amount });
-    await createNotification(this.prisma, {
-      type: "refund.requested",
-      title: "Refund requested",
-      body: `A refund of ${row.amount.toString()} was requested for payment ${payment.id}.`,
-      merchantId: payment.merchantId,
-      entityType: "Refund",
-      entityId: row.id,
-      metadata: {
-        refundId: row.id,
-        paymentId: payment.id,
-        merchantId: payment.merchantId,
-        amount: row.amount.toString(),
-        reason: row.reason,
-      },
-      dedupeKey: `refund.requested:${row.id}`,
-    });
-    return toRefund(row, payment.token);
   }
 
   async list(
@@ -711,13 +745,14 @@ export class RefundsService {
 export class RefundsController {
   constructor(private readonly refunds: RefundsService) {}
 
-  @ApiRoute({"summary":"Request a refund","body":"RequestRefundInput","status":201,"response":"RefundRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Request a refund","body":"RequestRefundInput","status":201,"response":"RefundRecord","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,404,409,503]})
   @Post()
   request(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(RequestRefundSchema)) input: RequestRefundInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.refunds.request(user, input);
+    return this.refunds.request(user, input, idempotencyKey);
   }
 
   @ApiRoute({"summary":"List refunds","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"status","description":"Refund status filter","schema":{"type":"string","enum":["PENDING","APPROVED","REJECTED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"RefundPage","errors":[400]})
@@ -827,40 +862,55 @@ export class SubscriptionsService {
   async createPlan(
     user: AuthUser,
     input: CreatePlanInput,
+    idempotencyKey?: string,
   ): Promise<SubscriptionPlanRecord & { transaction: TransactionIntent | null }> {
-    const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-    if (!merchant) throw new NotFoundException("merchant not found");
-    requireMerchantAccess(user, merchant);
-    if (merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
-    const owner = requireWalletAddress(
-      user,
-      merchant.ownerAddress,
-      "the authenticated Stellar wallet must match the merchant owner",
-    );
-    const row = await this.prisma.subscriptionPlan.create({
-      data: {
-        merchantId: merchant.id,
-        token: input.token,
-        amount: BigInt(input.amount),
-        intervalSecs: input.intervalSecs,
-        active: true,
-        // Filled from the SubscriptionManager "plan" event by the indexer.
-        planIdOnChain: undefined,
-      },
-    });
-    const transaction = merchant.registryId
-      ? await this.soroban.createPlanIntent({
+    return runIdempotent(this.prisma, {
+      scope: `subscription_plan.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        if (merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
+        const owner = requireWalletAddress(
+          user,
+          merchant.ownerAddress,
+          "the authenticated Stellar wallet must match the merchant owner",
+        );
+        if (!merchant.registryId) {
+          throw new ConflictException("merchant has no on-chain registry id");
+        }
+        // Build the intent before creating the plan. A plan exists locally only
+        // as a pending row (active=false, planIdOnChain=null); the indexer's
+        // plan.created event links it and activates it after chain confirmation.
+        const transaction = await this.soroban.createPlanIntent({
           owner,
           merchantId: merchant.registryId,
           token: input.token,
           amount: BigInt(input.amount),
           intervalSecs: input.intervalSecs,
-        })
-      : null;
-    await this.audit.record(user, "subscription.plan_created", "SubscriptionPlan", row.id, {
-      ownerAddress: owner,
+        });
+        if (!transaction) {
+          throw new ServiceUnavailableException("unable to build subscription plan transaction intent");
+        }
+        const row = await this.prisma.subscriptionPlan.create({
+          data: {
+            merchantId: merchant.id,
+            token: input.token,
+            amount: BigInt(input.amount),
+            intervalSecs: input.intervalSecs,
+            active: false,
+            // Filled from the SubscriptionManager "plan" event by the indexer.
+            planIdOnChain: undefined,
+          },
+        });
+        await this.audit.record(user, "subscription.plan_created", "SubscriptionPlan", row.id, {
+          ownerAddress: owner,
+        });
+        return { ...toPlan(row), transaction };
+      },
     });
-    return { ...toPlan(row), transaction };
   }
 
   async listPlans(
@@ -881,40 +931,53 @@ export class SubscriptionsService {
   async subscribe(
     user: AuthUser,
     input: SubscribeInput,
+    idempotencyKey?: string,
   ): Promise<{ subscription: SubscriptionRecord; transaction: TransactionIntent | null }> {
-    const plan = await this.prisma.subscriptionPlan.findUnique({
-      where: { id: input.planId },
-      include: { merchant: true },
-    });
-    if (!plan) throw new NotFoundException("plan not found");
-    if (!plan.active) throw new ConflictException("plan is not active");
-    if (plan.merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
-    requireWalletAddress(
-      user,
-      input.subscriber,
-      "subscriber must match the authenticated wallet",
-    );
-    const row = await this.prisma.subscription.create({
-      data: {
-        planId: plan.id,
-        subscriber: input.subscriber,
-        prepaid: plan.amount * BigInt(input.cycles),
-        cyclesCharged: 0,
-        nextDueAt: new Date(Date.now() + plan.intervalSecs * 1000),
-        status: "ACTIVE",
-      },
-    });
-    const transaction = plan.planIdOnChain
-      ? await this.soroban.subscribeIntent({
+    return runIdempotent(this.prisma, {
+      scope: `subscription.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const plan = await this.prisma.subscriptionPlan.findUnique({
+          where: { id: input.planId },
+          include: { merchant: true },
+        });
+        if (!plan) throw new NotFoundException("plan not found");
+        if (!plan.active) throw new ConflictException("plan is not active");
+        if (plan.merchant.status !== "ACTIVE") throw new ConflictException("merchant is not active");
+        if (!plan.planIdOnChain) {
+          throw new ConflictException("plan has no confirmed on-chain id");
+        }
+        requireWalletAddress(
+          user,
+          input.subscriber,
+          "subscriber must match the authenticated wallet",
+        );
+        const transaction = await this.soroban.subscribeIntent({
           subscriber: input.subscriber,
           planId: plan.planIdOnChain,
           cycles: input.cycles,
-        })
-      : null;
-    await this.audit.record(user, "subscription.created", "Subscription", row.id, {
-      subscriber: input.subscriber,
+        });
+        if (!transaction) {
+          throw new ServiceUnavailableException("unable to build subscription transaction intent");
+        }
+        const row = await this.prisma.subscription.create({
+          data: {
+            planId: plan.id,
+            subscriber: input.subscriber,
+            prepaid: plan.amount * BigInt(input.cycles),
+            cyclesCharged: 0,
+            nextDueAt: new Date(Date.now() + plan.intervalSecs * 1000),
+            // Pending until the indexer observes subscription.created.
+            status: "PENDING",
+          },
+        });
+        await this.audit.record(user, "subscription.created", "Subscription", row.id, {
+          subscriber: input.subscriber,
+        });
+        return { subscription: toSubscription(row), transaction };
+      },
     });
-    return { subscription: toSubscription(row), transaction };
   }
 
   async list(
@@ -1007,13 +1070,14 @@ export class SubscriptionsService {
 export class SubscriptionsController {
   constructor(private readonly subscriptions: SubscriptionsService) {}
 
-  @ApiRoute({"summary":"Create a subscription plan","description":"The authenticated linked wallet must match the merchant owner before the plan is created.","body":"CreatePlanInput","status":201,"response":"SubscriptionPlanRecord","errors":[400,403,404,409,503]})
+  @ApiRoute({"summary":"Create a subscription plan","description":"The authenticated linked wallet must match the merchant owner. The plan starts pending until the indexer confirms plan.created.","body":"CreatePlanInput","status":201,"response":"SubscriptionPlanRecord","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,403,404,409,503]})
   @Post("plans")
   createPlan(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(CreatePlanSchema)) input: CreatePlanInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.subscriptions.createPlan(user, input);
+    return this.subscriptions.createPlan(user, input, idempotencyKey);
   }
 
   @ApiRoute({"summary":"List subscription plans for a merchant","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPlanPage","errors":[400]})
@@ -1022,13 +1086,14 @@ export class SubscriptionsController {
     return this.subscriptions.listPlans(query.merchantId, query);
   }
 
-  @ApiRoute({"summary":"Subscribe to a plan","description":"Creates a prepaid subscription and returns the optional wallet transaction intent. The authenticated linked wallet must match subscriber.","body":"SubscribeInput","status":201,"response":"SubscribeResponse","errors":[400,403,404,409,503]})
+  @ApiRoute({"summary":"Subscribe to a plan","description":"Creates a pending prepaid subscription after building the wallet transaction intent. The indexer activates it after subscription.created is confirmed on chain.","body":"SubscribeInput","status":201,"response":"SubscribeResponse","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,403,404,409,503]})
   @Post()
   subscribe(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(SubscribeSchema)) input: SubscribeInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.subscriptions.subscribe(user, input);
+    return this.subscriptions.subscribe(user, input, idempotencyKey);
   }
 
   @ApiRoute({"summary":"List subscriptions","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"subscriber","description":"Subscriber Stellar address filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"SubscriptionPage","errors":[400]})

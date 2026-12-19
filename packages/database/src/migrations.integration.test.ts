@@ -101,7 +101,7 @@ const ENUM_COLUMNS: Record<string, string> = {
 
 const BASELINE_TABLES: Record<string, readonly string[]> = {
   User: ["id", "email", "passwordHash", "displayName", "stellarAddress", "role", "createdAt", "updatedAt"],
-  ApiKey: ["id", "userId", "merchantId", "name", "prefix", "keyHash", "lastUsedAt", "revokedAt", "createdAt"],
+  ApiKey: ["id", "userId", "merchantId", "name", "prefix", "keyHash", "scopes", "lastUsedAt", "revokedAt", "createdAt"],
   Merchant: [
     "id",
     "registryId",

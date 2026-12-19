@@ -2,6 +2,7 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
   type OnModuleInit,
@@ -9,7 +10,6 @@ import {
 import { randomBytes } from "node:crypto";
 import { backoffDelayMs, signWebhook } from "@wpay/shared";
 import type { CreateWebhookInput, UpdateWebhookInput, WebhookEvent } from "@wpay/types";
-import type { CreateWebhookInput, WebhookEvent } from "@wpay/types";
 import { createWebhookDeliveries } from "@wpay/database";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
@@ -68,6 +68,7 @@ export interface WebhookDeliveryConfig extends WebhookSecretConfig {
 
 @Injectable()
 export class WebhooksService implements OnModuleInit {
+  private readonly logger = new Logger("webhooks");
   private timer?: NodeJS.Timeout;
   private running = false;
   private readonly config: AppConfig;

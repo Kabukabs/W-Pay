@@ -7,7 +7,7 @@ import helmet from "helmet";
 import { AppModule } from "./app.module";
 import { loadConfig } from "./config";
 import { AllExceptionsFilter } from "./filters";
-import { serializeBigInts } from "./common";
+import { serializeBigInts, resolveRequestId } from "./common";
 import { applyTrustProxy } from "./trust-proxy";
 import { applyOpenApiComponents } from "./openapi";
 
@@ -74,10 +74,13 @@ export async function createApp(options: { swagger?: boolean } = {}): Promise<IN
     }
     const origin = request.header("origin");
     if (origin && !allowedOrigins.has(normalizeOrigin(origin))) {
+      const requestId = resolveRequestId(request.header("x-request-id"));
+      response.setHeader("x-request-id", requestId);
       response.status(403).json({
         statusCode: 403,
         code: "ORIGIN_FORBIDDEN",
         message: "request origin is not allowed",
+        requestId,
       });
       return;
     }

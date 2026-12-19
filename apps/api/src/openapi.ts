@@ -11,6 +11,7 @@ import {
   ApiSecurity,
 } from "@nestjs/swagger";
 import {
+  apiKeyScopes,
   SETTLEMENT_MAX_ENTRIES,
   SUBSCRIPTION_MAX_CYCLES,
   SUBSCRIPTION_MAX_INTERVAL_SECS,
@@ -246,7 +247,7 @@ const ESCROW_RECORD = object(
     token: { type: "string" },
     amount: STRING_I128,
     releaseAt: TIMESTAMP,
-    status: { type: "string", enum: ["CREATED", "FUNDED", "RELEASED", "REFUNDED", "DISPUTED", "RESOLVED"] },
+    status: { type: "string", enum: ["CREATED", "FUNDED", "RELEASED", "REFUNDED", "DISPUTED", "RESOLVED"], description: "CREATED is pending wallet funding; the indexer confirms it to FUNDED" },
     contractEscrowId: NULLABLE_STRING,
     createdAt: TIMESTAMP,
     viewerRoles: array({ type: "string", enum: ["PAYER", "PAYEE", "ARBITER"] }),
@@ -295,7 +296,7 @@ const SUBSCRIPTION_RECORD = object(
     prepaid: STRING_I128,
     cyclesCharged: { type: "integer" },
     nextDueAt: TIMESTAMP,
-    status: { type: "string", enum: ["ACTIVE", "CANCELLED", "LAPSED"] },
+    status: { type: "string", enum: ["PENDING", "ACTIVE", "CANCELLED", "LAPSED"], description: "PENDING awaits on-chain confirmation; the indexer activates it" },
     createdAt: TIMESTAMP,
   },
   ["id", "planId", "subscriber", "prepaid", "cyclesCharged", "nextDueAt", "status", "createdAt"],
@@ -344,8 +345,9 @@ const AUTH_USER = object(
     stellarAddress: NULLABLE_STRING,
     scopedMerchantId: NULLABLE_STRING,
     viaApiKey: { type: "boolean" },
+    scopes: { ...array({ type: "string", enum: [...apiKeyScopes, "*"] }), description: "Granted scopes, or [\"*\"] for a JWT user" },
   },
-  ["id", "email", "role", "stellarAddress", "scopedMerchantId", "viaApiKey"],
+  ["id", "email", "role", "stellarAddress", "scopedMerchantId", "viaApiKey", "scopes"],
 );
 
 const NOTIFICATION_RECORD = object(
@@ -434,7 +436,7 @@ const SETTLEMENT_WINDOW = object(
     token: { type: "string" },
     periodStart: TIMESTAMP,
     periodEnd: TIMESTAMP,
-    status: { type: "string", enum: ["OPEN", "CLOSED", "EXECUTED", "CANCELLED"] },
+    status: { type: "string", enum: ["PENDING", "OPEN", "CLOSED", "EXECUTED", "CANCELLED"], description: "PENDING awaits on-chain open confirmation" },
     total: STRING_I128,
     windowIdOnChain: NULLABLE_STRING,
     txHash: NULLABLE_STRING,
@@ -451,11 +453,12 @@ const API_KEY = object(
     name: { type: "string" },
     prefix: { type: "string" },
     merchantId: NULLABLE_STRING,
+    scopes: { ...array({ type: "string", enum: [...apiKeyScopes] }), description: "Granted least-privilege scopes" },
     createdAt: TIMESTAMP,
     lastUsedAt: NULLABLE_TIMESTAMP,
     revokedAt: NULLABLE_TIMESTAMP,
   },
-  ["id", "name", "prefix", "merchantId", "createdAt", "lastUsedAt", "revokedAt"],
+  ["id", "name", "prefix", "merchantId", "scopes", "createdAt", "lastUsedAt", "revokedAt"],
 );
 
 const API_KEY_CREATED = object(
@@ -463,7 +466,7 @@ const API_KEY_CREATED = object(
     ...(API_KEY.properties as Record<string, OpenApiSchema>),
     key: { type: "string", description: "Full API key returned once at creation time" },
   },
-  ["id", "name", "prefix", "merchantId", "createdAt", "lastUsedAt", "revokedAt", "key"],
+  ["id", "name", "prefix", "merchantId", "scopes", "createdAt", "lastUsedAt", "revokedAt", "key"],
 );
 
 const AUDIT_LOG = object(
@@ -609,6 +612,16 @@ const INDEXER_CONSISTENCY = object(
       },
       ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents", "feeDriftPayments"],
     ),
+    pending: object(
+      {
+        escrows: { type: "integer" },
+        subscriptionPlans: { type: "integer" },
+        subscriptions: { type: "integer" },
+        settlementWindows: { type: "integer" },
+        stale: { type: "integer" },
+      },
+      ["escrows", "subscriptionPlans", "subscriptions", "settlementWindows", "stale"],
+    ),
     feeDriftPayments: object(
       {
         count: { type: "integer" },
@@ -631,7 +644,7 @@ const INDEXER_CONSISTENCY = object(
       ["count", "items"],
     ),
   },
-  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants", "feeDriftPayments"],
+  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants", "pending", "feeDriftPayments"],
 );
 
 const HEALTH_INDEXER = object(
@@ -1204,6 +1217,11 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     {
       name: { type: "string", minLength: 1, maxLength: 60 },
       merchantId: { type: "string" },
+      scopes: {
+        ...array({ type: "string", enum: [...apiKeyScopes] }),
+        minItems: 1,
+        description: "Allowed scopes; omit for the documented read-only least-privilege default",
+      },
     },
     ["name"],
   ),

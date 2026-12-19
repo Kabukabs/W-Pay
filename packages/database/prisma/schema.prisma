@@ -63,12 +63,14 @@ enum RefundStatus {
 }
 
 enum SubscriptionStatus {
+  PENDING
   ACTIVE
   CANCELLED
   LAPSED
 }
 
 enum SettlementStatus {
+  PENDING
   OPEN
   CLOSED
   EXECUTED
@@ -146,6 +148,8 @@ model ApiKey {
   name       String
   prefix     String    @unique
   keyHash    String
+  /// Canonical least-privilege scopes, e.g. ["payments:read"].
+  scopes     String[]
   lastUsedAt DateTime?
   revokedAt  DateTime?
   createdAt  DateTime  @default(now())

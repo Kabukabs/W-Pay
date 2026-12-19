@@ -402,6 +402,13 @@ export interface ConsistencyReport {
     unknownEvents: number;
     feeDriftPayments: number;
   };
+  pending: {
+    escrows: number;
+    subscriptionPlans: number;
+    subscriptions: number;
+    settlementWindows: number;
+    stale: number;
+  };
   feeDriftPayments: {
     count: number;
     items: Array<{
@@ -422,11 +429,23 @@ export interface ApiKeyRecord {
   name: string;
   prefix: string;
   merchantId: string | null;
+  scopes: string[];
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
   /** Present only in the creation response. */
   key?: string;
+}
+
+export interface AuthPrincipal {
+  id: string;
+  email: string;
+  role: string;
+  stellarAddress: string | null;
+  scopedMerchantId: string | null;
+  viaApiKey: boolean;
+  /** Granted API key scopes, or `["*"]` for a JWT user. */
+  scopes: string[];
 }
 
 export interface WebhookRecord {
@@ -578,7 +597,7 @@ export class WPayApi {
       this.http.request<AuthSession>("POST", "/v1/auth/wallet/verify", input, {
         skipAuthRefresh: true,
       }),
-    me: () => this.http.request<AuthSession["user"]>("GET", "/v1/auth/me"),
+    me: () => this.http.request<AuthPrincipal>("GET", "/v1/auth/me"),
   };
 
   merchants = {
@@ -631,8 +650,8 @@ export class WPayApi {
   };
 
   invoices = {
-    create: (input: CreateInvoiceInput) =>
-      this.http.request<InvoiceRecord>("POST", "/v1/invoices", input),
+    create: (input: CreateInvoiceInput, idempotencyKey?: string) =>
+      this.http.request<InvoiceRecord>("POST", "/v1/invoices", input, { idempotencyKey }),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<InvoiceRecord>("/v1/invoices", query),
     get: (id: string) => this.http.request<InvoiceRecord>("GET", `/v1/invoices/${id}`),
@@ -650,8 +669,10 @@ export class WPayApi {
   };
 
   paymentLinks = {
-    create: (input: CreatePaymentLinkInput) =>
-      this.http.request<PaymentLinkRecord>("POST", "/v1/payment-links", input),
+    create: (input: CreatePaymentLinkInput, idempotencyKey?: string) =>
+      this.http.request<PaymentLinkRecord>("POST", "/v1/payment-links", input, {
+        idempotencyKey,
+      }),
     list: (query: { merchantId?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<PaymentLinkRecord>("/v1/payment-links", query),
     get: (id: string) =>
@@ -671,8 +692,10 @@ export class WPayApi {
   };
 
   escrows = {
-    create: (input: CreateEscrowInput) =>
-      this.http.request<EscrowIntentResponse>("POST", "/v1/escrows", input),
+    create: (input: CreateEscrowInput, idempotencyKey?: string) =>
+      this.http.request<EscrowIntentResponse>("POST", "/v1/escrows", input, {
+        idempotencyKey,
+      }),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<EscrowRecord>("/v1/escrows", query),
     get: (id: string) => this.http.request<EscrowRecord>("GET", `/v1/escrows/${id}`),
@@ -687,8 +710,8 @@ export class WPayApi {
   };
 
   refunds = {
-    request: (input: RequestRefundInput) =>
-      this.http.request<RefundRecord>("POST", "/v1/refunds", input),
+    request: (input: RequestRefundInput, idempotencyKey?: string) =>
+      this.http.request<RefundRecord>("POST", "/v1/refunds", input, { idempotencyKey }),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<RefundRecord>("/v1/refunds", query),
     get: (id: string) => this.http.request<RefundRecord>("GET", `/v1/refunds/${id}`),
@@ -706,11 +729,12 @@ export class WPayApi {
   };
 
   subscriptions = {
-    createPlan: (input: CreatePlanInput) =>
+    createPlan: (input: CreatePlanInput, idempotencyKey?: string) =>
       this.http.request<SubscriptionPlanRecord & { transaction: TransactionIntent | null }>(
         "POST",
         "/v1/subscriptions/plans",
         input,
+        { idempotencyKey },
       ),
     listPlans: (
       merchantId: string,
@@ -720,11 +744,12 @@ export class WPayApi {
         merchantId,
         ...query,
       }),
-    subscribe: (input: SubscribeInput) =>
+    subscribe: (input: SubscribeInput, idempotencyKey?: string) =>
       this.http.request<{ subscription: SubscriptionRecord; transaction: TransactionIntent | null }>(
         "POST",
         "/v1/subscriptions",
         input,
+        { idempotencyKey },
       ),
     list: (query: { merchantId?: string; subscriber?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<SubscriptionRecord>("/v1/subscriptions", query),
@@ -824,11 +849,12 @@ export class WPayApi {
         `/v1/settlements/${encodeURIComponent(id)}`,
       ),
     /** OPERATOR or ADMIN. Entries must aggregate per merchant settlement address. */
-    createBatch: (input: SettlementBatchInput) =>
+    createBatch: (input: SettlementBatchInput, idempotencyKey?: string) =>
       this.http.request<SettlementBatchCreatedResponse>(
         "POST",
         "/v1/settlements/batches",
         input,
+        { idempotencyKey },
       ),
     /** Links an on-chain window id; returns 409 if already linked. */
     link: (id: string, windowId: string) =>
