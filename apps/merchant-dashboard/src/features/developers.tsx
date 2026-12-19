@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { ApiKeyRecord, WPayApi, WebhookRecord } from "@wpay/sdk/api";
 import type { WebhookEvent } from "@wpay/types";
 import { Alert, Badge, Button, Card, EmptyState, Field, Input } from "@wpay/ui";
@@ -22,10 +22,13 @@ export default function Developers({
     "payment.settled,invoice.paid,refund.requested,refund.approved",
   );
   const [keyName, setKeyName] = usePanelState(`m:${merchantId}:developers:keyName`, "server key");
-  const [secret, setSecret] = usePanelState<string | null>(`m:${merchantId}:developers:secret`, null);
+  const [secret, setSecret] = useState<string | null>(null);
   const [createdKey, setCreatedKey] = usePanelState<string | null>(`m:${merchantId}:developers:createdKey`, null);
   const [error, setError] = usePanelState<string | null>(`m:${merchantId}:developers:error`, null);
   const [notice, setNotice] = usePanelState<string | null>(`m:${merchantId}:developers:notice`, null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editUrl, setEditUrl] = useState("");
+  const [editEvents, setEditEvents] = useState("");
 
   const reload = useCallback(async () => {
     try {
@@ -48,6 +51,7 @@ export default function Developers({
     event.preventDefault();
     setError(null);
     setNotice(null);
+    setSecret(null);
     try {
       const parsed = events
         .split(",")
@@ -72,6 +76,64 @@ export default function Developers({
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not remove webhook");
+    }
+  }
+
+  function beginEdit(endpoint: WebhookRecord): void {
+    setEditingId(endpoint.id);
+    setEditUrl(endpoint.url);
+    setEditEvents(endpoint.events.join(","));
+  }
+
+  async function saveEndpoint(): Promise<void> {
+    if (!editingId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const parsed = editEvents
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter(Boolean) as WebhookEvent[];
+      await api.webhooks.update(editingId, { url: editUrl, events: parsed });
+      setEditingId(null);
+      setNotice("Webhook settings updated.");
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "could not update webhook");
+    }
+  }
+
+  async function setEndpointActive(endpoint: WebhookRecord): Promise<void> {
+    setError(null);
+    setNotice(null);
+    try {
+      await api.webhooks.update(endpoint.id, { active: !endpoint.active });
+      setNotice(endpoint.active ? "Webhook disabled." : "Webhook enabled.");
+      await reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "could not update webhook");
+    }
+  }
+
+  async function rotateSecret(id: string): Promise<void> {
+    if (
+      !window.confirm(
+        "Rotate this webhook secret? The previous secret remains valid during the configured grace period.",
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    setNotice(null);
+    setSecret(null);
+    try {
+      const rotation = await api.webhooks.rotateSecret(id);
+      setSecret(rotation.secret);
+      setNotice(
+        `Secret rotated. The previous secret remains valid until ${new Date(rotation.previousSecretExpiresAt).toLocaleString()}.`,
+      );
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "could not rotate webhook secret");
     }
   }
 
@@ -118,7 +180,8 @@ export default function Developers({
           {notice ? <Alert tone="success">{notice}</Alert> : null}
           {secret ? (
             <Alert tone="success">
-              Signing secret: <span className="wp-mono">{secret}</span>
+              New signing secret (copy now; it is shown once):{" "}
+              <span className="wp-mono">{secret}</span>
             </Alert>
           ) : null}
           <Button type="submit">Register webhook</Button>
@@ -139,21 +202,86 @@ export default function Developers({
               <tbody>
                 {endpoints.map((endpoint) => (
                   <tr key={endpoint.id}>
-                    <td className="wp-mono">{endpoint.url}</td>
-                    <td>{endpoint.events.join(", ")}</td>
+                    <td className="wp-mono">
+                      {editingId === endpoint.id ? (
+                        <Input
+                          value={editUrl}
+                          onChange={setEditUrl}
+                          aria-label="Webhook endpoint URL"
+                          required
+                        />
+                      ) : (
+                        endpoint.url
+                      )}
+                    </td>
+                    <td>
+                      {editingId === endpoint.id ? (
+                        <Input
+                          value={editEvents}
+                          onChange={setEditEvents}
+                          aria-label="Webhook subscribed events"
+                          required
+                        />
+                      ) : (
+                        endpoint.events.join(", ")
+                      )}
+                    </td>
                     <td>
                       <Badge tone={endpoint.active ? "success" : "danger"}>
                         {endpoint.active ? "ACTIVE" : "DISABLED"}
                       </Badge>
                     </td>
                     <td>
-                      <Button
-                        small
-                        variant="secondary"
-                        onClick={() => void removeEndpoint(endpoint.id)}
-                      >
-                        Delete
-                      </Button>
+                      {editingId === endpoint.id ? (
+                        <div className="wp-row">
+                          <Button small type="button" onClick={() => void saveEndpoint()}>
+                            Save
+                          </Button>
+                          <Button
+                            small
+                            type="button"
+                            variant="secondary"
+                            onClick={() => setEditingId(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="wp-row">
+                          <Button
+                            small
+                            type="button"
+                            variant="secondary"
+                            onClick={() => beginEdit(endpoint)}
+                          >
+                            Edit
+                          </Button>
+                          <Button
+                            small
+                            type="button"
+                            variant="secondary"
+                            onClick={() => void setEndpointActive(endpoint)}
+                          >
+                            {endpoint.active ? "Disable" : "Enable"}
+                          </Button>
+                          <Button
+                            small
+                            type="button"
+                            variant="secondary"
+                            onClick={() => void rotateSecret(endpoint.id)}
+                          >
+                            Rotate secret
+                          </Button>
+                          <Button
+                            small
+                            type="button"
+                            variant="secondary"
+                            onClick={() => void removeEndpoint(endpoint.id)}
+                          >
+                            Delete
+                          </Button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ))}

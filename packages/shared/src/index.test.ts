@@ -104,6 +104,36 @@ describe("webhooks", () => {
       }),
     ).resolves.toBe(false);
   });
+
+  it("verifies either signature during a webhook secret overlap window", async () => {
+    const body = JSON.stringify({ event: "payment.settled", id: "p_2" });
+    const now = 1_700_000_000;
+    const signatures = await signWebhook(body, ["whsec_new", "whsec_old"], now);
+
+    for (const candidate of ["whsec_new", "whsec_old"]) {
+      const signature = await signWebhook(body, candidate, now);
+      await expect(
+        verifyWebhook({
+          body,
+          secret: candidate,
+          signature: signatures["x-wpay-signature"],
+          timestamp: signatures["x-wpay-timestamp"],
+          now,
+        }),
+      ).resolves.toBe(true);
+      expect(signature["x-wpay-signature"]).not.toBe("");
+    }
+
+    await expect(
+      verifyWebhook({
+        body,
+        secret: "whsec_wrong",
+        signature: signatures["x-wpay-signature"],
+        timestamp: signatures["x-wpay-timestamp"],
+        now,
+      }),
+    ).resolves.toBe(false);
+  });
 });
 
 describe("backoff", () => {

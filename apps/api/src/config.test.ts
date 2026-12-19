@@ -17,6 +17,8 @@ const base = {
   NODE_ENV: "production",
   DATABASE_URL: "postgresql://wpay:secret@db:5432/wpay",
   JWT_SECRET: "test-secret-that-is-long-enough-for-validation",
+  WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
+  WEBHOOK_SECRET_KEY_VERSION: "v1",
   REDIS_URL: "rediss://redis.internal:6379",
   API_PUBLIC_URL: "https://api.wpay.test",
   WEB_PUBLIC_URL: "https://wpay.test",
@@ -24,6 +26,28 @@ const base = {
 };
 
 describe("production config", () => {
+  it("fails closed without webhook secret encryption", () => {
+    expect(() =>
+      loadConfig({ ...base, WEBHOOK_SECRET_ENCRYPTION_KEY: undefined }),
+    ).toThrow(/WEBHOOK_SECRET_ENCRYPTION_KEY is required/);
+  });
+
+  it("requires distinct version metadata when retaining a previous encryption key", () => {
+    expect(() =>
+      loadConfig({
+        ...base,
+        WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "b".repeat(64),
+      }),
+    ).toThrow(/WEBHOOK_SECRET_PREVIOUS_KEY_VERSION/);
+    expect(() =>
+      loadConfig({
+        ...base,
+        WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "b".repeat(64),
+        WEBHOOK_SECRET_PREVIOUS_KEY_VERSION: "v1",
+      }),
+    ).toThrow(/different previous key/);
+  });
+
   it("fails closed without Redis", () => {
     expect(() => loadConfig({ ...base, REDIS_URL: undefined })).toThrow(/REDIS_URL is required/);
   });

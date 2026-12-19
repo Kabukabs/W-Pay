@@ -54,6 +54,7 @@ const BODY_ROUTES: Record<string, string> = {
   "POST /v1/transactions/submit": "SubmitTransactionInput",
   "POST /v1/admin/settlements/run": "SettlementRunInput",
   "POST /v1/webhooks": "CreateWebhookInput",
+  "PATCH /v1/webhooks/{id}": "UpdateWebhookInput",
 };
 
 const HEADER_ROUTES: Record<string, string[]> = {

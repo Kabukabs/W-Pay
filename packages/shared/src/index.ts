@@ -153,23 +153,30 @@ function toHex(buffer: ArrayBuffer): string {
  */
 export async function signWebhook(
   body: string,
-  secret: string,
+  secret: string | readonly string[],
   timestamp = Math.floor(Date.now() / 1000),
 ): Promise<WebhookHeaders> {
-  const key = await globalThis.crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await globalThis.crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(`${timestamp}.${body}`),
+  const secrets = typeof secret === "string" ? [secret] : [...new Set(secret)];
+  if (secrets.length === 0) throw new Error("at least one webhook signing secret is required");
+  const signatures = await Promise.all(
+    secrets.map(async (value) => {
+      const key = await globalThis.crypto.subtle.importKey(
+        "raw",
+        new TextEncoder().encode(value),
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign"],
+      );
+      const mac = await globalThis.crypto.subtle.sign(
+        "HMAC",
+        key,
+        new TextEncoder().encode(`${timestamp}.${body}`),
+      );
+      return `sha256=${toHex(mac)}`;
+    }),
   );
   return {
-    "x-wpay-signature": `sha256=${toHex(mac)}`,
+    "x-wpay-signature": signatures.join(","),
     "x-wpay-timestamp": String(timestamp),
   };
 }
@@ -195,7 +202,10 @@ export async function verifyWebhook(params: {
   const now = params.now ?? Math.floor(Date.now() / 1000);
   if (Math.abs(now - timestamp) > tolerance) return false;
   const expected = await signWebhook(params.body, params.secret, timestamp);
-  return timingSafeEqual(expected["x-wpay-signature"], params.signature);
+  const candidates = params.signature.split(",").map((signature) => signature.trim());
+  return candidates.some((signature) =>
+    timingSafeEqual(expected["x-wpay-signature"], signature),
+  );
 }
 
 /** Retry with exponential backoff and jitter. `attempt` is 1-based. */

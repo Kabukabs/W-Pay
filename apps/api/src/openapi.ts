@@ -382,6 +382,16 @@ const WEBHOOK_ENDPOINT_CREATED = object(
   ["id", "merchantId", "url", "events", "active", "createdAt", "secret"],
 );
 
+const WEBHOOK_SECRET_ROTATION = object(
+  {
+    id: { type: "string" },
+    merchantId: { type: "string" },
+    secret: { type: "string", description: "New signing secret returned once" },
+    previousSecretExpiresAt: TIMESTAMP,
+  },
+  ["id", "merchantId", "secret", "previousSecretExpiresAt"],
+);
+
 const WEBHOOK_DELIVERY = object(
   {
     id: { type: "string" },
@@ -1088,6 +1098,22 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["merchantId", "url", "events"],
   ),
+  UpdateWebhookInput: object(
+    {
+      url: { type: "string", format: "uri", maxLength: 500 },
+      events: array({
+        type: "string",
+        enum: [
+          "payment.settled", "payment.refunded", "invoice.paid", "invoice.expired",
+          "escrow.released", "escrow.disputed", "refund.requested", "refund.approved",
+          "subscription.charged", "merchant.status_changed",
+        ],
+        minItems: 1,
+      }),
+      active: { type: "boolean" },
+    },
+    [],
+  ),
   CreateApiKeyInput: object(
     {
       name: { type: "string", minLength: 1, maxLength: 60 },
@@ -1211,6 +1237,7 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   NotificationPage: pageOf("NotificationRecord"),
   WebhookEndpoint: WEBHOOK_ENDPOINT,
   WebhookEndpointCreated: WEBHOOK_ENDPOINT_CREATED,
+  WebhookSecretRotation: WEBHOOK_SECRET_ROTATION,
   WebhookEndpointPage: pageOf("WebhookEndpoint"),
   WebhookDelivery: WEBHOOK_DELIVERY,
   WebhookDeliveryPage: pageOf("WebhookDelivery"),

@@ -33,6 +33,7 @@ import type {
   TransactionIntent,
   UpdateMerchantInput,
   UpdatePaymentLinkInput,
+  UpdateWebhookInput,
   WalletVerifyInput,
 } from "@wpay/types";
 import { HttpClient, type ApiClientOptions, type RequestOptions } from "./http";
@@ -419,6 +420,13 @@ export interface WebhookRecord {
   secret?: string;
 }
 
+export interface WebhookSecretRotation {
+  id: string;
+  merchantId: string;
+  secret: string;
+  previousSecretExpiresAt: string;
+}
+
 export interface WebhookDeliveryRecord {
   id: string;
   endpointId: string;
@@ -801,6 +809,13 @@ export class WPayApi {
   webhooks = {
     create: (input: CreateWebhookInput) =>
       this.http.request<WebhookRecord>("POST", "/v1/webhooks", input),
+    update: (id: string, input: UpdateWebhookInput) =>
+      this.http.request<WebhookRecord>("PATCH", `/v1/webhooks/${encodeURIComponent(id)}`, input),
+    rotateSecret: (id: string) =>
+      this.http.request<WebhookSecretRotation>(
+        "POST",
+        `/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`,
+      ),
     list: (merchantId: string) =>
       this.http.requestPage<WebhookRecord>("/v1/webhooks", { merchantId }),
     remove: (id: string) => this.http.request<void>("DELETE", `/v1/webhooks/${id}`),

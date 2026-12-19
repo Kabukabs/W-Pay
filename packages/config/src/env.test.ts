@@ -24,6 +24,8 @@ describe("runtime settings defaults", () => {
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(15);
     expect(env.WEBHOOK_MAX_ATTEMPTS).toBe(6);
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(5_000);
+    expect(env.WEBHOOK_SECRET_KEY_VERSION).toBe("v1");
+    expect(env.WEBHOOK_SECRET_ROTATION_GRACE_HOURS).toBe(24);
     expect(env.INDEXER_START_LEDGER).toBe(1);
     expect(env.INDEXER_BATCH_SIZE).toBe(100);
     expect(rpcResilienceFromEnv(env)).toEqual(DEFAULT_RPC_RESILIENCE);
@@ -41,6 +43,11 @@ describe("runtime settings defaults", () => {
       LOGIN_LOCKOUT_MINUTES: "30",
       WEBHOOK_MAX_ATTEMPTS: "2",
       WEBHOOK_TIMEOUT_MS: "15000",
+      WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
+      WEBHOOK_SECRET_KEY_VERSION: "rotation_2",
+      WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "b".repeat(64),
+      WEBHOOK_SECRET_PREVIOUS_KEY_VERSION: "rotation_1",
+      WEBHOOK_SECRET_ROTATION_GRACE_HOURS: "48",
       INDEXER_START_LEDGER: "5698164",
       INDEXER_BATCH_SIZE: "200",
       STELLAR_RPC_TIMEOUT_MS: "12000",
@@ -54,6 +61,10 @@ describe("runtime settings defaults", () => {
     expect(env.LOGIN_LOCKOUT_MINUTES).toBe(30);
     expect(env.WEBHOOK_MAX_ATTEMPTS).toBe(2);
     expect(env.WEBHOOK_TIMEOUT_MS).toBe(15_000);
+    expect(env.WEBHOOK_SECRET_ENCRYPTION_KEY).toBe("a".repeat(64));
+    expect(env.WEBHOOK_SECRET_KEY_VERSION).toBe("rotation_2");
+    expect(env.WEBHOOK_SECRET_PREVIOUS_KEY_VERSION).toBe("rotation_1");
+    expect(env.WEBHOOK_SECRET_ROTATION_GRACE_HOURS).toBe(48);
     expect(env.INDEXER_START_LEDGER).toBe(5_698_164);
     expect(env.INDEXER_BATCH_SIZE).toBe(200);
     expect(rpcResilienceFromEnv(env)).toEqual({
@@ -84,6 +95,11 @@ describe("runtime setting validation", () => {
     ["WEBHOOK_TIMEOUT_MS", "499"],
     ["WEBHOOK_TIMEOUT_MS", "30001"],
     ["WEBHOOK_TIMEOUT_MS", "abc"],
+    ["WEBHOOK_SECRET_ENCRYPTION_KEY", "short"],
+    ["WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY", "invalid"],
+    ["WEBHOOK_SECRET_KEY_VERSION", "version with spaces"],
+    ["WEBHOOK_SECRET_ROTATION_GRACE_HOURS", "0"],
+    ["WEBHOOK_SECRET_ROTATION_GRACE_HOURS", "169"],
     ["INDEXER_START_LEDGER", "-1"],
     ["INDEXER_START_LEDGER", "1.5"],
     ["INDEXER_START_LEDGER", "abc"],

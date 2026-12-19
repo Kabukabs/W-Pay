@@ -286,6 +286,20 @@ export const ServerEnvSchema = z.object({
   LOGIN_LOCKOUT_MINUTES: z.coerce.number().int().min(1).max(10_080).default(15),
   WEBHOOK_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(6),
   WEBHOOK_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(5_000),
+  WEBHOOK_SECRET_ENCRYPTION_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
+  ),
+  WEBHOOK_SECRET_KEY_VERSION: z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/).default("v1"),
+  WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
+  ),
+  WEBHOOK_SECRET_PREVIOUS_KEY_VERSION: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/).optional(),
+  ),
+  WEBHOOK_SECRET_ROTATION_GRACE_HOURS: z.coerce.number().int().min(1).max(168).default(24),
   /** First ledger scanned when no checkpoint exists. */
   INDEXER_START_LEDGER: z.coerce.number().int().min(0).max(2_147_483_647).default(1),
   /** Events requested per contract per indexer pass. */

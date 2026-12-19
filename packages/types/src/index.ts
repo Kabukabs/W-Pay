@@ -374,6 +374,15 @@ export const CreateWebhookSchema = z.object({
 });
 export type CreateWebhookInput = z.infer<typeof CreateWebhookSchema>;
 
+export const UpdateWebhookSchema = z
+  .object({
+    url: z.string().url().max(500).optional(),
+    events: z.array(WebhookEventSchema).min(1).optional(),
+    active: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, "at least one field must be provided");
+export type UpdateWebhookInput = z.infer<typeof UpdateWebhookSchema>;
+
 export const CreateApiKeySchema = z.object({
   name: z.string().min(1).max(60),
   merchantId: z.string().optional(),

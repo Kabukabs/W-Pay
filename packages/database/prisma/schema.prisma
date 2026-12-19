@@ -385,18 +385,30 @@ model SettlementEntry {
 }
 
 model WebhookEndpoint {
-  id         String   @id @default(cuid())
-  merchantId String
-  url        String
-  secret     String
-  events     String[]
-  active     Boolean  @default(true)
-  createdAt  DateTime @default(now())
+  id                         String    @id @default(cuid())
+  merchantId                 String
+  url                        String
+  /// Legacy plaintext field; deployments backfill it into encrypted fields and clear it.
+  secret                     String?
+  secretCiphertext           String?
+  secretIv                   String?
+  secretTag                  String?
+  secretKeyVersion           String?
+  previousSecretCiphertext   String?
+  previousSecretIv           String?
+  previousSecretTag          String?
+  previousSecretKeyVersion   String?
+  previousSecretExpiresAt    DateTime?
+  events                     String[]
+  active                     Boolean   @default(true)
+  deletedAt                  DateTime?
+  createdAt                  DateTime  @default(now())
 
   merchant   Merchant          @relation(fields: [merchantId], references: [id], onDelete: Cascade)
   deliveries WebhookDelivery[]
 
   @@index([merchantId, active])
+  @@index([deletedAt])
 }
 
 model WebhookDelivery {

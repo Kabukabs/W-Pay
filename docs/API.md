@@ -14,8 +14,9 @@ The hosted deployment has 7 migrations applied; migrations
 `0008_settlement_automation`, `0009_payment_links`,
 `0010_notification_events`, `0010_refresh_token_rotated_at`,
 `0011_settlement_terminal_at` and
-`20261218000000_settlement_terminal_and_indexer_gap` are pending on hosted,
-while the repository contains 13 migrations. Every amount is a decimal string of
+`20261218000000_settlement_terminal_and_indexer_gap`,
+`20261219000000_webhook_secret_encryption` are pending on hosted,
+while the repository contains 14 migrations. Every amount is a decimal string of
 base units (stroops for 7-decimal assets); for example `"10000000"` is `1.0000000`
 XLM. Amounts are strings because Soroban uses `i128`, which exceeds JavaScript's
 safe integer range.
@@ -32,19 +33,21 @@ safe integer range.
 - **Pagination, errors, idempotency, auth:** see the sections below. All paths in
   this document include the `/v1` global prefix.
 - **Hosted migration status:** this reference describes the repository code,
-  which has 13 migrations. The hosted database baseline is 7 migrations;
+  which has 14 migrations. The hosted database baseline is 7 migrations;
   `0008_settlement_automation`, `0009_payment_links`,
   `0010_notification_events`, `0010_refresh_token_rotated_at`,
   `0011_settlement_terminal_at` and
-  `20261218000000_settlement_terminal_and_indexer_gap` are pending and not
+  `20261218000000_settlement_terminal_and_indexer_gap`,
+  `20261219000000_webhook_secret_encryption` are pending and not
   applied there, so hosted behavior may lag this reference until redeployed.
 
-> **Hosted database:** the repository contains 13 migrations, including
+> **Hosted database:** the repository contains 14 migrations, including
 > `0008_settlement_automation`, `0009_payment_links`,
 > `0010_notification_events`, `0010_refresh_token_rotated_at`,
 > `0011_settlement_terminal_at` and
-> `20261218000000_settlement_terminal_and_indexer_gap`. The hosted Neon database
-> was last migrated at 7 migrations; all six are pending there until
+> `20261218000000_settlement_terminal_and_indexer_gap`,
+> `20261219000000_webhook_secret_encryption`. The hosted Neon database
+> was last migrated at 7 migrations; all seven are pending there until
 > `pnpm db:migrate` runs against the unpooled URL.
 
 ## Authentication
@@ -890,7 +893,7 @@ curl -s "$API/v1/assets?code=USDC"
 
 - **Auth:** Required; caller must have merchant access.
 - **Body:** [`CreateWebhookSchema`](../packages/types/src/index.ts) — `merchantId` (required, min 1), `url` (required, valid URL max 500 chars; must be absolute `http`/`https`, contain no credentials, and must be `https` when `NODE_ENV=production`; hosts `localhost`, `.localhost`, `.local`, `.internal`, `.home.arpa` and loopback/private/link-local/reserved/ multicast IPs or DNS results are rejected), `events` (required, non-empty array of `payment.settled`, `payment.refunded`, `invoice.paid`, `invoice.expired`, `escrow.released`, `escrow.disputed`, `refund.requested`, `refund.approved`, `subscription.charged`, `merchant.status_changed`).
-- **Success:** `201` — `WebhookRecord` with `id`, `merchantId`, `url`, `events`, `active`, `createdAt`, and the signing `secret` (`whsec_<48 hex>`). The secret is returned **only** in this creation response.
+- **Success:** `201` — `WebhookRecord` with `id`, `merchantId`, `url`, `events`, `active`, `createdAt`, and the signing `secret` (`whsec_<48 hex>`). The secret is returned **only** in this creation response. The database stores an AES-256-GCM ciphertext, IV, authentication tag, and key version; plaintext is never persisted by the API.
 - **Errors:** `400 VALIDATION_FAILED`, `400 BAD_REQUEST` from URL guard (`webhook url must be ...`, `webhook url host is not allowed`, `webhook url resolves to a private or reserved address`, etc.), `403 FORBIDDEN`, `404 NOT_FOUND`.
 - **SDK:** [`api.webhooks.create`](../packages/sdk/src/api.ts).
 
@@ -921,11 +924,27 @@ curl -s -X POST "$API/v1/webhooks" \
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`merchant not found`).
 - **SDK:** [`api.webhooks.list`](../packages/sdk/src/api.ts).
 
+#### `PATCH /v1/webhooks/:id`
+
+- **Auth:** Required; caller must have merchant access via the endpoint's merchant.
+- **Body:** [`UpdateWebhookSchema`](../packages/types/src/index.ts) accepts one or more of `url`, `events`, and `active`; empty updates and empty event lists are rejected. URL changes repeat the full scheme, credential, HTTPS-in-production, hostname, DNS and SSRF checks used during creation.
+- **Success:** `200` — the updated endpoint without a secret. Deactivating an endpoint stops new deliveries and pauses pending delivery attempts without deleting history.
+- **Errors:** `400 VALIDATION_FAILED` or URL-guard `400 BAD_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`.
+- **SDK:** [`api.webhooks.update`](../packages/sdk/src/api.ts).
+
+#### `POST /v1/webhooks/:id/rotate-secret`
+
+- **Auth:** Required; caller must have merchant access via the endpoint's merchant.
+- **Body:** none.
+- **Success:** `201` — `{ id, merchantId, secret, previousSecretExpiresAt }`. The new secret is returned once. For `WEBHOOK_SECRET_ROTATION_GRACE_HOURS` (default 24, maximum 168), deliveries carry comma-separated HMAC signatures for both the current and previous secret in `x-wpay-signature`; the existing `verifyWebhook` helper accepts either. A subsequent rotation replaces the prior overlap secret.
+- **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT` if another rotation wins concurrently.
+- **SDK:** [`api.webhooks.rotateSecret`](../packages/sdk/src/api.ts).
+
 #### `DELETE /v1/webhooks/:id`
 
 - **Auth:** Required; caller must have merchant access via the endpoint's merchant.
 - **Body:** none.
-- **Success:** `200` — `{ "deleted": true }`.
+- **Success:** `200` — `{ "deleted": true }`. Deletion is a soft delete: it disables the endpoint, retains its delivery history, and writes a sanitized audit record. Deleted endpoints are omitted from endpoint lists and no longer receive deliveries.
 - **Errors:** `403 FORBIDDEN`, `404 NOT_FOUND` (`webhook not found`).
 - **SDK:** [`api.webhooks.remove`](../packages/sdk/src/api.ts).
 
@@ -948,13 +967,27 @@ curl -s -X POST "$API/v1/webhooks" \
 
 Delivery details: each attempt POSTs JSON
 `{ "id": delivery.id, "event": delivery.event, "createdAt": "<iso>", "data": delivery.payload }`
-with headers `x-wpay-signature: sha256=<hex>` and `x-wpay-timestamp: <unix>`.
+with headers `x-wpay-signature: sha256=<hex>[,sha256=<hex>]` and
+`x-wpay-timestamp: <unix>`. During rotation overlap, the signature header has
+one HMAC per valid secret, separated by commas.
 The HMAC-SHA256 is over `"<timestamp>.<raw body>"` using the endpoint secret;
 verify using a constant-time comparison and reject timestamps outside a
 five-minute window. Delivery timeouts, non-2xx responses and redirects are
 recorded as failures; attempts are retried with backoff up to
 `WEBHOOK_MAX_ATTEMPTS` (default 6). Redirects are disabled. The request body
 must be treated as untrusted input.
+
+Webhook encryption requires `WEBHOOK_SECRET_ENCRYPTION_KEY` (32 random bytes,
+64 hex characters) and `WEBHOOK_SECRET_KEY_VERSION`. Production refuses to boot
+without a valid active key. Existing plaintext rows are encrypted and cleared
+in bounded batches at API startup before webhook workers run. To rotate the
+encryption key, deploy the new active key/version while retaining the old key
+and version as `WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY` and
+`WEBHOOK_SECRET_PREVIOUS_KEY_VERSION`; startup re-encrypts stored current and
+overlap secrets with the active key. Keep the previous key configured until all
+instances have completed startup and then remove it. Do not mix old and new
+application configurations during the re-encryption rollout. Keep both keys in
+the deployment secret manager; never place them in source control or logs.
 
 ### Health, analytics, treasury, settlements and admin
 
