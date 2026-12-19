@@ -302,6 +302,10 @@ export class SorobanService {
     );
   }
 
+  /**
+   * @deprecated Invoices settle through PaymentRouter memos (see
+   * docs/ARCHITECTURE.md "Invoice lifecycle"); no API flow calls this.
+   */
   invoiceIntent(input: {
     owner: string;
     merchantId: bigint;
