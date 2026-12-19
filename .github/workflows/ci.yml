@@ -315,6 +315,8 @@ jobs:
           scan-type: image
           image-ref: wpay-${{ matrix.name }}:ci
           severity: HIGH,CRITICAL
+          # trivy-action otherwise unsets severity in SARIF mode and fails on all severities.
+          limit-severities-for-sarif: true
           ignore-unfixed: true
           skip-dirs: /usr/local/lib/node_modules,/root/.cache/node/corepack
           trivyignores: .trivyignore
