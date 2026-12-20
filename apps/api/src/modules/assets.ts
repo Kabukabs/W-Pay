@@ -1,10 +1,16 @@
 import { Controller, Get, Inject, Module, Query } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
+import { z } from "zod";
 import { describeAsset, listAssets } from "@wpay/config";
-import type { AssetListResponse } from "@wpay/types";
+import { AssetTokenSchema, type AssetListResponse } from "@wpay/types";
 import { APP_CONFIG, type AppConfig } from "../config";
-import { Public } from "../common";
+import { Public, ZodPipe } from "../common";
 import { ApiRoute } from "../openapi";
+
+const AssetListQuerySchema = z.object({
+  code: z.string().min(1).max(12).optional(),
+  token: AssetTokenSchema.optional(),
+}).strict();
 
 /**
  * Public asset catalogue. Assets are identified by contract id or `native`;
@@ -17,16 +23,19 @@ import { ApiRoute } from "../openapi";
 export class AssetsController {
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
 
-  @ApiRoute({"summary":"List supported assets or resolve an asset","description":"Public asset catalogue; unknown tokens are returned as unverified rather than hidden.","public":true,"query":[{"name":"code","description":"Filter by asset code"},{"name":"token","description":"Resolve a specific native/SAC token identifier"}],"status":200,"response":"AssetListResponse"})
+  @ApiRoute({"summary":"List supported assets or resolve an asset","description":"Public asset catalogue; unknown contract tokens are returned as unverified rather than hidden.","public":true,"query":[{"name":"code","description":"Filter by asset code"},{"name":"token","description":"Resolve a specific native/SAC token identifier"}],"status":200,"response":"AssetListResponse","errors":[400]})
   @Public()
   @Get()
-  list(@Query("code") code?: string, @Query("token") token?: string): AssetListResponse {
+  list(
+    @Query(new ZodPipe(AssetListQuerySchema))
+    query: z.infer<typeof AssetListQuerySchema>,
+  ): AssetListResponse {
     const network = this.config.network.name;
-    if (token) {
-      return { network, items: [describeAsset(network, token)] };
+    if (query.token) {
+      return { network, items: [describeAsset(network, query.token)] };
     }
     const items = listAssets(network)
-      .filter((asset) => !code || asset.code.toUpperCase() === code.toUpperCase())
+      .filter((asset) => !query.code || asset.code.toUpperCase() === query.code.toUpperCase())
       .map((asset) => describeAsset(network, asset.contractId ?? "native"));
     return { network, items };
   }

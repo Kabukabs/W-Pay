@@ -19,6 +19,9 @@ performed**, and the production steps below have not been executed.
 - [ ] `WEB_PUBLIC_URL` and `API_PUBLIC_URL` are real public **HTTPS** origins
       (no placeholders). Production refuses to boot otherwise.
 - [ ] `JWT_SECRET` is 32+ random characters and not a template value.
+- [ ] `WEBHOOK_SECRET_ENCRYPTION_KEY` is a secret-manager value containing 32
+      random bytes as 64 hex characters, with a unique
+      `WEBHOOK_SECRET_KEY_VERSION`; production refuses to boot without it.
 - [ ] `REDIS_URL` points at a reachable Redis (required in production unless
       `ALLOW_IN_MEMORY_RATE_LIMIT=1` is deliberately set).
 - [ ] `TRUST_PROXY` matches the proxy/ingress hop count (defaults to `1`) so
@@ -74,6 +77,54 @@ record's Testnet verification section. When resuming:
 re-running verifies the recorded payment instead of paying twice. The Testnet
 deployer in this repository is a throwaway key — do not reuse it for production.
 
+### Contract upgrades (target-bound)
+
+All contracts except `UpgradeManager` support in-contract upgrades through
+`UpgradeManager` (`set_upgrade_manager`, `upgrade_manager`, `upgrade` on each
+target, and `upgrade_self` on the manager). Deployed contracts must be linked
+once before their first upgrade. The upgrade flow is:
+
+1. `link` each target contract to the deployed `UpgradeManager` (from each
+   target's admin; verify with `upgrade_manager()` / `status`).
+2. `propose` a target and wasm hash or wasm path. The script uploads the wasm
+   when given a path, then submits `UpgradeManager.propose(target, hash)`; this
+   starts the timelock and returns `executable_at`.
+3. Wait out the timelock, then `execute` the same target. This consumes the
+   pending proposal and records a one-time approval bound to `(target, hash)`.
+4. `apply` the target's `upgrade(admin, hash)`. The target consumes the approval
+   through `UpgradeManager.consume_upgrade` and updates its wasm only if the
+   target, hash and authorization all match; storage and the initialization
+   guard are preserved.
+5. `cancel` clears a pending proposal or unconsumed approval at any point before
+   `apply`. Re-proposing replaces the pending proposal and restarts the delay.
+
+```bash
+# Admin signer for UpgradeManager and the target contract (Testnet).
+export UPGRADE_SOURCE_SECRET=S...
+pnpm contracts:build
+
+pnpm upgrade:testnet link paymentRouter
+pnpm upgrade:testnet propose paymentRouter packages/contracts/target/wasm32v1-none/release/wpay_payment_router.wasm
+# wait until the timelock has elapsed (or cancel/re-propose)
+pnpm upgrade:testnet execute paymentRouter
+pnpm upgrade:testnet apply paymentRouter packages/contracts/target/wasm32v1-none/release/wpay_payment_router.wasm
+pnpm upgrade:testnet status paymentRouter
+```
+
+`DEPLOYMENTS_FILE` selects another deployment record, `STELLAR_RPC_URL` and
+`STELLAR_NETWORK_PASSPHRASE` select the network, and `pnpm upgrade:testnet`
+loads the SDK from `apps/api/node_modules`. The script defaults to Testnet and
+signs locally with the provided secret. For production, do not use a hot admin
+secret: perform the equivalent `propose`, `execute`, and target `upgrade` calls
+through the multisig/offline signing ceremony in
+[KEY_MANAGEMENT.md](KEY_MANAGEMENT.md), keeping the production delay at least
+48–72 hours. `cancel` requires the `UpgradeManager` admin and is the containment
+step if an unexpected proposal or approval appears. The manager itself upgrades
+with `propose(..., upgradeManagerId, hash)` → `execute` →
+`apply upgradeManager <hash>` (which calls `upgrade_self`). Rehearse the flow
+(including wrong-target, early, cancelled, stale and wrong-hash rejections) on
+Testnet before Mainnet.
+
 ### Production
 
 Deploy each contract with the Stellar CLI using an account you control:
@@ -87,7 +138,10 @@ stellar contract deploy \
 Then initialize roles and configuration in dependency order:
 `role-manager` → `configuration-manager` → `fee-manager` →
 `merchant-registry` → `emergency-pause` → `treasury-vault` → operational
-contracts. Record every contract id and the transaction hash. Verify with
+contracts. Configure `upgrade-manager` with the production delay and call
+`set_upgrade_manager(admin, upgradeManagerId)` on every other contract so the
+controlled upgrade path is active; verify `upgrade_manager()` on each target.
+Record every contract id and the transaction hash. Verify with
 `stellar contract invoke --id <id> -- get_admin` (or the equivalent read call)
 before trusting the id.
 
@@ -101,18 +155,38 @@ pnpm db:migrate     # prisma migrate deploy
 
 Run migrations before rolling pods. Take a backup first; a failed migration is
 not automatically reversible. Seed only the first time. The repository currently
-has 13 migrations: `0008_settlement_automation` adds settlement batch/entry
+has 21 migrations: `0008_settlement_automation` adds settlement batch/entry
 columns and indexes, `0009_payment_links` adds payment links plus the nullable
 `Invoice.paymentLinkId` link, `0010_notification_events` adds notification
 event metadata, the dedupe key and inbox indexes (`type`, `entityType`,
 `entityId`, `metadata`, `dedupeKey`), `0010_refresh_token_rotated_at` adds
 `RefreshToken.rotatedAt`, `0011_settlement_terminal_at` adds
-`SettlementWindow.terminalAt` and a retry index, and
+`SettlementWindow.terminalAt` and a retry index,
 `20261218000000_settlement_terminal_and_indexer_gap` adds
-`SettlementWindow.autoRetryable` plus the `IndexerGap` table. These migrations
-are additive. The hosted Vercel/Neon deployment was last migrated at 7, so all
-six post-0007 migrations are pending; run `pnpm db:migrate` against Neon before
-deploying the API code that uses them.
+`SettlementWindow.autoRetryable` plus the `IndexerGap` table,
+`20261219000000_webhook_delivery_deduplication` adds a unique
+`WebhookDelivery.dedupeKey`, `20261219000000_webhook_secret_encryption` adds
+versioned encrypted webhook-secret fields, nullable plaintext `secret` and
+soft-delete metadata, `20261220000000_data_retention_archives` adds the
+`IndexedEventArchive` table and retention indexes,
+`20261221000000_authoritative_fee_tracking` adds `Payment.quotedFee` and
+`Payment.feeDrift`, `20261222000000_account_lifecycle` adds
+`User.emailVerifiedAt` and the `AccountToken` table, and
+`20261223000000_api_key_scopes_and_pending_states` backfills `ApiKey.scopes`
+with read-only defaults and adds `PENDING` subscription/settlement states,
+`20261224000000_indexer_failure_resolution` adds nullable
+`IndexerFailure.resolvedBy` and `IndexerFailure.resolutionNote`, and
+`20261224000100_user_token_version` adds `User.tokenVersion` with a default of
+0.
+These migrations are additive. The hosted Vercel/Neon
+deployment was last migrated at 7, so all fourteen post-0007 migrations are
+pending; run `pnpm db:migrate` against Neon before deploying the API code that
+uses them. The API encrypts legacy webhook secrets and clears their plaintext
+values in bounded startup batches. For this migration, configure the active key
+first, pause webhook writes/workers on the old API version, apply the migration,
+then deploy the new version and wait for startup backfill to finish before
+resuming workers. Verify no legacy plaintext remains with
+`SELECT COUNT(*) FROM "WebhookEndpoint" WHERE "secret" IS NOT NULL;`.
 
 Migration 0008 was validated locally on 2026-11-22 against PostgreSQL 16 through
 the real Prisma runner: migrations 0001–0007 were deployed, representative
@@ -134,7 +208,7 @@ authorization that are not available in this workspace:
 DATABASE_URL='postgresql://<owner>@<neon-host>/<db>?sslmode=require' pnpm db:migrate
 ```
 
-Then confirm 13 applied migrations and redeploy the API before calling any
+Then confirm 21 applied migrations and redeploy the API before calling any
 settlement-automation or payment-link/asset endpoint. Do not mark the hosted
 migration complete until that command succeeds and the deployed API stops
 returning `404` for the new routes.
@@ -293,7 +367,9 @@ need the schedule. Helm and Kubernetes manifests do not include the worker yet.
 kubectl create namespace wpay
 kubectl -n wpay create secret generic wpay-secrets \
   --from-literal=DATABASE_URL="..." \
-  --from-literal=JWT_SECRET="$(openssl rand -hex 32)"
+  --from-literal=JWT_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=WEBHOOK_SECRET_ENCRYPTION_KEY="$(openssl rand -hex 32)" \
+  --from-literal=WEBHOOK_SECRET_KEY_VERSION=v1
 helm upgrade --install wpay helm/wpay -n wpay \
   --set image.registry=ghcr.io/<org> --set image.tag=<sha> \
   --set config.API_PUBLIC_URL=https://api.<your-domain> \
@@ -471,8 +547,12 @@ immediate pass. `GET /v1/internal/maintenance` is disabled unless
 `CRON_SECRET` is set in both Vercel and the GitHub repository secrets, and only
 accepts `Authorization: Bearer $CRON_SECRET`; it drains up to 50 due webhook
 deliveries, runs one indexer pass over every configured contract from the
-stored cursors, then runs settlement automation in the configured mode
-(`off` by default). All operations are idempotent, so overlapping runs are safe.
+stored cursors, runs settlement automation in the configured mode
+(`off` by default), and executes bounded data-retention batches. Retention
+counts and per-table errors are returned in the maintenance result; start with
+`RETENTION_DRY_RUN=1` and follow [DATA_RETENTION.md](DATA_RETENTION.md) before
+enabling deletion. Event archival preserves replay identities. All operations
+are idempotent, so overlapping runs are safe.
 The repository secret is configured and a manual dispatch on 2026-11-13
 returned `ok:true` across all 16 contracts. The hosted function predates the
 settlement-automation code and migrations 0008/0009, so those steps only take

@@ -22,6 +22,7 @@ const MERCHANT = {
   id: "m_1",
   ownerUserId: "u_1",
   registryId: 7n,
+  ownerAddress: PAYER,
   feeBps: 250,
   name: "Acme",
   website: null,
@@ -60,19 +61,29 @@ function build(overrides: {
       ...data,
     })),
   };
+  const invoice = {
+    findUnique: vi.fn(async () => invoiceRow()),
+    findUniqueOrThrow: vi.fn(async () => invoiceRow({ status: "CANCELLED" })),
+    updateMany: vi.fn(async () => ({ count: 1 })),
+    ...overrides.invoice,
+  };
+  const transactionClient = {
+    invoice,
+    webhookEndpoint: { findMany: vi.fn(async () => []) },
+    webhookDelivery: { createMany: vi.fn(async () => ({ count: 0 })) },
+  };
   const prisma = {
-    invoice: {
-      findUnique: vi.fn(async () => invoiceRow()),
-      findUniqueOrThrow: vi.fn(async () => invoiceRow({ status: "CANCELLED" })),
-      updateMany: vi.fn(async () => ({ count: 1 })),
-      ...overrides.invoice,
-    },
+    invoice,
     notification,
+    $transaction: vi.fn(async (fn: (client: typeof transactionClient) => Promise<unknown>) =>
+      fn(transactionClient),
+    ),
   };
   const audit = { record: vi.fn(async () => undefined) };
   const soroban = {
     configured: true,
     has: vi.fn(() => true),
+    effectiveFeeBps: vi.fn(async () => 250),
     gateway: { awaitTransaction: vi.fn() },
     verifyPaymentTransaction: vi.fn(),
     ...overrides.soroban,
@@ -242,6 +253,8 @@ describe("InvoicesService lifecycle notifications", () => {
         updateMany: vi.fn(async () => ({ count: 1 })),
         findUniqueOrThrow: vi.fn(async () => paidInvoice),
       },
+      webhookEndpoint: { findMany: vi.fn(async () => [{ id: "wh_1" }]) },
+      webhookDelivery: { createMany: vi.fn(async () => ({ count: 1 })) },
     };
     const { service, prisma, notification, soroban, audit } = build({
       invoice: { findUnique: vi.fn(async () => invoiceRow()) },
@@ -311,5 +324,68 @@ describe("InvoicesService lifecycle notifications", () => {
         }),
       }),
     });
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "invoice.paid",
+            dedupeKey: `invoice.paid:inv_1:${txHash}:wh_1`,
+            payload: {
+              invoiceId: "inv_1",
+              number: "INV-202612-ABC123",
+              merchantId: "m_1",
+              amount: "5000",
+              paymentId: "pay_1",
+              txHash,
+              contractPaymentId: "99",
+            },
+          }),
+        ],
+      }),
+    );
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "payment.settled",
+            dedupeKey: `payment.settled:pay_1:${txHash}:wh_1`,
+            payload: {
+              paymentId: "pay_1",
+              merchantId: "m_1",
+              txHash,
+              contractPaymentId: "99",
+              ledger: 100,
+              amount: "5000",
+              fee: "125",
+              net: "4875",
+            },
+          }),
+        ],
+      }),
+    );
+  });
+});
+
+describe("InvoicesService serialization helpers", () => {
+  it("serializes nullable and present on-chain invoice identifiers", async () => {
+    const { toInvoiceRecord, isInvoiceNumberConflict } = await import("./invoices");
+    const base = invoiceRow();
+    expect(
+      toInvoiceRecord({
+        ...(base as never),
+        contractInvoiceId: 12n,
+        contractPaymentId: 34n,
+      } as never),
+    ).toMatchObject({ contractInvoiceId: "12", contractPaymentId: "34" });
+    expect(toInvoiceRecord(base as never)).toMatchObject({
+      contractInvoiceId: null,
+      contractPaymentId: null,
+    });
+    expect(isInvoiceNumberConflict({ code: "P2002", meta: { target: ["number"] } })).toBe(true);
+    expect(isInvoiceNumberConflict({ code: "P2002", meta: { target: "slug" } })).toBe(false);
   });
 });

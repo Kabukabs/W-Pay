@@ -44,6 +44,26 @@ export interface AuthUser {
   /** When authenticated with an API key, the merchant it is scoped to. */
   scopedMerchantId: string | null;
   viaApiKey: boolean;
+  /** Granted API key scopes; JWT users carry the wildcard `*`. */
+  scopes?: string[];
+}
+
+/** Requires a linked wallet before building a wallet-signed transaction intent. */
+export function requireStellarAddress(user: AuthUser): string {
+  if (!user.stellarAddress) {
+    throw new BadRequestException("a linked Stellar address is required for this action");
+  }
+  return user.stellarAddress;
+}
+
+export function requireWalletAddress(
+  user: AuthUser,
+  expectedAddress: string,
+  message: string,
+): string {
+  const address = requireStellarAddress(user);
+  if (address !== expectedAddress) throw new ForbiddenException(message);
+  return address;
 }
 
 /**
@@ -79,10 +99,57 @@ export const CurrentUser = createParamDecorator(
 
 export const IS_PUBLIC = "wpay:isPublic";
 export const ROLES_KEY = "wpay:roles";
+export const SCOPES_KEY = "wpay:scopes";
 
 export const Public = (): MethodDecorator & ClassDecorator => SetMetadata(IS_PUBLIC, true);
 export const Roles = (...roles: UserRole[]): MethodDecorator & ClassDecorator =>
   SetMetadata(ROLES_KEY, roles);
+export const Scopes = (...scopes: string[]): MethodDecorator & ClassDecorator =>
+  SetMetadata(SCOPES_KEY, scopes);
+
+/** True when a key scope list satisfies the required scope. */
+export function hasApiKeyScope(granted: readonly string[], required: string): boolean {
+  if (granted.includes("*") || granted.includes(required)) return true;
+  const [resource] = required.split(":");
+  return granted.includes(`${resource}:*`);
+}
+
+/**
+ * Central route-to-scope map. Explicit `@Scopes(...)` metadata wins; otherwise
+ * resource read/write scopes are derived from the route root and HTTP method.
+ * Staff APIs require admin scopes so a limited key owned by an admin cannot
+ * silently perform staff writes.
+ */
+export function requiredScopesForRequest(
+  path: string,
+  method: string,
+): string[] {
+  const normalized = path.split("?")[0]!.replace(/^\/v1(?=\/|$)/, "").replace(/^\/+/, "");
+  const root = normalized.split("/")[0] ?? "";
+  const read = method === "GET" || method === "HEAD" || method === "OPTIONS";
+  if (root === "auth") return [normalized === "auth/me" ? "profile:read" : "profile:write"];
+  if (root === "assets") return ["merchants:read"];
+  if (root === "transactions") return ["payments:write"];
+  if (root === "admin" || root === "internal") return [read ? "admin:read" : "admin:write"];
+  const resources = new Map<string, string>([
+    ["merchants", "merchants"],
+    ["payments", "payments"],
+    ["invoices", "invoices"],
+    ["payment-links", "payment-links"],
+    ["escrows", "escrows"],
+    ["refunds", "refunds"],
+    ["subscriptions", "subscriptions"],
+    ["settlements", "settlements"],
+    ["treasury", "treasury"],
+    ["webhooks", "webhooks"],
+    ["notifications", "notifications"],
+    ["analytics", "analytics"],
+    ["api-keys", "api-keys"],
+  ]);
+  const resource = resources.get(root);
+  if (resource) return [`${resource}:${read ? "read" : "write"}`];
+  return [read ? "admin:read" : "admin:write"];
+}
 
 @Injectable()
 export class AuthGuard implements CanActivate {
@@ -113,7 +180,17 @@ export class AuthGuard implements CanActivate {
           email: string;
           role: UserRole;
           address: string | null;
+          tv?: number;
         }>(token, { algorithms: ["HS256"] });
+        // The version lives in Postgres, so every replica agrees. A lookup
+        // failure falls into the catch below and rejects the request.
+        const current = await this.prisma.user.findUnique({
+          where: { id: payload.sub },
+          select: { tokenVersion: true },
+        });
+        if (!current || current.tokenVersion !== (payload.tv ?? 0)) {
+          throw new UnauthorizedException("token revoked");
+        }
         request.user = {
           id: payload.sub,
           email: payload.email,
@@ -121,6 +198,7 @@ export class AuthGuard implements CanActivate {
           stellarAddress: payload.address ?? null,
           scopedMerchantId: null,
           viaApiKey: false,
+          scopes: ["*"],
         };
         return true;
       } catch {
@@ -145,7 +223,26 @@ export class AuthGuard implements CanActivate {
         stellarAddress: record.user.stellarAddress,
         scopedMerchantId: record.merchantId,
         viaApiKey: true,
+        scopes: record.scopes ?? [],
       };
+      const requestPath = `${request.baseUrl ?? ""}${
+        (request as Request & { route?: { path?: string } }).route?.path ?? request.path ?? request.url ?? ""
+      }`;
+      const explicit = this.reflector.getAllAndOverride<string[]>(SCOPES_KEY, [
+        context.getHandler(),
+        context.getClass(),
+      ]);
+      const required = explicit?.length
+        ? explicit
+        : requiredScopesForRequest(requestPath, request.method);
+      const missing = required.filter((scope) => !hasApiKeyScope(record.scopes ?? [], scope));
+      if (missing.length > 0) {
+        throw new ForbiddenException({
+          statusCode: 403,
+          code: "INSUFFICIENT_SCOPE",
+          message: `API key is missing required scope: ${missing.join(", ")}`,
+        });
+      }
       void this.prisma.apiKey
         .update({
           where: { id: record.id },
@@ -271,6 +368,10 @@ export class RequestLogger implements NestMiddleware {
 
   use(request: Request, response: Response, next: NextFunction): void {
     const id = resolveRequestId(request.header("x-request-id"));
+    const context: { ip: string | null; requestId: string; errorCode?: string } = {
+      ip: request.ip ?? null,
+      requestId: id,
+    };
     response.setHeader("x-request-id", id);
     const startedAt = process.hrtime.bigint();
     response.on("finish", () => {
@@ -295,10 +396,11 @@ export class RequestLogger implements NestMiddleware {
           status: response.statusCode,
           durationMs: Math.round(durationSeconds * 1000),
           principal: user ? (user.viaApiKey ? "api_key" : "user") : "anonymous",
+          ...(context.errorCode ? { code: context.errorCode } : {}),
         }),
       );
     });
-    requestContext.run({ ip: request.ip ?? null, requestId: id }, () => next());
+    requestContext.run(context, () => next());
   }
 }
 

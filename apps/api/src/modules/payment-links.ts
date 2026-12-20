@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  Headers,
   ConflictException,
   Controller,
   Get,
@@ -17,7 +18,9 @@ import { ApiTags } from "@nestjs/swagger";
 import { randomBytes } from "node:crypto";
 import {
   CreatePaymentLinkSchema,
+  PaymentLinkListQuerySchema,
   UpdatePaymentLinkSchema,
+  type PaymentLinkListQuery,
   type CreatePaymentLinkInput,
   type PaymentLinkRecord,
   type PublicInvoiceRecord,
@@ -46,6 +49,7 @@ import {
   isInvoiceNumberConflict,
 } from "./invoices";
 import { ApiRoute } from "../openapi";
+import { runIdempotent } from "../idempotency";
 
 /** A redeemed link issues an invoice valid for this long when the link has no expiry. */
 const LINK_INVOICE_TTL_HOURS = 24;
@@ -110,46 +114,57 @@ export class PaymentLinksService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  async create(user: AuthUser, input: CreatePaymentLinkInput): Promise<PaymentLinkRecord> {
-    const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-    if (!merchant) throw new NotFoundException("merchant not found");
-    requireMerchantAccess(user, merchant);
-    assertPayableToken(input.token);
-    if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
-      throw new ConflictException("expiresAt must be in the future");
-    }
-    if (input.maxUses !== undefined && input.maxUses < 1) {
-      throw new ConflictException("maxUses must be at least 1");
-    }
+  async create(
+    user: AuthUser,
+    input: CreatePaymentLinkInput,
+    idempotencyKey?: string,
+  ): Promise<PaymentLinkRecord> {
+    return runIdempotent(this.prisma, {
+      scope: `payment_link.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        assertPayableToken(input.token);
+        if (input.expiresAt && input.expiresAt.getTime() <= Date.now()) {
+          throw new ConflictException("expiresAt must be in the future");
+        }
+        if (input.maxUses !== undefined && input.maxUses < 1) {
+          throw new ConflictException("maxUses must be at least 1");
+        }
 
-    let row: PaymentLinkRow | null = null;
-    for (let attempt = 0; attempt < SLUG_ATTEMPTS && !row; attempt += 1) {
-      const slug = input.slug ?? linkSlug();
-      try {
-        row = await this.prisma.paymentLink.create({
-          data: {
-            merchantId: merchant.id,
-            slug,
-            token: input.token,
-            amount: BigInt(input.amount),
-            memo: input.memo ?? null,
-            description: input.description ?? null,
-            expiresAt: input.expiresAt ?? null,
-            maxUses: input.maxUses ?? null,
-            createdById: user.viaApiKey ? null : user.id,
-          },
+        let row: PaymentLinkRow | null = null;
+        for (let attempt = 0; attempt < SLUG_ATTEMPTS && !row; attempt += 1) {
+          const slug = input.slug ?? linkSlug();
+          try {
+            row = await this.prisma.paymentLink.create({
+              data: {
+                merchantId: merchant.id,
+                slug,
+                token: input.token,
+                amount: BigInt(input.amount),
+                memo: input.memo ?? null,
+                description: input.description ?? null,
+                expiresAt: input.expiresAt ?? null,
+                maxUses: input.maxUses ?? null,
+                createdById: user.viaApiKey ? null : user.id,
+              },
+            });
+          } catch (error) {
+            // A caller-chosen slug that already exists is a conflict, not a retry.
+            if (input.slug) throw new ConflictException("slug is already in use");
+            if ((error as { code?: string }).code !== "P2002") throw error;
+          }
+        }
+        if (!row) throw new ConflictException("could not allocate a unique slug; retry");
+        await this.audit.record(user, "payment_link.created", "PaymentLink", row.id, {
+          slug: row.slug,
         });
-      } catch (error) {
-        // A caller-chosen slug that already exists is a conflict, not a retry.
-        if (input.slug) throw new ConflictException("slug is already in use");
-        if ((error as { code?: string }).code !== "P2002") throw error;
-      }
-    }
-    if (!row) throw new ConflictException("could not allocate a unique slug; retry");
-    await this.audit.record(user, "payment_link.created", "PaymentLink", row.id, {
-      slug: row.slug,
+        return toPaymentLinkRecord(row);
+      },
     });
-    return toPaymentLinkRecord(row);
   }
 
   async list(
@@ -335,26 +350,23 @@ export class PaymentLinksService {
 export class PaymentLinksController {
   constructor(private readonly links: PaymentLinksService) {}
 
-  @ApiRoute({"summary":"Create a payment link","body":"CreatePaymentLinkInput","status":201,"response":"PaymentLinkRecord","errors":[400,404,409]})
+  @ApiRoute({"summary":"Create a payment link","body":"CreatePaymentLinkInput","status":201,"response":"PaymentLinkRecord","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,404,409]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(CreatePaymentLinkSchema)) input: CreatePaymentLinkInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.links.create(user, input);
+    return this.links.create(user, input, idempotencyKey);
   }
 
-  @ApiRoute({"summary":"List payment links","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentLinkPage"})
+  @ApiRoute({"summary":"List payment links","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentLinkPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(PaymentLinkListQuerySchema)) query: PaymentLinkListQuery,
   ) {
-    return this.links.list(user, {
-      merchantId: query.merchantId,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.links.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a public payment link","description":"Public checkout view of an active or expired payment link.","public":true,"params":[{"name":"slug","description":"Payment link slug"}],"status":200,"response":"PublicPaymentLinkRecord","errors":[404]})

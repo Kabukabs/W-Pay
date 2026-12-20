@@ -2,9 +2,10 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { MerchantRecord } from "@wpay/types";
+import type { EffectiveFeeRate, MerchantRecord } from "@wpay/types";
 import {
   Alert,
+  AccountPasswordChange,
   Badge,
   Brand,
   Button,
@@ -15,7 +16,7 @@ import {
   Tabs,
   statusTone,
 } from "@wpay/ui";
-import { useSession, type SessionUser } from "@wpay/hooks/session";
+import { useSession } from "@wpay/hooks/session";
 import { clearPanelState } from "@wpay/hooks/tabs";
 import { LazyPanel, PanelLoading } from "../components/LazyPanel";
 import Login from "../features/login";
@@ -69,6 +70,10 @@ export default function MerchantDashboard(): React.ReactElement {
   const [loaded, setLoaded] = useState(false);
   const [checkout, setCheckout] = useState<CheckoutBaseResolution | null>(null);
   const [network, setNetwork] = useState<string | null>(null);
+  const [effectiveFee, setEffectiveFee] = useState<EffectiveFeeRate | null>(null);
+  const [feeRateError, setFeeRateError] = useState<string | null>(null);
+  const [loadingFeeRate, setLoadingFeeRate] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   useEffect(() => {
     setCheckout(resolveCheckoutBase());
@@ -83,8 +88,15 @@ export default function MerchantDashboard(): React.ReactElement {
     if (!session.token) return;
     setError(null);
     try {
-      const user = await session.api.auth.me();
-      session.setUser(user as SessionUser);
+      const principal = await session.api.auth.me();
+      session.setUser({
+        id: principal.id,
+        email: principal.email,
+        role: principal.role,
+        stellarAddress: principal.stellarAddress,
+        displayName: session.user?.displayName ?? null,
+        emailVerified: session.user?.emailVerified ?? false,
+      });
       const page = await session.api.merchants.list({ limit: 100 });
       setMerchants(page.items);
       setMerchantId((current) => current || page.items[0]?.id || "");
@@ -113,6 +125,28 @@ export default function MerchantDashboard(): React.ReactElement {
       active = false;
     };
   }, [session.api, session.token]);
+    let active = true;
+    setEffectiveFee(null);
+    setFeeRateError(null);
+    if (!session.token || !merchantId) return;
+    setLoadingFeeRate(true);
+    void session.api.merchants
+      .effectiveFee(merchantId)
+      .then((rate) => {
+        if (active) setEffectiveFee(rate);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setFeeRateError(cause instanceof Error ? cause.message : "could not load current fee rate");
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingFeeRate(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [merchantId, session.api, session.token]);
 
   if (session.configError) {
     return (
@@ -148,6 +182,11 @@ export default function MerchantDashboard(): React.ReactElement {
           <Brand />
           <div className="wp-row">
             <span className="wp-muted">{session.user?.email ?? "merchant"}</span>
+            {session.user && !session.user.email.endsWith("@wpay.local") ? (
+              <Button variant="secondary" small onClick={() => setChangingPassword((value) => !value)}>
+                Change password
+              </Button>
+            ) : null}
             <Button variant="secondary" small onClick={() => {
               clearPanelState();
               session.logout();
@@ -159,6 +198,17 @@ export default function MerchantDashboard(): React.ReactElement {
       </nav>
 
       <main className="dash-shell">
+        {changingPassword ? (
+          <div style={{ marginBottom: 20 }}>
+            <AccountPasswordChange
+              onChangePassword={async (currentPassword, newPassword) => {
+                await session.api.auth.changePassword({ currentPassword, newPassword });
+                session.logout();
+              }}
+              onCancel={() => setChangingPassword(false)}
+            />
+          </div>
+        ) : null}
         <PageHeader
           title="Merchant operations"
           description="Live payments, settlements, and developer integrations from the W-Pay API."
@@ -175,6 +225,7 @@ export default function MerchantDashboard(): React.ReactElement {
         />
 
         {error ? <Alert tone="error">{error}</Alert> : null}
+        {feeRateError ? <Alert tone="error">{feeRateError}</Alert> : null}
         {checkout && !checkout.ok ? <Alert tone="error">{checkout.error}</Alert> : null}
 
         {!loaded ? (
@@ -184,7 +235,13 @@ export default function MerchantDashboard(): React.ReactElement {
             <div className="wp-row" style={{ margin: "8px 0 20px" }}>
               <Badge tone={statusTone(merchant.status)}>{merchant.status}</Badge>
               <span className="wp-mono">{merchant.settlementAddress}</span>
-              <Badge tone="neutral">{merchant.feeBps} bps fee</Badge>
+              <Badge tone="neutral">
+                {effectiveFee
+                  ? `${effectiveFee.feeBps} bps ${effectiveFee.source === "fee_manager" ? "on-chain" : "fallback"} fee`
+                  : loadingFeeRate
+                    ? "loading fee rate"
+                    : "fee rate unavailable"}
+              </Badge>
               <Badge tone="neutral">
                 {merchant.registryId ? `registry #${merchant.registryId}` : "not on chain"}
               </Badge>

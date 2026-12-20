@@ -11,6 +11,7 @@ import type { AddressInfo } from "node:net";
 import { Keypair } from "@stellar/stellar-sdk";
 import { verifyWebhook } from "@wpay/shared";
 import type { PrismaClient } from "@wpay/database";
+import { WebhookSecretsService } from "./webhook-secrets";
 import { WebhooksService } from "./webhooks.service";
 
 const hasDatabase = Boolean(process.env.DATABASE_URL);
@@ -36,8 +37,16 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   const captured: Captured[] = [];
 
   const config = {
-    env: { NODE_ENV: "test", WEBHOOK_MAX_ATTEMPTS: 2, WEBHOOK_TIMEOUT_MS: 5_000 },
+    env: {
+      NODE_ENV: "test",
+      WEBHOOK_MAX_ATTEMPTS: 2,
+      WEBHOOK_TIMEOUT_MS: 5_000,
+      WEBHOOK_SECRET_ENCRYPTION_KEY: "c".repeat(64),
+      WEBHOOK_SECRET_KEY_VERSION: "v1",
+      WEBHOOK_SECRET_ROTATION_GRACE_HOURS: 24,
+    },
   } as never;
+  const secretService = new WebhookSecretsService(config.env);
 
   beforeAll(async () => {
     // The fake merchant endpoint below listens on loopback; the SSRF guard is
@@ -62,7 +71,12 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-    service = new WebhooksService(prisma as never, config);
+    service = new WebhooksService(
+      prisma as never,
+      config,
+      undefined,
+      async () => [{ address: "93.184.216.34", family: 4 }],
+    );
     // The worker timer is started by Nest's lifecycle hook, not by us.
     expect(service.maxAttempts).toBe(2);
 
@@ -107,12 +121,17 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     captured.length = 0;
   });
 
-  async function endpoint(events: string[] = ["payment.settled"]) {
+  async function endpoint(
+    events: string[] = ["payment.settled"],
+    url = `${baseUrl}/hook`,
+  ) {
+    const secret = `whsec_${run}${Math.random().toString(36).slice(2, 10)}`;
     const row = await prisma.webhookEndpoint.create({
       data: {
         merchantId,
-        url: `${baseUrl}/hook`,
-        secret: `whsec_${run}${Math.random().toString(36).slice(2, 10)}`,
+        url,
+        secret: null,
+        ...secretService.encrypt(secret),
         events,
         active: true,
       },
@@ -143,16 +162,8 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   });
 
   it("blocks delivery when the stored target is no longer safe", async () => {
-    const target = await prisma.webhookEndpoint.create({
-      data: {
-        merchantId,
-        url: "http://10.0.0.5/hook",
-        secret: `whsec_${run}private`,
-        events: ["payment.settled"],
-        active: true,
-      },
-    });
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "ssrf" });
+    const target = await endpoint(["payment.settled"], "http://10.0.0.5/hook");
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "ssrf" }, "ssrf");
 
     delete process.env.WEBHOOK_ALLOW_PRIVATE_TARGETS;
     try {
@@ -171,7 +182,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     const subscribed = await endpoint(["payment.settled"]);
     await endpoint(["refund.approved"]);
 
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "p1" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "p1" }, "p1");
 
     const queued = await prisma.webhookDelivery.findMany({
       where: { endpoint: { merchantId } },
@@ -186,7 +197,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     const target = await endpoint();
     responses = [200];
     captured.length = 0;
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "abc" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "abc" }, "abc");
 
     const delivered = await service.drain();
     expect(delivered).toBeGreaterThanOrEqual(1);
@@ -200,7 +211,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     await expect(
       verifyWebhook({
         body: last.body,
-        secret: target.secret,
+        secret: secretService.decrypt(target),
         signature: last.signature,
         timestamp: last.timestamp,
       }),
@@ -220,7 +231,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     await expect(
       verifyWebhook({
         body: last.body.replace("abc", "xyz"),
-        secret: target.secret,
+        secret: secretService.decrypt(target),
         signature: last.signature,
         timestamp: last.timestamp,
       }),
@@ -235,10 +246,85 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
     expect(delivery?.deliveredAt).toBeInstanceOf(Date);
   });
 
+  it("creates encrypted secrets and rotates them with an overlap signature", async () => {
+    const owner = { id: userId, role: "USER" as const, viaApiKey: false };
+    const created = await service.create(owner as never, {
+      merchantId,
+      url: "https://hooks.example.com/wpay",
+      events: ["payment.settled"],
+    });
+    const createdRow = await prisma.webhookEndpoint.findUniqueOrThrow({
+      where: { id: created.id },
+    });
+    expect(createdRow.secret).toBeNull();
+    expect(createdRow.secretCiphertext).not.toContain(created.secret);
+    expect(secretService.decrypt(createdRow)).toBe(created.secret);
+
+    await service.update(owner as never, created.id, {
+      url: "https://hooks.example.com/updated",
+      active: false,
+    });
+    await expect(
+      service.update(owner as never, created.id, { url: "http://127.0.0.1/private" }),
+    ).rejects.toMatchObject({ status: 400 });
+    await service.update(owner as never, created.id, { active: true });
+    // Keep the external placeholder endpoint out of the delivery queue so this
+    // test only exercises the local target's rotated signing secrets.
+    await service.update(owner as never, created.id, { active: false });
+
+    const target = await endpoint();
+    const oldSecret = secretService.decrypt(target);
+    const rotated = await service.rotateSecret(owner as never, target.id);
+    responses = [200];
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "rotate" }, "rotate");
+    expect(await service.drain()).toBe(1);
+    const last = captured[captured.length - 1]!;
+
+    for (const secret of [oldSecret, rotated.secret]) {
+      await expect(
+        verifyWebhook({
+          body: last.body,
+          secret,
+          signature: last.signature,
+          timestamp: last.timestamp,
+        }),
+      ).resolves.toBe(true);
+    }
+
+    const saved = await prisma.webhookEndpoint.findUniqueOrThrow({ where: { id: target.id } });
+    expect(saved.secret).toBeNull();
+    expect(saved.previousSecretExpiresAt?.toISOString()).toBe(
+      rotated.previousSecretExpiresAt,
+    );
+    const rotationLog = await prisma.auditLog.findFirst({
+      where: { action: "webhook.secret.rotated", entityId: target.id },
+    });
+    expect(JSON.stringify(rotationLog?.metadata)).not.toContain(oldSecret);
+    expect(JSON.stringify(rotationLog?.metadata)).not.toContain(rotated.secret);
+  });
+
+  it("soft-deletes endpoints and retains delivery history with an audit record", async () => {
+    const target = await endpoint();
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "history" }, "history");
+    const before = await prisma.webhookDelivery.count({ where: { endpointId: target.id } });
+    const owner = { id: userId, role: "USER" as const, viaApiKey: false };
+    await service.remove(owner as never, target.id);
+    const saved = await prisma.webhookEndpoint.findUniqueOrThrow({ where: { id: target.id } });
+
+    expect(saved.active).toBe(false);
+    expect(saved.deletedAt).toBeInstanceOf(Date);
+    expect(await prisma.webhookDelivery.count({ where: { endpointId: target.id } })).toBe(before);
+    expect(
+      await prisma.auditLog.count({
+        where: { action: "webhook.deleted", entityId: target.id, actorId: userId },
+      }),
+    ).toBe(1);
+  });
+
   it("claims each delivery once when two workers drain concurrently", async () => {
     await endpoint();
     responses = [200, 200];
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "once" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "once" }, "once");
 
     const other = new WebhooksService(prisma as never, config);
     await Promise.all([service.drain(), other.drain()]);
@@ -249,7 +335,7 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   it("retries a failing endpoint and then dead-letters it", async () => {
     const target = await endpoint();
     responses = [500, 500];
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "retry" });
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "retry" }, "retry");
 
     // First attempt fails and schedules a backoff.
     expect(await service.drain()).toBe(0);
@@ -417,17 +503,9 @@ describe.skipIf(!hasDatabase)("webhook delivery", () => {
   });
 
   it("records a connection error as the failure reason", async () => {
-    const target = await prisma.webhookEndpoint.create({
-      data: {
-        merchantId,
-        // Port 1 is reserved and refuses connections.
-        url: "http://127.0.0.1:1/hook",
-        secret: `whsec_${run}dead`,
-        events: ["payment.settled"],
-        active: true,
-      },
-    });
-    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "down" });
+    // Port 1 is reserved and refuses connections.
+    const target = await endpoint(["payment.settled"], "http://127.0.0.1:1/hook");
+    await service.enqueueForMerchant(merchantId, "payment.settled", { paymentId: "down" }, "down");
     await service.drain();
 
     const delivery = await prisma.webhookDelivery.findFirst({ where: { endpointId: target.id } });

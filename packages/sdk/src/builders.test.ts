@@ -79,6 +79,38 @@ describe("contract call builders", () => {
     expect(call.args[2]?.switch().name).toBe("scvU32");
   });
 
+  it("encodes FeeManager rates and clears merchant overrides with None", () => {
+    const admin = Keypair.random().publicKey();
+    const merchant = Keypair.random().publicKey();
+    const defaultFee = calls.setDefaultFee(admin, 250);
+    const merchantFee = calls.setMerchantFee(admin, merchant, 125);
+    const cleared = calls.setMerchantFee(admin, merchant, null);
+
+    expect(defaultFee.method).toBe("set_default_fee");
+    expect(defaultFee.args[1]?.switch().name).toBe("scvU32");
+    expect(merchantFee.method).toBe("set_merchant_fee");
+    expect(merchantFee.args[2]?.switch().name).toBe("scvU32");
+    expect(cleared.args[2]?.switch().name).toBe("scvVoid");
+  });
+
+  it("encodes merchant registration in contract argument order", () => {
+    const call = calls.registerMerchant({
+      owner: Keypair.random().publicKey(),
+      settlement: Keypair.random().publicKey(),
+      name: "Acme",
+      feeBps: 250,
+    });
+
+    expect(call.contract).toBe("merchantRegistry");
+    expect(call.method).toBe("register");
+    expect(call.args.map((arg) => arg.switch().name)).toEqual([
+      "scvAddress",
+      "scvAddress",
+      "scvString",
+      "scvU32",
+    ]);
+  });
+
   it("rejects a malformed bytes32", () => {
     expect(() => scv.bytes32("not-hex")).toThrow(/bytes32/);
   });

@@ -2088,6 +2088,7 @@ dependencies = [
  "wpay-common",
  "wpay-configuration-manager",
  "wpay-emergency-pause",
+ "wpay-escrow-manager",
  "wpay-fee-manager",
  "wpay-governance",
  "wpay-invoice-manager",

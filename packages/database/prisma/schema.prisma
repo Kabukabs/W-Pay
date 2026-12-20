@@ -20,6 +20,11 @@ enum UserRole {
   ADMIN
 }
 
+enum AccountTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
 enum MerchantStatus {
   PENDING
   ACTIVE
@@ -58,12 +63,14 @@ enum RefundStatus {
 }
 
 enum SubscriptionStatus {
+  PENDING
   ACTIVE
   CANCELLED
   LAPSED
 }
 
 enum SettlementStatus {
+  PENDING
   OPEN
   CLOSED
   EXECUTED
@@ -82,7 +89,11 @@ model User {
   passwordHash   String
   displayName    String?
   stellarAddress String?   @unique
+  emailVerifiedAt DateTime?
   role           UserRole  @default(USER)
+  // bumped on logout-all, refresh reuse and password changes; access tokens
+  // carry the value they were issued with and are rejected once it moves on
+  tokenVersion   Int       @default(0)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
@@ -90,6 +101,7 @@ model User {
   auditLogs     AuditLog[]
   notifications Notification[]
   refreshTokens RefreshToken[]
+  accountTokens AccountToken[]
 
   @@index([role])
 }
@@ -112,6 +124,23 @@ model RefreshToken {
 
   @@index([userId, revokedAt])
   @@index([familyId])
+  @@index([familyId, expiresAt])
+  @@index([expiresAt])
+}
+
+/// Expiring account-action tokens are stored only as SHA-256 hashes.
+model AccountToken {
+  id          String           @id @default(cuid())
+  userId      String
+  type        AccountTokenType
+  tokenHash   String           @unique
+  expiresAt   DateTime
+  consumedAt  DateTime?
+  createdAt   DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type, createdAt])
   @@index([expiresAt])
 }
 
@@ -122,6 +151,8 @@ model ApiKey {
   name       String
   prefix     String    @unique
   keyHash    String
+  /// Canonical least-privilege scopes, e.g. ["payments:read"].
+  scopes     String[]
   lastUsedAt DateTime?
   revokedAt  DateTime?
   createdAt  DateTime  @default(now())
@@ -171,6 +202,10 @@ model Payment {
   amount            BigInt
   fee               BigInt
   net               BigInt
+  /// Fee quote captured before the wallet submits the payment; remains unchanged at settlement.
+  quotedFee         BigInt?
+  /// True when the settlement event's FeeManager result differed from the local quote.
+  feeDrift          Boolean       @default(false)
   refunded          BigInt        @default(0)
   status            PaymentStatus @default(PENDING)
   memo              String?
@@ -385,18 +420,30 @@ model SettlementEntry {
 }
 
 model WebhookEndpoint {
-  id         String   @id @default(cuid())
-  merchantId String
-  url        String
-  secret     String
-  events     String[]
-  active     Boolean  @default(true)
-  createdAt  DateTime @default(now())
+  id                         String    @id @default(cuid())
+  merchantId                 String
+  url                        String
+  /// Legacy plaintext field; deployments backfill it into encrypted fields and clear it.
+  secret                     String?
+  secretCiphertext           String?
+  secretIv                   String?
+  secretTag                  String?
+  secretKeyVersion           String?
+  previousSecretCiphertext   String?
+  previousSecretIv           String?
+  previousSecretTag          String?
+  previousSecretKeyVersion   String?
+  previousSecretExpiresAt    DateTime?
+  events                     String[]
+  active                     Boolean   @default(true)
+  deletedAt                  DateTime?
+  createdAt                  DateTime  @default(now())
 
   merchant   Merchant          @relation(fields: [merchantId], references: [id], onDelete: Cascade)
   deliveries WebhookDelivery[]
 
   @@index([merchantId, active])
+  @@index([deletedAt])
 }
 
 model WebhookDelivery {
@@ -404,6 +451,7 @@ model WebhookDelivery {
   endpointId     String
   event          String
   payload        Json
+  dedupeKey      String?               @unique
   status         WebhookDeliveryStatus @default(PENDING)
   attempts       Int                   @default(0)
   responseStatus Int?
@@ -415,6 +463,7 @@ model WebhookDelivery {
   endpoint WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
 
   @@index([status, nextAttemptAt])
+  @@index([status, deliveredAt])
   @@index([endpointId, createdAt])
 }
 
@@ -448,6 +497,25 @@ model IndexedEvent {
   @@unique([contractId, txHash, eventIndex])
   @@index([contractId, ledger])
   @@index([kind, ledger])
+  @@index([processedAt])
+}
+
+/// Cold relational archive retaining the event identity and payload so replay
+/// deduplication remains effective after hot IndexedEvent rows are pruned.
+model IndexedEventArchive {
+  id          String   @id
+  contractId  String
+  ledger      Int
+  txHash      String
+  eventIndex  String
+  kind        String
+  payload     Json
+  processedAt DateTime
+  archivedAt  DateTime @default(now())
+
+  @@unique([contractId, txHash, eventIndex])
+  @@index([contractId, ledger])
+  @@index([archivedAt])
 }
 
 model IndexerCheckpoint {
@@ -482,6 +550,7 @@ model Notification {
 
   @@index([merchantId, readAt])
   @@index([userId, readAt])
+  @@index([readAt])
   @@index([entityType, entityId])
 }
 
@@ -494,6 +563,7 @@ model WalletNonce {
   createdAt DateTime  @default(now())
 
   @@index([address, expiresAt])
+  @@index([expiresAt])
 }
 
 model IdempotencyKey {
@@ -521,6 +591,9 @@ model IndexerFailure {
   projection Json?
   attempts   Int       @default(1)
   resolvedAt DateTime?
+  // set when an operator resolves the failure; `reason` is never rewritten
+  resolutionNote String?
+  resolvedBy     String?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 

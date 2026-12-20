@@ -57,7 +57,8 @@ impl MerchantRegistry {
         Ok(())
     }
 
-    /// Self-service registration. Returns the new merchant id.
+    /// Self-service registration. `fee_bps` is retained as legacy metadata;
+    /// payment contracts use FeeManager as the fee source of truth.
     pub fn register(
         env: Env,
         owner: Address,
@@ -234,6 +235,7 @@ impl MerchantRegistry {
         Ok(())
     }
 
+    /// Updates legacy registry metadata only; this does not change FeeManager rates.
     pub fn set_fee_bps(env: Env, caller: Address, id: u64, fee_bps: u32) -> Result<(), Error> {
         caller.require_auth();
         access::require_role(&env, Role::Admin, &caller)?;
@@ -270,6 +272,22 @@ impl MerchantRegistry {
             .instance()
             .get(&DataKey::ActiveCount)
             .unwrap_or(0)
+    }
+
+    pub fn set_upgrade_manager(env: Env, caller: Address, manager: Address) -> Result<(), Error> {
+        wpay_common::upgrade::set_manager(&env, &caller, &manager)
+    }
+
+    pub fn upgrade_manager(env: Env) -> Option<Address> {
+        wpay_common::upgrade::manager(&env)
+    }
+
+    pub fn upgrade(
+        env: Env,
+        caller: Address,
+        wasm_hash: soroban_sdk::BytesN<32>,
+    ) -> Result<(), Error> {
+        wpay_common::upgrade::apply(&env, &caller, &wasm_hash)
     }
 
     pub fn grant_role(

@@ -81,6 +81,33 @@ together (see [CONTRACTS.md](CONTRACTS.md#events)).
 wallet adapters (Freighter + raw secret-key signer). Shared by apps and
 `tests/e2e`.
 
+### Contract upgrades
+
+All contracts except `UpgradeManager` expose a target-bound upgrade hook from
+`wpay-common`. An admin links a contract to `UpgradeManager` once with
+`set_upgrade_manager`; after that, an upgrade requires
+`UpgradeManager.propose(target, wasm_hash)` → wait the timelock →
+`UpgradeManager.execute(target)` (which stores an approval bound to that target
+and hash) → the target admin calls `target.upgrade(caller, wasm_hash)`. The
+target consumes the approval via `consume_upgrade` before calling
+`update_current_contract_wasm`, so approvals are one-time, target-specific and
+hash-specific, and cancellations or re-proposals invalidate stale approvals.
+`UpgradeManager` self-upgrades through `propose` + `upgrade_self`. Contract ids
+and storage are preserved across an upgrade, and the initialization guard still
+blocks re-initialization. `scripts/upgrade-contracts.cjs` drives the flow for
+Testnet rehearsal; production signing uses the multisig ceremony in
+[KEY_MANAGEMENT.md](KEY_MANAGEMENT.md). See
+[CONTRACTS.md](CONTRACTS.md#upgrades) for the exact events and rejection rules.
+
+### Escrow timing
+
+`EscrowManager.create` requires `release_at` strictly after the current ledger
+timestamp and no more than 365 days ahead (`MAX_ESCROW_RELEASE_HORIZON_SECS`);
+`CreateEscrowSchema` and the API enforce the same window. At exactly
+`release_at`, the payee's release becomes allowed and the payer's unilateral
+refund becomes disallowed; only the recorded arbiter can release or refund
+afterwards. Details are in [CONTRACTS.md](CONTRACTS.md).
+
 ## Money flow
 
 1. Merchant registers off-chain and on-chain (registry) with a settlement
@@ -102,6 +129,25 @@ wallet adapters (Freighter + raw secret-key signer). Shared by apps and
 Amounts are `i128` base units; the fee manager applies basis points with
 floor rounding, and the router enforces `fee <= gross`. Splitting is exact:
 `net = gross - fee`.
+
+### Invoice lifecycle
+
+The canonical invoice architecture is **database-backed with PaymentRouter
+memo settlement**. An invoice is a database row whose `number` is the payment
+memo; `payIntent` builds a `payment-router.create_payment` call and the indexer
+projects the matching `payment` event onto the invoice. The `InvoiceManager`
+contract (`create`, `pay`, `cancel`, `mark_expired`) and the
+`createInvoice`/`payInvoice` SDK builders are **deprecated for the product flow**
+and are not called by the API; `contractInvoiceId` stays `null` unless an
+operator links one manually.
+
+- Cancellation and expiry are enforced by the API: `payIntent` rejects any
+  invoice that is not `OPEN` or is past `dueAt` (`409`), and maintenance expiry
+  is idempotent and emits `invoice.expired`.
+- The router accepts arbitrary memos, so an intent issued before cancellation can
+  still be signed on chain. Such a payment is never projected onto a
+  `CANCELLED`/`EXPIRED` invoice (the indexer excludes them); operators reconcile
+  it through the refund path.
 
 ## Failure handling
 

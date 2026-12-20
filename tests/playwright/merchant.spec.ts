@@ -239,6 +239,9 @@ async function mockMerchantApi(page: Page): Promise<{
       return json(200, { read: true });
     }
     if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
+    if (path === `/v1/merchants/${MERCHANT_ID}/fee`) {
+      return json(200, { feeBps: MERCHANT.feeBps, source: "fee_manager" });
+    }
     if (path === "/v1/analytics/overview") {
       return json(200, {
         merchantId: MERCHANT_ID,
@@ -304,7 +307,7 @@ test("signs in and shows only API-backed merchant data", async ({ page }) => {
   await mockMerchantApi(page);
   await signIn(page);
   await expect(page.getByText("ACTIVE", { exact: true })).toBeVisible();
-  await expect(page.getByText("250 bps fee")).toBeVisible();
+  await expect(page.getByText("250 bps on-chain fee", { exact: true })).toBeVisible();
   await expect(page.getByText("registry #12")).toBeVisible();
   await expect(page.getByText("Gross volume (30d)")).toBeVisible();
   await expect(page.getByText("2.5", { exact: true }).first()).toBeVisible();
@@ -338,12 +341,14 @@ test("explains a rejected sign-in instead of rendering an empty dashboard", asyn
 });
 
 function paymentWith(id: string, amount: string) {
+  const fee = (BigInt(amount) / 100n).toString();
+  const net = (BigInt(amount) - BigInt(fee)).toString();
   return {
     ...PAYMENT,
     id,
     amount,
-    fee: "0",
-    net: amount,
+    fee,
+    net,
     memo: id,
   };
 }
@@ -367,6 +372,9 @@ test("loads additional pages, retries failures, de-duplicates and resets on tab 
     if (path === "/v1/auth/me") return json(200, SESSION.user);
     if (path === "/v1/health") return json(200, HEALTH);
     if (path === "/v1/merchants") return json(200, { items: [MERCHANT], nextCursor: null });
+    if (path === `/v1/merchants/${MERCHANT_ID}/fee`) {
+      return json(200, { feeBps: MERCHANT.feeBps, source: "fee_manager" });
+    }
     if (path === "/v1/analytics/overview") {
       return json(200, { merchantId: MERCHANT_ID, pendingRefunds: 0, byToken: [] });
     }

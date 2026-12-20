@@ -15,9 +15,11 @@ import {
 import { ApiTags } from "@nestjs/swagger";
 import {
   CreateMerchantSchema,
+  MerchantListQuerySchema,
   UpdateMerchantSchema,
   UpdateMerchantSettlementSchema,
   type CreateMerchantInput,
+  type MerchantListQuery,
   type MerchantRecord,
   type TransactionIntent,
   type UpdateMerchantInput,
@@ -26,7 +28,7 @@ import {
 } from "@wpay/types";
 import { clampPageSize } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { createNotification } from "@wpay/database";
+import { createNotification, createWebhookDeliveries } from "@wpay/database";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -36,6 +38,8 @@ import {
   ZodPipe,
   merchantScopeWhere,
   pageCursor,
+  requireStellarAddress,
+  requireWalletAddress,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
@@ -93,9 +97,9 @@ export class MerchantsService {
         name: input.name,
         ownerAddress: input.ownerAddress,
         settlementAddress: input.settlementAddress,
-        // Self-service merchants cannot choose their own fee; only staff may
-        // override the platform rate.
-        feeBps: isStaff ? input.feeBps : 250,
+        // This column is only a fallback until on-chain registration. FeeManager
+        // is authoritative for registered merchants; legacy request values are ignored.
+        feeBps: 250,
         website: input.website ?? null,
         description: input.description ?? null,
         status: "PENDING",
@@ -129,6 +133,16 @@ export class MerchantsService {
     if (!row) throw new NotFoundException("merchant not found");
     requireMerchantAccess(user, row);
     return toMerchantRecord(row);
+  }
+
+  async effectiveFee(user: AuthUser, id: string) {
+    const row = await this.prisma.merchant.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException("merchant not found");
+    requireMerchantAccess(user, row);
+    return {
+      feeBps: await this.soroban.effectiveFeeBps(row),
+      source: row.registryId === null ? "database_fallback" : "fee_manager",
+    } as const;
   }
 
   async update(user: AuthUser, id: string, input: UpdateMerchantInput): Promise<MerchantRecord> {
@@ -170,7 +184,7 @@ export class MerchantsService {
     if (row.registryId !== null) {
       // The registry is the source of truth: leave the projection untouched
       // until the indexer observes the signed approval/suspension event.
-      const caller = user.stellarAddress ?? row.ownerAddress;
+      const caller = requireStellarAddress(user);
       const transaction =
         status === "SUSPENDED"
           ? await this.soroban.suspendMerchantIntent(caller, row.registryId)
@@ -182,11 +196,26 @@ export class MerchantsService {
       }
       await this.audit.record(user, `merchant.${status.toLowerCase()}_requested`, "Merchant", id, {
         registryId: row.registryId.toString(),
+        callerAddress: caller,
       });
       return { merchant: toMerchantRecord(row), transaction };
     }
 
-    const updated = await this.prisma.merchant.update({ where: { id }, data: { status } });
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const merchant = await tx.merchant.update({ where: { id }, data: { status } });
+      await createWebhookDeliveries(tx, {
+        merchantId: id,
+        event: "merchant.status_changed",
+        dedupeKey: `${id}:${merchant.updatedAt.toISOString()}`,
+        payload: {
+          merchantId: id,
+          registryId: merchant.registryId?.toString() ?? null,
+          previousStatus: row.status,
+          status,
+        },
+      });
+      return merchant;
+    });
     await this.audit.record(user, `merchant.${status.toLowerCase()}`, "Merchant", id, {});
     const eventType =
       status === "SUSPENDED"
@@ -217,6 +246,38 @@ export class MerchantsService {
     return { merchant: toMerchantRecord(updated), transaction: null };
   }
 
+  /**
+   * Builds the unsigned `MerchantRegistry.register` call for a merchant that has
+   * no `registryId` yet. Only the owner wallet can sign it; the registry id is
+   * linked later from the on-chain `register` event.
+   */
+  async registrationIntent(user: AuthUser, id: string): Promise<TransactionIntent> {
+    const row = await this.prisma.merchant.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException("merchant not found");
+    requireMerchantAccess(user, row);
+    if (row.registryId !== null) {
+      throw new ConflictException("merchant is already registered on chain");
+    }
+    const owner = requireWalletAddress(
+      user,
+      row.ownerAddress,
+      "only the merchant owner wallet can register the merchant on chain",
+    );
+    const transaction = await this.soroban.registerMerchantIntent({
+      owner,
+      settlement: row.settlementAddress,
+      name: row.name,
+      feeBps: row.feeBps,
+    });
+    if (!transaction) {
+      throw new ConflictException("merchant registry is not configured for this deployment");
+    }
+    await this.audit.record(user, "merchant.registration_requested", "Merchant", id, {
+      callerAddress: owner,
+    });
+    return transaction;
+  }
+
   async settlementIntent(
     user: AuthUser,
     id: string,
@@ -228,8 +289,13 @@ export class MerchantsService {
     if (row.registryId === null) {
       throw new ConflictException("merchant is not registered on chain yet");
     }
-    const transaction = await this.soroban.updateMerchantSettlementIntent(
+    const owner = requireWalletAddress(
+      user,
       row.ownerAddress,
+      "only the merchant owner wallet can update the settlement address",
+    );
+    const transaction = await this.soroban.updateMerchantSettlementIntent(
+      owner,
       row.registryId,
       input.settlementAddress,
     );
@@ -238,6 +304,7 @@ export class MerchantsService {
     }
     await this.audit.record(user, "merchant.settlement_requested", "Merchant", id, {
       settlementAddress: input.settlementAddress,
+      callerAddress: owner,
     });
     return transaction;
   }
@@ -257,23 +324,25 @@ export class MerchantsController {
     return this.merchants.create(user, input);
   }
 
-  @ApiRoute({"summary":"List merchants","query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage"})
+  @ApiRoute({"summary":"List merchants","query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(MerchantListQuerySchema)) query: MerchantListQuery,
   ): Promise<{ items: MerchantRecord[]; nextCursor: string | null }> {
-    return this.merchants.list(user, {
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.merchants.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a merchant by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"MerchantRecord","errors":[404]})
   @Get(":id")
   get(@CurrentUser() user: AuthUser, @Param("id") id: string): Promise<MerchantRecord> {
     return this.merchants.get(user, id);
+  }
+
+  @ApiRoute({"summary":"Read the effective merchant fee rate","description":"Registered merchants use the live FeeManager rate. Unregistered merchants use the stored fallback rate.","params":[{"name":"id","description":"Merchant identifier"}],"status":200,"response":"EffectiveFeeRate","errors":[404,503]})
+  @Get(":id/fee")
+  effectiveFee(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+    return this.merchants.effectiveFee(user, id);
   }
 
   @ApiRoute({"summary":"Update merchant profile fields","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantInput","status":200,"response":"MerchantRecord","errors":[404]})
@@ -286,21 +355,30 @@ export class MerchantsController {
     return this.merchants.update(user, id, input);
   }
 
-  @ApiRoute({"summary":"Approve a merchant","description":"Activates a pending merchant registry entry.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Approve a merchant","description":"Activates a pending merchant registry entry using the authenticated operator wallet.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/approve")
   approve(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "ACTIVE");
   }
 
-  @ApiRoute({"summary":"Suspend a merchant","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[404,409,503]})
+  @ApiRoute({"summary":"Suspend a merchant","description":"Builds the registry intent with the authenticated operator wallet.","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MerchantRecord","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/suspend")
   suspend(@CurrentUser() user: AuthUser, @Param("id") id: string) {
     return this.merchants.setStatus(user, id, "SUSPENDED");
   }
 
-  @ApiRoute({"summary":"Build a settlement address update intent","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantSettlementInput","status":201,"response":"TransactionIntent","errors":[404,409,503]})
+  @ApiRoute({"summary":"Build an on-chain merchant registration intent","description":"Only the authenticated linked wallet of the merchant owner can build this intent. The registry id is linked once the indexer observes the register event.","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"TransactionIntent","errors":[403,404,409,503]})
+  @Post(":id/registration-intent")
+  registrationIntent(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+  ): Promise<TransactionIntent> {
+    return this.merchants.registrationIntent(user, id);
+  }
+
+  @ApiRoute({"summary":"Build a settlement address update intent","description":"Only the authenticated linked wallet of the merchant owner can build this intent.","params":[{"name":"id","description":"Resource identifier"}],"body":"UpdateMerchantSettlementInput","status":201,"response":"TransactionIntent","errors":[400,403,404,409,503]})
   @Post(":id/settlement-intent")
   settlementIntent(
     @CurrentUser() user: AuthUser,

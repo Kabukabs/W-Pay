@@ -16,10 +16,13 @@ const USER: AuthUser = {
   viaApiKey: false,
 };
 
+const PAYER = `G${"B".repeat(55)}`;
+
 const MERCHANT = {
   id: "m_1",
   ownerUserId: "u_1",
   registryId: 7n,
+  ownerAddress: PAYER,
   name: "Acme",
   website: null,
   description: null,
@@ -131,8 +134,6 @@ describe("InvoicesService.create", () => {
 });
 
 describe("InvoicesService memo semantics", () => {
-  const PAYER = `G${"B".repeat(55)}`;
-
   function makeRow(memo: string | null) {
     return {
       id: "inv_1",
@@ -165,7 +166,7 @@ describe("InvoicesService memo semantics", () => {
 
     const service = new InvoicesService(
       { invoice: { findUnique } } as unknown as PrismaService,
-      {} as unknown as SorobanService,
+      { effectiveFeeBps: vi.fn(async () => 250) } as unknown as SorobanService,
       { record: vi.fn() } as unknown as AuditService,
       { network: { name: "testnet" }, contracts: {} } as unknown as AppConfig,
     );
@@ -200,6 +201,7 @@ describe("InvoicesService memo semantics", () => {
       {
         has: () => true,
         configured: true,
+        effectiveFeeBps: vi.fn(async () => 250),
         paymentIntent,
         gateway: { awaitTransaction: vi.fn(async () => ({ status: "SUCCESS", ledger: 10 })) },
         verifyPaymentTransaction,

@@ -102,7 +102,7 @@ Primary threats and controls:
 | --- | --- | --- |
 | API compromise | No customer keys stored; operator key scoped; rate limits; audit logs | Hot operator key can execute allowed settlement/refund operations until rotated |
 | Forged payment confirmation | Contract event + transaction result verification | RPC trust; mitigated by direct ledger/event checks and indexer reconciliation |
-| Webhook forgery/replay | HMAC + timestamp + unique event id + delivery log | Secret rotation procedure not exercised |
+| Webhook forgery/replay | AES-256-GCM encrypted signing secrets, HMAC overlap rotation, timestamp checks, unique event id and retained delivery log | Key-manager rotation still requires a coordinated deployment and operational drill |
 | SSRF via webhook URL | Allowlist/guard, no private ranges | DNS rebinding is an inherent risk; guard is unit-tested, not pen-tested |
 | Indexer outage | Durable cursor, idempotent upserts, replay, DLQ | No resident worker; cron latency |
 | Key loss/compromise | Multisig design, pause, rotation runbook | Ceremony not executed; recovery not tested |

@@ -8,6 +8,8 @@ import { formatAmount } from "@wpay/hooks/format";
 import { usePanelState } from "@wpay/hooks/tabs";
 import { adminCapabilities, adminOnlyReason, settlementCancelDisabled } from "../lib/permissions";
 import { TableRegion } from "../components/TableRegion";
+import SettlementAutomationPanel from "./settlement-automation";
+import SettlementReconciliationPanel from "./settlement-reconciliation";
 
 export default function SettlementsPanel({
   api,
@@ -24,8 +26,12 @@ export default function SettlementsPanel({
     after: () => Promise<void>,
   ) => void;
 }): React.ReactElement {
-  const canCancel = adminCapabilities(role).settlementCancellation;
+  const capabilities = adminCapabilities(role);
+  const canCancel = capabilities.settlementCancellation;
   const cancelDisabled = settlementCancelDisabled(role);
+  const canExecute = capabilities.settlementExecutionSigning;
+  const [refreshKey, setRefreshKey] = useState(0);
+  const markMutated = useCallback(() => setRefreshKey((current) => current + 1), []);
   const [items, setItems] = usePanelState<SettlementBatchSummary[]>("a:settlements:items", []);
   const [token, setToken] = usePanelState("a:settlements:token", "");
   const [periodStart, setPeriodStart] = usePanelState("a:settlements:periodStart", "");
@@ -74,14 +80,8 @@ export default function SettlementsPanel({
         periodEnd: new Date(periodEnd).toISOString(),
         entries: parseEntries(),
       });
-      setNotice(
-        result.intent
-          ? "Settlement batch saved. Sign the window transaction to open it on chain."
-          : "Settlement batch saved. Configure the settlement contract to open it on chain.",
-      );
-      if (result.intent) {
-        onIntent(result.intent, "Open settlement window", reload);
-      }
+      setNotice("Settlement batch saved. Sign the window transaction to open it on chain.");
+      onIntent(result.intent, "Open settlement window", reload);
       await reload();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not create settlement batch");
@@ -109,16 +109,12 @@ export default function SettlementsPanel({
     try {
       const result = await api.settlements.intents(id);
       if (result.intents.length === 0) {
-        setNotice(
-          "No transaction was built. Configure the settlement contract and an operator wallet first.",
-        );
+        setNotice("The settlement window is already closed and has no pending actions.");
         return;
       }
       onIntent(
         result.intents[0]!,
-        result.windowIdOnChain
-          ? "Add settlement entry"
-          : "Open settlement window",
+        "Continue settlement window",
         reload,
       );
       if (result.intents.length > 1) {
@@ -132,15 +128,15 @@ export default function SettlementsPanel({
   }
 
   async function execute(id: string): Promise<void> {
+    if (!canExecute) {
+      setError(adminOnlyReason("Settlement execution", role));
+      return;
+    }
     if (!window.confirm("Execute this settlement window? Funds will move on-chain.")) {
       return;
     }
     try {
       const result = await api.settlements.executeIntent(id);
-      if (!result.intent) {
-        setNotice("Settlement execution is not available; configure the settlement contract.");
-        return;
-      }
       onIntent(result.intent, "Execute settlement window", reload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build execution intent");
@@ -157,10 +153,6 @@ export default function SettlementsPanel({
     }
     try {
       const result = await api.settlements.cancelIntent(id);
-      if (!result.intent) {
-        setNotice("Settlement cancellation is not available; configure the settlement contract.");
-        return;
-      }
       onIntent(result.intent, "Cancel settlement window", reload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "could not build cancellation intent");
@@ -169,6 +161,13 @@ export default function SettlementsPanel({
 
   return (
     <div className="wp-stack">
+      <SettlementAutomationPanel
+        api={api}
+        role={role}
+        refreshKey={refreshKey}
+        onMutated={markMutated}
+      />
+      <SettlementReconciliationPanel api={api} refreshKey={refreshKey} />
       <Card
         title="Open settlement batch"
         description="Entries must pay each merchant's settlement address. Amounts are in stroops."
@@ -205,11 +204,12 @@ export default function SettlementsPanel({
       </Card>
 
       <Card title="Settlement windows">
-        {!canCancel ? (
+        {!canCancel || !canExecute ? (
           <div id="settlement-cancel-admin-only" style={{ marginBottom: 12 }}>
             <Alert tone="info">
-              {adminOnlyReason("Settlement cancellation", role)} Batch creation, linking and
-              settlement intent preparation remain available to OPERATOR accounts.
+              {adminOnlyReason("Settlement cancellation", role)} Settlement execution is also
+              restricted to ADMIN accounts. Batch creation, linking and settlement intent
+              preparation remain available to OPERATOR accounts.
             </Alert>
           </div>
         ) : null}
@@ -261,11 +261,22 @@ export default function SettlementsPanel({
                           Build intents
                         </Button>
                         {row.status === "CLOSED" ? (
-                          <Button small onClick={() => void execute(row.id)}>
+                          <Button
+                            small
+                            variant="danger"
+                            onClick={() => void execute(row.id)}
+                            disabled={!canExecute}
+                            title={
+                              canExecute ? undefined : adminOnlyReason("Settlement execution", role)
+                            }
+                            ariaDescribedBy={
+                              canExecute ? undefined : "settlement-cancel-admin-only"
+                            }
+                          >
                             Execute
                           </Button>
                         ) : null}
-                        {row.status !== "EXECUTED" ? (
+                        {row.status === "OPEN" || row.status === "CLOSED" ? (
                           <Button
                             small
                             variant="danger"

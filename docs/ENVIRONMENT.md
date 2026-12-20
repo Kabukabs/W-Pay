@@ -31,6 +31,9 @@ this page explains semantics and defaults. Never commit real values.
 | `LOGIN_MAX_ATTEMPTS` | `5` | Failed sign-ins per account before a temporary lock (integer, 1-1000) |
 | `LOGIN_LOCKOUT_MINUTES` | `15` | Sliding window for the per-account lock; a successful login clears it (integer, 1-10080) |
 | `LOG_LEVEL` | `info` | `debug`/`info`/`warn`/`error` |
+| `APP_VERSION` | package version | Build version reported by `/v1/health`; falls back to `GIT_SHA`, then the package version |
+| `METRICS_TOKEN` | empty | When set, `/v1/health/metrics` requires `Authorization: Bearer <token>` (configure the Prometheus scrape with it). `/v1/health` and `/v1/health/ready` stay public for probes |
+| `METRICS_PUBLIC` | `0` | In production without `METRICS_TOKEN`, `/v1/health/metrics` returns 403 unless this is `1` (use only behind a network allowlist) |
 | `ADMIN_ADDRESSES` | empty | Comma-separated 56-character `G...` Stellar account addresses granted admin on login |
 | `SOROBAN_SOURCE_SECRET` | empty | 56-character `S...` Stellar secret seed for automated flows; validated at boot without echoing the value; never commit |
 | `SOROBAN_TX_WAIT_MS` | `25000` | How long a request waits for a submitted transaction to be final (`1000`-`25000`, clamped). Keep it under the function limit in `apps/api/vercel.json` (30s); on timeout the API answers `pending` with the hash |
@@ -141,6 +144,25 @@ failure counts and last endpoint. The indexer `/health` includes the aggregated
 | `CRON_SECRET` | empty | Enables `GET /v1/internal/maintenance` and authenticates the Vercel cron and the GitHub Actions catch-up (`Authorization: Bearer $CRON_SECRET`); set the same value as a GitHub repository secret; the route is hidden when unset |
 | `INDEXER_START_LEDGER` | `1` | First ledger to scan when no cursor exists (integer, 0-2147483647) |
 | `INDEXER_BATCH_SIZE` | `100` | Events fetched per contract per pass (integer, 1-1000) |
+
+## Retention and cleanup
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `RETENTION_DRY_RUN` | `0` | Set to `1` to report eligible counts without deleting or archiving |
+| `RETENTION_BATCH_SIZE` | `250` | Maximum rows handled per table batch (integer, 1-1000) |
+| `RETENTION_MAX_BATCHES_PER_RUN` | `4` | Maximum batches per table per maintenance run (integer, 1-20) |
+| `WALLET_NONCE_RETENTION_DAYS` | `1` | Extra days after nonce expiry before pruning |
+| `IDEMPOTENCY_KEY_RETENTION_DAYS` | `1` | Extra days after key expiry before pruning |
+| `REFRESH_TOKEN_RETENTION_DAYS` | `30` | Extra days after every token in a family expires |
+| `WEBHOOK_DELIVERY_RETENTION_DAYS` | `90` | Days to retain delivered webhook rows |
+| `WEBHOOK_FAILED_DELIVERY_RETENTION_DAYS` | `365` | Days to retain terminal failed deliveries |
+| `NOTIFICATION_READ_RETENTION_DAYS` | `180` | Days to retain read notifications |
+| `INDEXER_FAILURE_RETENTION_DAYS` | `90` | Days to retain resolved indexer failures |
+| `INDEXED_EVENT_ARCHIVE_AFTER_DAYS` | `365` | Days before moving events into the replay-safe archive |
+
+See [DATA_RETENTION.md](DATA_RETENTION.md) for eligibility rules, dry-run
+operations, archive/replay behavior, and the audit-log retention policy.
 
 ## Frontends
 

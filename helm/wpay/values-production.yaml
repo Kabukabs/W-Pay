@@ -12,6 +12,7 @@ config:
   WEB_PUBLIC_URL: https://pay.wpay.test
   CORS_ORIGINS: https://pay.wpay.test,https://merchant.wpay.test,https://admin.wpay.test
   TRUST_PROXY: "1"
+  EMAIL_VERIFICATION_REQUIRED: "true"
 
 ingress:
   enabled: true

@@ -17,6 +17,10 @@ const base = {
   NODE_ENV: "production",
   DATABASE_URL: "postgresql://wpay:secret@db:5432/wpay",
   JWT_SECRET: "test-secret-that-is-long-enough-for-validation",
+  AUTH_EMAIL_API_KEY: "re_test_email_provider_key",
+  AUTH_EMAIL_FROM: "auth@wpay.test",
+  WEBHOOK_SECRET_ENCRYPTION_KEY: "a".repeat(64),
+  WEBHOOK_SECRET_KEY_VERSION: "v1",
   REDIS_URL: "rediss://redis.internal:6379",
   API_PUBLIC_URL: "https://api.wpay.test",
   WEB_PUBLIC_URL: "https://wpay.test",
@@ -24,6 +28,28 @@ const base = {
 };
 
 describe("production config", () => {
+  it("fails closed without webhook secret encryption", () => {
+    expect(() =>
+      loadConfig({ ...base, WEBHOOK_SECRET_ENCRYPTION_KEY: undefined }),
+    ).toThrow(/WEBHOOK_SECRET_ENCRYPTION_KEY is required/);
+  });
+
+  it("requires distinct version metadata when retaining a previous encryption key", () => {
+    expect(() =>
+      loadConfig({
+        ...base,
+        WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "b".repeat(64),
+      }),
+    ).toThrow(/WEBHOOK_SECRET_PREVIOUS_KEY_VERSION/);
+    expect(() =>
+      loadConfig({
+        ...base,
+        WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY: "b".repeat(64),
+        WEBHOOK_SECRET_PREVIOUS_KEY_VERSION: "v1",
+      }),
+    ).toThrow(/different previous key/);
+  });
+
   it("fails closed without Redis", () => {
     expect(() => loadConfig({ ...base, REDIS_URL: undefined })).toThrow(/REDIS_URL is required/);
   });
@@ -179,5 +205,33 @@ describe("page size bounds", () => {
     expect(clampPageSize(-50)).toBe(1);
     expect(clampPageSize(2.9)).toBe(2);
     expect(clampPageSize(500)).toBe(100);
+  });
+});
+
+describe("additional production validation", () => {
+  it("validates RPC and fallback URL lists and accepts explicit endpoints", () => {
+    const config = loadConfig({
+      ...base,
+      STELLAR_RPC_URL: "https://rpc.wpay.test",
+      STELLAR_HORIZON_URL: "https://horizon.wpay.test",
+      STELLAR_RPC_URLS: "https://rpc1.wpay.test,https://rpc2.wpay.test",
+      STELLAR_RPC_FALLBACK_URLS: "https://rpc3.wpay.test",
+    });
+    expect(config.env.STELLAR_RPC_URLS).toContain("https://rpc1.wpay.test");
+    expect(() =>
+      loadConfig({ ...base, STELLAR_RPC_URLS: "http://rpc1.wpay.test" }),
+    ).toThrow(/STELLAR_RPC_URLS/);
+    expect(() =>
+      loadConfig({ ...base, STELLAR_RPC_FALLBACK_URLS: "https://rpc.example.com" }),
+    ).toThrow(/STELLAR_RPC_FALLBACK_URLS/);
+  });
+
+  it("requires both email delivery settings in production", () => {
+    expect(() => loadConfig({ ...base, AUTH_EMAIL_API_KEY: undefined })).toThrow(
+      /AUTH_EMAIL_API_KEY and AUTH_EMAIL_FROM/,
+    );
+    expect(() => loadConfig({ ...base, AUTH_EMAIL_FROM: undefined })).toThrow(
+      /AUTH_EMAIL_API_KEY and AUTH_EMAIL_FROM/,
+    );
   });
 });

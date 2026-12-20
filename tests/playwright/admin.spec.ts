@@ -76,13 +76,156 @@ const SETTLEMENT = {
   txHash: null,
 };
 const CONTRACT = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+const AUTOMATION = {
+  mode: "prepare",
+  operatorAddress: WALLET,
+  executorAvailable: true,
+  items: [
+    {
+      id: "set_auto_1",
+      token: CONTRACT,
+      status: "FAILED",
+      total: "15000000",
+      periodStart: NOW,
+      periodEnd: NOW,
+      windowIdOnChain: "12",
+      txHash: null,
+      attempts: 2,
+      lastError: "horizon timeout",
+      lastAttemptAt: NOW,
+      nextAttemptAt: NOW,
+      terminalAt: null,
+      createdAt: NOW,
+      executedAt: null,
+      entries: [],
+    },
+  ],
+  nextCursor: null,
+};
+const RUN_SUMMARY = {
+  mode: "prepare",
+  releasedPayments: 0,
+  batchesCreated: 1,
+  paymentsAssigned: 1,
+  assignedTotal: "1000000",
+  batches: [{ id: "set_auto_1", token: CONTRACT, total: "1000000", entries: 1 }],
+  execution: { attempted: 0, executed: 0, pending: 0, failed: 0 },
+  alerts: 0,
+  errors: [],
+};
+const RECONCILIATION = {
+  generatedAt: NOW,
+  filters: { merchantId: null, token: null },
+  settings: {
+    mode: "prepare",
+    holdHours: 24,
+    maxEntries: 100,
+    retryMinutes: 5,
+    alertMinutes: 30,
+    executorAvailable: true,
+  },
+  tokens: [
+    {
+      token: CONTRACT,
+      payments: {
+        count: 1,
+        gross: "25000000",
+        fees: "625000",
+        refunded: "0",
+        payable: "24375000",
+        allocated: "24375000",
+        unallocated: "0",
+      },
+      merchants: [
+        {
+          merchantId: MERCHANT.id,
+          name: MERCHANT.name,
+          settlementAddress: WALLET,
+          paymentCount: 1,
+          gross: "25000000",
+          fees: "625000",
+          refunded: "0",
+          payable: "24375000",
+          allocated: "24375000",
+        },
+      ],
+      windows: {
+        byStatus: { OPEN: { token: CONTRACT, status: "OPEN", count: 1, total: "25000000" } },
+        stale: 0,
+        failed: 0,
+      },
+      treasury: { feeRevenue: "625000", grossVolume: "25000000", refundedVolume: "0" },
+      invariants: {
+        settledWithoutTx: 0,
+        paidInvoicesWithoutPayment: 0,
+        executedWithoutTx: 0,
+        unallocatedPayments: 1,
+        windowTotalMismatch: [],
+      },
+    },
+  ],
+  invariants: {
+    settledWithoutTx: 0,
+    paidInvoicesWithoutPayment: 0,
+    executedWithoutTx: 0,
+    unallocatedPayments: 1,
+    windowTotalMismatch: [],
+  },
+  payments: null,
+  merchants: null,
+  windows: null,
+  treasury: null,
+};
+const CONSISTENCY = {
+  generatedAt: NOW,
+  ok: true,
+  contracts: [
+    {
+      contractId: CONTRACT,
+      configured: true,
+      lastLedger: 5698170,
+      cursor: null,
+      lagMinutes: 1,
+      stale: false,
+    },
+  ],
+  events: { total: 12, byKind: { payment: 12 }, oldestLedger: 100, latestLedger: 5698170 },
+  failures: { unresolved: 0, oldestUnresolvedAt: null, maxAttempts: 0 },
+  gaps: { unresolved: 0, oldestDetectedAt: null, items: [] },
+  invariants: {
+    settledWithoutContractLink: 0,
+    paidInvoicesWithoutPayment: 0,
+    executedWindowsWithoutTx: 0,
+    unknownEvents: 0,
+  },
+};
+const REPLAY_RESULT = {
+  contractId: CONTRACT,
+  fromLedger: 5698164,
+  pages: 2,
+  fetched: 10,
+  inserted: 8,
+  skipped: 2,
+  applied: 8,
+  failed: 0,
+  lastLedger: 5698168,
+  done: false,
+};
 
 async function mockAdmin(
   page: Page,
   role: "ADMIN" | "OPERATOR" | "USER" = "OPERATOR",
-): Promise<{ notificationQueries: string[]; notificationActions: string[] }> {
+): Promise<{
+  notificationQueries: string[];
+  notificationActions: string[];
+  operations: string[];
+  replayBodies: Array<{ contract: string; fromLedger?: number; maxPages?: number }>;
+}> {
   const notificationQueries: string[] = [];
   const notificationActions: string[] = [];
+  const operations: string[] = [];
+  const replayBodies: Array<{ contract: string; fromLedger?: number; maxPages?: number }> = [];
+  let replayCalls = 0;
   const notifications = [
     {
       id: "n_admin_1",
@@ -172,11 +315,42 @@ async function mockAdmin(
         ],
       });
     }
+    if (path === "/v1/admin/settlements/automation" && method === "GET") {
+      return json(200, AUTOMATION);
+    }
+    if (path === "/v1/admin/settlements/reconciliation" && method === "GET") {
+      return json(200, RECONCILIATION);
+    }
+    if (path === "/v1/admin/settlements/run" && method === "POST") {
+      const body = request.postDataJSON() as { execute?: boolean; force?: boolean };
+      operations.push("POST " + path + " " + JSON.stringify(body));
+      return json(201, { ...RUN_SUMMARY, mode: body.execute ? "execute" : "prepare" });
+    }
+    const retryMatch = /^\/v1\/admin\/settlements\/([^/]+)\/retry$/.exec(path);
+    if (retryMatch && method === "POST") {
+      operations.push(`POST ${path}`);
+      return json(201, { retrying: true, nextAttemptAt: NOW });
+    }
+    if (path === "/v1/admin/indexer/consistency" && method === "GET") {
+      return json(200, CONSISTENCY);
+    }
+    if (path === "/v1/admin/indexer/replay" && method === "POST") {
+      const body = request.postDataJSON() as { contract: string; fromLedger?: number; maxPages?: number };
+      replayBodies.push(body);
+      replayCalls += 1;
+      const done = replayCalls > 1;
+      return json(201, {
+        ...REPLAY_RESULT,
+        fromLedger: body.fromLedger ?? REPLAY_RESULT.fromLedger,
+        lastLedger: done ? 5698172 : REPLAY_RESULT.lastLedger,
+        done,
+      });
+    }
     if (path === "/v1/treasury/overview") return json(200, TREASURY);
     if (path === "/v1/settlements") return json(200, { items: [SETTLEMENT], nextCursor: null });
     return json(404, { code: "NOT_FOUND", message: "not mocked" });
   });
-  return { notificationQueries, notificationActions };
+  return { notificationQueries, notificationActions, operations, replayBodies };
 }
 
 async function signIn(page: Page, role: "ADMIN" | "OPERATOR" | "USER" = "OPERATOR"): Promise<void> {
@@ -215,7 +389,7 @@ test("signs in, shows health and exposes indexer failures to the operator", asyn
   const indexerTab = page.getByRole("tab", { name: "Indexer", exact: true });
   await expectTouchTarget(indexerTab, "Indexer tab");
   await indexerTab.click();
-  await expect(page.getByText("Unresolved failures")).toBeVisible();
+  await expect(page.getByText("Unresolved failures", { exact: true })).toBeVisible();
   await expect(page.getByText("5698164")).toBeVisible();
   await expect(page.getByText(/could not match a unique local record/)).toBeVisible();
   await expectNoHorizontalOverflow(page, "admin indexer");
@@ -352,4 +526,97 @@ test("marks every visible staff notification read in one request", async ({ page
   await expect(page.getByText("Marked 1 notification as read.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Mark all read", exact: true })).toBeDisabled();
   expect(notificationActions).toContain("POST /v1/notifications/read-all");
+});
+
+test("OPERATOR can inspect automation, reconciliation and consistency without admin actions", async ({
+  page,
+}) => {
+  const { operations, replayBodies } = await mockAdmin(page, "OPERATOR");
+  await signIn(page, "OPERATOR");
+  await expect(page.getByText("Platform administration")).toBeVisible();
+
+  await page.getByRole("tab", { name: "Settlements", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Settlement automation" })).toBeVisible();
+  await expect(page.getByText("horizon timeout")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run execute pass" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Retry batch" })).toBeDisabled();
+  await expect(
+    page.getByText(/Signed settlement execution and batch retries is restricted to ADMIN/),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Run prepare pass" }).click();
+  await expect(page.getByText(/Automation prepare run complete/)).toBeVisible();
+  expect(operations).toContain('POST /v1/admin/settlements/run {"execute":false}');
+
+  await expect(page.getByRole("heading", { name: "Settlement reconciliation" })).toBeVisible();
+  await expect(page.getByText(/Invariant failures detected/)).toBeVisible();
+  await expect(page.getByText(/Unallocated payments/).first()).toBeVisible();
+  await expect(page.getByText(/attention required/).first()).toBeVisible();
+  await expectNoHorizontalOverflow(page, "admin settlements automation");
+
+  await page.getByRole("tab", { name: "Indexer", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Indexer consistency" })).toBeVisible();
+  await expect(page.getByText("Indexer consistency is OK.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run replay" })).toBeDisabled();
+  await expect(page.getByText(/Indexer replay is restricted to ADMIN accounts/)).toBeVisible();
+  expect(replayBodies).toHaveLength(0);
+  expect(operations.some((entry) => entry.includes("/retry"))).toBe(false);
+  await expectNoHorizontalOverflow(page, "admin indexer operations");
+});
+
+test("ADMIN can retry a failed batch and run a confirmed bounded indexer replay", async ({
+  page,
+}) => {
+  const { operations, replayBodies } = await mockAdmin(page, "ADMIN");
+  await signIn(page, "ADMIN");
+  await expect(page.getByText("Platform administration")).toBeVisible();
+
+  await page.getByRole("tab", { name: "Settlements", exact: true }).click();
+  await expect(page.getByText("horizon timeout")).toBeVisible();
+  const retry = page.getByRole("button", { name: "Retry batch" });
+  await expect(retry).toBeEnabled();
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await retry.click();
+  expect(operations.some((entry) => entry.includes("/retry"))).toBe(false);
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await retry.click();
+  await expect(page.getByText(/queued for retry/)).toBeVisible();
+  expect(operations).toContain("POST /v1/admin/settlements/set_auto_1/retry");
+
+  const execute = page.getByRole("button", { name: "Run execute pass" });
+  await expect(execute).toBeEnabled();
+  page.once("dialog", (dialog) => dialog.accept());
+  await execute.click();
+  await expect(page.getByText(/Automation execute run complete/)).toBeVisible();
+  expect(operations).toContain('POST /v1/admin/settlements/run {"execute":true}');
+
+  await page.getByRole("tab", { name: "Indexer", exact: true }).click();
+  await expect(page.getByText("Indexer consistency is OK.")).toBeVisible();
+  await expect(page.getByText("5698170")).toBeVisible();
+  await expect(page.getByLabel("Contract")).toBeEnabled();
+  await page.getByLabel("Contract").selectOption("paymentRouter");
+  await page.getByLabel("From ledger (optional)").fill("5698164");
+  await page.getByLabel("Max pages").fill("51");
+  await page.getByRole("button", { name: "Run replay" }).click();
+  await expect(page.getByText(/Max pages must be an integer between 1 and 50/)).toBeVisible();
+  expect(replayBodies).toHaveLength(0);
+
+  await page.getByLabel("Max pages").fill("2");
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toMatch(/checkpoint/i);
+    expect(dialog.message()).toMatch(/audit log/i);
+    await dialog.accept();
+  });
+  await page.getByRole("button", { name: "Run replay" }).click();
+  await expect(page.getByText("Last replay result")).toBeVisible();
+  await expect(page.getByText(/Replay is not complete/)).toBeVisible();
+  expect(replayBodies[0]).toEqual({ contract: "paymentRouter", fromLedger: 5698164, maxPages: 2 });
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Continue replay" }).click();
+  await expect(page.getByText("Replay is complete.")).toBeVisible();
+  expect(replayBodies[1]).toEqual({ contract: "paymentRouter", maxPages: 2 });
+  await expectNoHorizontalOverflow(page, "admin indexer replay");
 });

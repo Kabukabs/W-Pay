@@ -3,6 +3,8 @@
 # and --build-arg NEXT_PUBLIC_API_URL=<public API origin>. The URL is inlined
 # by next build; runtime environment variables cannot change the browser bundle.
 FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS base
+# Pick up Alpine security updates not yet baked into the pinned base digest.
+RUN apk upgrade --no-cache
 RUN corepack enable && corepack prepare pnpm@12.16.1 --activate
 WORKDIR /repo
 
@@ -12,7 +14,8 @@ ARG NEXT_PUBLIC_API_URL
 RUN test -n "$NEXT_PUBLIC_API_URL" || { echo "NEXT_PUBLIC_API_URL build argument is required"; exit 1; }
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json ./
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml turbo.json tsconfig.base.json vitest.coverage.ts ./
+COPY scripts/bundle-budget.json scripts/check-bundle-budget.mjs ./scripts/
 COPY packages ./packages
 COPY apps/${APP} ./apps/${APP}
 RUN pnpm install --frozen-lockfile --filter @wpay/${APP}...

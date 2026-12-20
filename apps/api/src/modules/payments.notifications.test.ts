@@ -5,7 +5,6 @@ import type { AuthUser } from "../common";
 import type { PrismaService } from "../prisma.service";
 import type { SorobanService } from "../soroban.service";
 import type { AuditService } from "../audit.service";
-import type { WebhooksService } from "../webhooks/webhooks.service";
 
 const PAYER = `G${"A".repeat(55)}`;
 const TOKEN = `C${"B".repeat(55)}`;
@@ -73,7 +72,10 @@ function build(options: { outcome?: { status: string; ledger?: number }; linkedI
     },
     invoice: {
       updateMany: vi.fn(async () => ({ count: 1 })),
+      findMany: vi.fn(async () => options.linkedInvoices ?? []),
     },
+    webhookEndpoint: { findMany: vi.fn(async () => [{ id: "wh_1" }]) },
+    webhookDelivery: { createMany: vi.fn(async () => ({ count: 1 })) },
   };
   const prisma = {
     payment: {
@@ -110,14 +112,12 @@ function build(options: { outcome?: { status: string; ledger?: number }; linkedI
     })),
   };
   const audit = { record: vi.fn(async () => undefined) };
-  const webhooks = { enqueueForMerchant: vi.fn(async () => undefined) };
   const service = new PaymentsService(
     prisma as unknown as PrismaService,
     soroban as unknown as SorobanService,
     audit as unknown as AuditService,
-    webhooks as unknown as WebhooksService,
   );
-  return { service, prisma, notification, audit, webhooks, tx };
+  return { service, prisma, notification, audit, tx };
 }
 
 describe("PaymentsService lifecycle notifications", () => {
@@ -151,8 +151,9 @@ describe("PaymentsService lifecycle notifications", () => {
       number: "INV-202612-ABC123",
       merchantId: "m_1",
       amount: 5000n,
+      contractInvoiceId: 55n,
     };
-    const { service, notification, audit, webhooks, prisma } = build({
+    const { service, notification, audit, prisma, tx } = build({
       linkedInvoices: [linkedInvoice],
     });
     const result = await service.confirm(USER, "pay_1", TX_HASH);
@@ -163,11 +164,6 @@ describe("PaymentsService lifecycle notifications", () => {
       "Payment",
       "pay_1",
       expect.objectContaining({ txHash: TX_HASH, contractPaymentId: "99" }),
-    );
-    expect(webhooks.enqueueForMerchant).toHaveBeenCalledWith(
-      "m_1",
-      "payment.settled",
-      expect.objectContaining({ paymentId: "pay_1", txHash: TX_HASH }),
     );
     expect(prisma.invoice.findMany).toHaveBeenCalledOnce();
     expect(notification.create).toHaveBeenCalledTimes(2);
@@ -208,14 +204,57 @@ describe("PaymentsService lifecycle notifications", () => {
         }),
       }),
     });
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "payment.settled",
+            dedupeKey: `payment.settled:pay_1:${TX_HASH}:wh_1`,
+            payload: {
+              paymentId: "pay_1",
+              merchantId: "m_1",
+              txHash: TX_HASH,
+              contractPaymentId: "99",
+              ledger: 100,
+              amount: "5000",
+              fee: "125",
+              net: "4875",
+            },
+          }),
+        ],
+      }),
+    );
+    expect(tx.webhookDelivery.createMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skipDuplicates: true,
+        data: [
+          expect.objectContaining({
+            endpointId: "wh_1",
+            event: "invoice.paid",
+            dedupeKey: `invoice.paid:inv_1:${TX_HASH}:wh_1`,
+            payload: {
+              invoiceId: "inv_1",
+              number: "INV-202612-ABC123",
+              merchantId: "m_1",
+              amount: "5000",
+              paymentId: "pay_1",
+              txHash: TX_HASH,
+              contractInvoiceId: "55",
+              contractPaymentId: "99",
+            },
+          }),
+        ],
+      }),
+    );
   });
 
   it("does not fail payment confirmation when notification storage is down", async () => {
-    const { service, notification, audit, webhooks } = build();
+    const { service, notification, audit } = build();
     notification.create.mockRejectedValue(new Error("notification store down"));
     const result = await service.confirm(USER, "pay_1", TX_HASH);
     expect(result.status).toBe("SETTLED");
     expect(audit.record).toHaveBeenCalledOnce();
-    expect(webhooks.enqueueForMerchant).toHaveBeenCalledOnce();
   });
 });

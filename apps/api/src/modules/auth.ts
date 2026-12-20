@@ -1,13 +1,16 @@
 import {
   Body,
+  ConflictException,
   Controller,
   ForbiddenException,
   Get,
   Headers,
   HttpCode,
   HttpException,
+  HttpStatus,
   Inject,
   Injectable,
+  Logger,
   Module,
   Post,
   Req,
@@ -21,12 +24,23 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request, Response } from "express";
 import {
+  ChangePasswordSchema,
   WalletChallengeSchema,
   WalletVerifySchema,
   LoginSchema,
+  RequestEmailVerificationSchema,
+  RequestPasswordResetSchema,
   RegisterSchema,
+  ResetPasswordSchema,
+  VerifyEmailSchema,
+  type AccountActionAccepted,
+  type ChangePasswordInput,
   type LoginInput,
+  type PasswordChanged,
+  type RequestEmailVerificationInput,
+  type RequestPasswordResetInput,
   type RegisterInput,
+  type ResetPasswordInput,
   type WalletVerifyInput,
 } from "@wpay/types";
 import { buildWalletAuthMessage } from "@wpay/shared";
@@ -34,6 +48,7 @@ import { Prisma } from "@wpay/database";
 import { APP_CONFIG, type AppConfig } from "../config";
 import { PrismaService } from "../prisma.service";
 import { AuditService } from "../audit.service";
+import { AccountEmailService } from "../account-email.service";
 import { LoginThrottle } from "../login-throttle";
 import {
   CurrentUser,
@@ -54,6 +69,18 @@ type SessionUser = {
   role: string;
   stellarAddress: string | null;
   displayName: string | null;
+  emailVerified: boolean;
+};
+
+type AccountUser = {
+  id: string;
+  email: string;
+  role: string;
+  stellarAddress: string | null;
+  displayName: string | null;
+  emailVerifiedAt: Date | null;
+  /** Bumped to invalidate every access token issued before it. */
+  tokenVersion?: number;
 };
 
 /** Response body returned to browsers. The refresh token never appears here. */
@@ -152,12 +179,14 @@ function hashToken(token: string): string {
 @Injectable()
 export class AuthService {
   private readonly throttle: LoginThrottle;
+  private readonly logger = new Logger(AuthService.name);
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly audit: AuditService,
+    private readonly email: AccountEmailService,
   ) {
     this.throttle = new LoginThrottle(this.config.env);
   }
@@ -172,10 +201,24 @@ export class AuthService {
     return this.audit.record(actor, action, "user", user?.id ?? null, metadata);
   }
 
-  private async accessToken(user: SessionUser): Promise<{ accessToken: string; expiresIn: number }> {
+  private toSessionUser(user: AccountUser): SessionUser {
+    return {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      stellarAddress: user.stellarAddress,
+      displayName: user.displayName,
+      emailVerified: user.emailVerifiedAt !== null,
+    };
+  }
+
+  private async accessToken(
+    user: SessionUser,
+    tokenVersion = 0,
+  ): Promise<{ accessToken: string; expiresIn: number }> {
     const expiresIn = parseDurationSeconds(this.config.env.JWT_EXPIRES_IN, 3_600);
     const accessToken = await this.jwt.signAsync(
-      { sub: user.id, email: user.email, role: user.role, address: user.stellarAddress },
+      { sub: user.id, email: user.email, role: user.role, address: user.stellarAddress, tv: tokenVersion },
       { expiresIn },
     );
     return { accessToken, expiresIn };
@@ -186,8 +229,9 @@ export class AuthService {
     return { expiresAt: new Date(Date.now() + refreshExpiresIn * 1_000), refreshExpiresIn };
   }
 
-  private async session(user: SessionUser): Promise<IssuedSession> {
-    const access = await this.accessToken(user);
+  private async session(account: AccountUser): Promise<IssuedSession> {
+    const user = this.toSessionUser(account);
+    const access = await this.accessToken(user, account.tokenVersion);
     const refreshToken = randomBytes(48).toString("base64url");
     const { expiresAt, refreshExpiresIn } = this.refreshExpiry();
     await this.prisma.refreshToken.create({
@@ -202,40 +246,46 @@ export class AuthService {
       ...access,
       refreshToken,
       refreshExpiresIn,
-      user: {
-        id: user.id,
-        email: user.email,
-        role: user.role,
-        stellarAddress: user.stellarAddress,
-        displayName: user.displayName,
-      },
+      user,
     };
   }
 
   async register(input: RegisterInput): Promise<IssuedSession> {
-    const email = input.email.toLowerCase();
+    const email = input.email.trim().toLowerCase();
     if (email.endsWith("@wpay.local")) {
       // Wallet sign-in owns this synthetic domain; allowing registration would
       // let anyone pre-empt another wallet's account.
       throw new UnauthorizedException("email domain is reserved");
     }
     const existing = await this.prisma.user.findUnique({ where: { email } });
-    if (existing) throw new UnauthorizedException("email already registered");
+    if (existing) throw new ConflictException("email already registered");
     const passwordHash = await bcrypt.hash(input.password, 12);
-    const user = await this.prisma.user.create({
-      data: {
-        email,
-        passwordHash,
-        displayName: input.displayName ?? null,
-        role: "USER",
-      },
-    });
+    let user: AccountUser;
+    try {
+      user = await this.prisma.user.create({
+        data: {
+          email,
+          passwordHash,
+          displayName: input.displayName ?? null,
+          role: "USER",
+        },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("email already registered");
+      }
+      throw error;
+    }
     await this.securityEvent("auth.register", user);
+    await this.sendAccountToken(user, "EMAIL_VERIFICATION");
+    if (this.config.env.EMAIL_VERIFICATION_REQUIRED) {
+      throw new ForbiddenException("email verification is required before sign in");
+    }
     return this.session(user);
   }
 
   async login(input: LoginInput): Promise<IssuedSession> {
-    const email = input.email.toLowerCase();
+    const email = input.email.trim().toLowerCase();
     const throttle = await this.throttle.record(email);
     if (throttle.locked) {
       await this.securityEvent("auth.login.locked", null, {
@@ -263,8 +313,226 @@ export class AuthService {
       throw new UnauthorizedException("invalid email or password");
     }
     await this.throttle.reset(email);
+    if (
+      this.config.env.EMAIL_VERIFICATION_REQUIRED &&
+      !user.emailVerifiedAt &&
+      !this.isWalletAccount(user.email)
+    ) {
+      await this.securityEvent("auth.login.unverified_email", user);
+      throw new ForbiddenException("email verification is required before sign in");
+    }
     await this.securityEvent("auth.login.success", user);
     return this.session(user);
+  }
+
+  private isWalletAccount(email: string): boolean {
+    return email.endsWith("@wpay.local");
+  }
+
+  private async enforceAccountActionLimit(action: string, email: string): Promise<void> {
+    const result = await this.throttle.recordAction(action, email);
+    if (result.locked) {
+      throw new HttpException(
+        {
+          code: "ACCOUNT_ACTION_RATE_LIMITED",
+          message: "too many account requests; try again later",
+          retryAfter: result.retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  private async issueAccountToken(
+    userId: string,
+    type: "EMAIL_VERIFICATION" | "PASSWORD_RESET",
+  ): Promise<string> {
+    const token = randomBytes(32).toString("base64url");
+    const now = new Date();
+    const lifetimeMs =
+      type === "PASSWORD_RESET"
+        ? this.config.env.PASSWORD_RESET_TOKEN_TTL_MINUTES * 60_000
+        : this.config.env.EMAIL_VERIFICATION_TOKEN_TTL_HOURS * 3_600_000;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.accountToken.updateMany({
+        where: { userId, type, consumedAt: null },
+        data: { consumedAt: now },
+      });
+      await tx.accountToken.create({
+        data: {
+          userId,
+          type,
+          tokenHash: hashToken(token),
+          expiresAt: new Date(now.getTime() + lifetimeMs),
+        },
+      });
+    });
+    return token;
+  }
+
+  private async sendAccountToken(
+    user: AccountUser,
+    type: "EMAIL_VERIFICATION" | "PASSWORD_RESET",
+  ): Promise<void> {
+    const token = await this.issueAccountToken(user.id, type);
+    try {
+      if (type === "EMAIL_VERIFICATION") {
+        await this.email.sendVerification(user.email, token);
+      } else {
+        await this.email.sendPasswordReset(user.email, token);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "unknown delivery error";
+      this.logger.error(`account email delivery failed for ${type}: ${message}`);
+      await this.securityEvent(
+        type === "EMAIL_VERIFICATION"
+          ? "auth.email_verification.delivery_failed"
+          : "auth.password_reset.delivery_failed",
+        user,
+      );
+    }
+  }
+
+  async requestPasswordReset(emailInput: RequestPasswordResetInput): Promise<AccountActionAccepted> {
+    const email = emailInput.email.trim().toLowerCase();
+    await this.enforceAccountActionLimit("password-reset", email);
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (user && !this.isWalletAccount(user.email)) {
+      await this.sendAccountToken(user, "PASSWORD_RESET");
+      await this.securityEvent("auth.password_reset.requested", user);
+    }
+    return { accepted: true };
+  }
+
+  async requestEmailVerification(
+    input: RequestEmailVerificationInput,
+  ): Promise<AccountActionAccepted> {
+    const email = input.email.trim().toLowerCase();
+    await this.enforceAccountActionLimit("email-verification", email);
+    const user = await this.prisma.user.findUnique({ where: { email } });
+    if (user && !user.emailVerifiedAt && !this.isWalletAccount(user.email)) {
+      await this.sendAccountToken(user, "EMAIL_VERIFICATION");
+      await this.securityEvent("auth.email_verification.requested", user);
+    }
+    return { accepted: true };
+  }
+
+  async verifyEmail(token: string): Promise<{ verified: true }> {
+    const tokenHash = hashToken(token);
+    const now = new Date();
+    const user = await this.prisma.$transaction(async (tx) => {
+      const record = await tx.accountToken.findUnique({
+        where: { tokenHash },
+        include: { user: true },
+      });
+      if (
+        !record ||
+        record.type !== "EMAIL_VERIFICATION" ||
+        record.consumedAt ||
+        record.expiresAt.getTime() <= now.getTime()
+      ) {
+        return null;
+      }
+      const claimed = await tx.accountToken.updateMany({
+        where: {
+          id: record.id,
+          type: "EMAIL_VERIFICATION",
+          consumedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { consumedAt: now },
+      });
+      if (claimed.count !== 1) return null;
+      return tx.user.update({
+        where: { id: record.userId },
+        data: { emailVerifiedAt: now },
+      });
+    });
+    if (!user) throw new UnauthorizedException("invalid or expired account token");
+    await this.securityEvent("auth.email.verified", user);
+    return { verified: true };
+  }
+
+  async resetPassword(input: ResetPasswordInput): Promise<PasswordChanged> {
+    const tokenHash = hashToken(input.token);
+    const now = new Date();
+    const user = await this.prisma.$transaction(async (tx) => {
+      const record = await tx.accountToken.findUnique({
+        where: { tokenHash },
+        include: { user: true },
+      });
+      if (
+        !record ||
+        record.type !== "PASSWORD_RESET" ||
+        record.consumedAt ||
+        record.expiresAt.getTime() <= now.getTime()
+      ) {
+        return null;
+      }
+      const claimed = await tx.accountToken.updateMany({
+        where: {
+          id: record.id,
+          type: "PASSWORD_RESET",
+          consumedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { consumedAt: now },
+      });
+      if (claimed.count !== 1) return null;
+      await tx.user.update({
+        where: { id: record.userId },
+        data: {
+          passwordHash: await bcrypt.hash(input.newPassword, 12),
+          tokenVersion: { increment: 1 },
+        },
+      });
+      await tx.refreshToken.updateMany({
+        where: { userId: record.userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await tx.accountToken.updateMany({
+        where: {
+          userId: record.userId,
+          type: "PASSWORD_RESET",
+          consumedAt: null,
+        },
+        data: { consumedAt: now },
+      });
+      return record.user;
+    });
+    if (!user) throw new UnauthorizedException("invalid or expired account token");
+    await this.throttle.reset(user.email);
+    await this.securityEvent("auth.password_reset.completed", user);
+    return { changed: true };
+  }
+
+  async changePassword(
+    userId: string,
+    input: ChangePasswordInput,
+  ): Promise<PasswordChanged> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || this.isWalletAccount(user.email)) {
+      throw new UnauthorizedException("password sign-in is unavailable for this account");
+    }
+    if (!(await bcrypt.compare(input.currentPassword, user.passwordHash))) {
+      await this.securityEvent("auth.password_change.failure", user, { reason: "bad_password" });
+      throw new UnauthorizedException("current password is incorrect");
+    }
+    const now = new Date();
+    const passwordHash = await bcrypt.hash(input.newPassword, 12);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: userId },
+        data: { passwordHash, tokenVersion: { increment: 1 } },
+      });
+      await tx.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+    });
+    await this.throttle.reset(user.email);
+    await this.securityEvent("auth.password_change.completed", user);
+    return { changed: true };
   }
 
   /**
@@ -281,6 +549,13 @@ export class AuthService {
       include: { user: true },
     });
     if (!initial) throw new UnauthorizedException("invalid refresh token");
+    if (
+      this.config.env.EMAIL_VERIFICATION_REQUIRED &&
+      !initial.user.emailVerifiedAt &&
+      !this.isWalletAccount(initial.user.email)
+    ) {
+      throw new UnauthorizedException("email verification is required before sign in");
+    }
 
     const nextToken = randomBytes(48).toString("base64url");
     const nextHash = hashToken(nextToken);
@@ -353,22 +628,21 @@ export class AuthService {
       throw new UnauthorizedException("refresh token already rotated");
     }
     if (outcome.status === "reuse_detected") {
+      await this.prisma.user.update({
+        where: { id: outcome.user.id },
+        data: { tokenVersion: { increment: 1 } },
+      });
       await this.securityEvent("auth.refresh.reuse_detected", outcome.user);
       throw new UnauthorizedException("refresh token reuse detected");
     }
 
-    const access = await this.accessToken(outcome.user);
+    const user = this.toSessionUser(outcome.user);
+    const access = await this.accessToken(user, outcome.user.tokenVersion);
     return {
       ...access,
       refreshToken: nextToken,
       refreshExpiresIn: this.config.env.JWT_REFRESH_TTL_DAYS * 86_400,
-      user: {
-        id: outcome.user.id,
-        email: outcome.user.email,
-        role: outcome.user.role,
-        stellarAddress: outcome.user.stellarAddress,
-        displayName: outcome.user.displayName,
-      },
+      user,
     };
   }
 
@@ -390,6 +664,11 @@ export class AuthService {
     await this.prisma.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
+    });
+    // old access tokens carry the previous version and stop working
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: { tokenVersion: { increment: 1 } },
     });
     await this.securityEvent("auth.logout_all", { id: userId });
     return { revoked: true };
@@ -425,7 +704,7 @@ export class AuthService {
       return rejected("unknown wallet challenge");
     }
     if (record.usedAt) return rejected("challenge already used");
-    if (record.expiresAt.getTime() < Date.now()) return rejected("challenge expired");
+    if (record.expiresAt.getTime() <= Date.now()) return rejected("challenge expired");
 
     const message = this.message(input.address, record.nonce, record.createdAt.toISOString());
     let valid = false;
@@ -556,7 +835,7 @@ export class AuthController {
     }
   }
 
-  @ApiRoute({"summary":"Register a user account","description":"Creates an account, starts a refresh session via the httpOnly wpay_refresh cookie, sets wpay_csrf, and returns the access token plus CSRF token.","public":true,"body":"RegisterInput","status":201,"response":"AuthSession","errors":[409]})
+  @ApiRoute({"summary":"Register a user account","description":"Creates a user-only account and sends an email verification link. When EMAIL_VERIFICATION_REQUIRED=true, registration requires verification before sign-in.","public":true,"body":"RegisterInput","status":201,"response":"AuthSession","errors":[403,409]})
   @Public()
   @Post("register")
   async register(
@@ -566,7 +845,7 @@ export class AuthController {
     return this.writeSession(response, await this.auth.register(input), this.newCsrfToken());
   }
 
-  @ApiRoute({"summary":"Sign in with email and password","description":"Sets the refresh and CSRF cookies and returns an access token.","public":true,"body":"LoginInput","status":201,"response":"AuthSession","errors":[409]})
+  @ApiRoute({"summary":"Sign in with email and password","description":"Sets the refresh and CSRF cookies and returns an access token.","public":true,"body":"LoginInput","status":201,"response":"AuthSession","errors":[403,429]})
   @Public()
   @Post("login")
   async login(
@@ -574,6 +853,49 @@ export class AuthController {
     @Res({ passthrough: true }) response: Response,
   ): Promise<AuthSession> {
     return this.writeSession(response, await this.auth.login(input), this.newCsrfToken());
+  }
+
+  @ApiRoute({"summary":"Request a password reset email","description":"Always returns the same accepted response for known and unknown addresses. Requests are rate-limited per normalized email.","public":true,"body":"RequestPasswordResetInput","status":202,"response":"AccountActionAccepted","errors":[429]})
+  @Public()
+  @HttpCode(202)
+  @Post("password-reset/request")
+  requestPasswordReset(
+    @Body(new ZodPipe(RequestPasswordResetSchema)) input: RequestPasswordResetInput,
+  ): Promise<AccountActionAccepted> {
+    return this.auth.requestPasswordReset(input);
+  }
+
+  @ApiRoute({"summary":"Complete a password reset","description":"Consumes a single-use expiring email token, changes the password, revokes all refresh sessions and clears browser cookies.","public":true,"body":"ResetPasswordInput","status":200,"response":"PasswordChanged","errors":[401]})
+  @Public()
+  @HttpCode(200)
+  @Post("password-reset/confirm")
+  async resetPassword(
+    @Body(new ZodPipe(ResetPasswordSchema)) input: ResetPasswordInput,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<PasswordChanged> {
+    const result = await this.auth.resetPassword(input);
+    this.clearSession(response);
+    return result;
+  }
+
+  @ApiRoute({"summary":"Request an email verification link","description":"Always returns the same accepted response for known and unknown addresses. Requests are rate-limited per normalized email.","public":true,"body":"RequestEmailVerificationInput","status":202,"response":"AccountActionAccepted","errors":[429]})
+  @Public()
+  @HttpCode(202)
+  @Post("email/verification/request")
+  requestEmailVerification(
+    @Body(new ZodPipe(RequestEmailVerificationSchema)) input: RequestEmailVerificationInput,
+  ): Promise<AccountActionAccepted> {
+    return this.auth.requestEmailVerification(input);
+  }
+
+  @ApiRoute({"summary":"Verify an email address","description":"Consumes a single-use expiring email-verification token.","public":true,"body":"VerifyEmailInput","status":200,"response":"EmailVerified","errors":[401]})
+  @Public()
+  @HttpCode(200)
+  @Post("email/verification/confirm")
+  verifyEmail(
+    @Body(new ZodPipe(VerifyEmailSchema)) input: { token: string },
+  ): Promise<{ verified: true }> {
+    return this.auth.verifyEmail(input.token);
   }
 
   @ApiRoute({"summary":"Issue or reuse a CSRF token","description":"Returns the current CSRF token and ensures the wpay_csrf cookie is present.","public":true,"status":200,"response":"CsrfTokenResponse"})
@@ -636,6 +958,19 @@ export class AuthController {
     return result;
   }
 
+  @ApiRoute({"summary":"Change the authenticated user's password","description":"Requires the current password, rotates the password hash, revokes every refresh session and clears current browser cookies.","body":"ChangePasswordInput","status":200,"response":"PasswordChanged","errors":[401]})
+  @HttpCode(200)
+  @Post("password/change")
+  async changePassword(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodPipe(ChangePasswordSchema)) input: ChangePasswordInput,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<PasswordChanged> {
+    const result = await this.auth.changePassword(user.id, input);
+    this.clearSession(response);
+    return result;
+  }
+
   @ApiRoute({"summary":"Request a wallet sign-in nonce","description":"Returns a domain-bound message and nonce to sign with a Stellar wallet.","public":true,"body":"WalletChallengeInput","status":201,"response":"WalletChallengeResponse"})
   @Public()
   @Post("wallet/challenge")
@@ -662,5 +997,5 @@ export class AuthController {
   }
 }
 
-@Module({ controllers: [AuthController], providers: [AuthService] })
+@Module({ controllers: [AuthController], providers: [AuthService, AccountEmailService] })
 export class AuthModule {}

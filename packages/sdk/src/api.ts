@@ -3,6 +3,7 @@
  * request bodies are the schemas from `@wpay/types`.
  */
 import type {
+  AccountActionAccepted,
   ApiErrorBody,
   AssetListResponse,
   CreateApiKeyInput,
@@ -13,29 +14,41 @@ import type {
   CreatePaymentLinkInput,
   CreatePlanInput,
   CreateWebhookInput,
+  ChangePasswordInput,
   EscrowRecord,
+  EffectiveFeeRate,
   InvoiceRecord,
   LoginInput,
   MerchantRecord,
   NotificationRecord,
   Page,
+  PasswordChanged,
   PaymentLinkRecord,
   PaymentRecord,
   PublicInvoiceRecord,
   PublicPaymentLinkRecord,
   RefundRecord,
   RegisterInput,
+  RequestEmailVerificationInput,
+  RequestPasswordResetInput,
+  ResetPasswordInput,
   RequestRefundInput,
   SubscribeInput,
   SubscriptionPlanRecord,
   TopUpSubscriptionInput,
   SubscriptionRecord,
   TransactionIntent,
+  SettlementBatchInput as SharedSettlementBatchInput,
+  TreasuryWithdrawInput,
   UpdateMerchantInput,
   UpdatePaymentLinkInput,
+  UpdateWebhookInput,
+  VerifyEmailInput,
   WalletVerifyInput,
 } from "@wpay/types";
 import { HttpClient, type ApiClientOptions, type RequestOptions } from "./http";
+
+export type SettlementBatchInput = SharedSettlementBatchInput;
 
 export interface AuthSession {
   accessToken: string;
@@ -49,6 +62,7 @@ export interface AuthSession {
     role: string;
     stellarAddress: string | null;
     displayName: string | null;
+    emailVerified: boolean;
   };
 }
 
@@ -149,25 +163,18 @@ export interface SettlementBatchRecord extends SettlementBatchSummary {
   entries: SettlementEntryRecord[];
 }
 
-export interface SettlementBatchInput {
-  token: string;
-  periodStart: string;
-  periodEnd: string;
-  entries: Array<{ payee: string; amount: string; merchantId?: string }>;
-}
-
 export interface SettlementBatchCreatedResponse {
   window: SettlementBatchRecord;
-  intent: TransactionIntent | null;
+  intent: TransactionIntent;
 }
 
 export interface SettlementIntentsResponse {
-  windowIdOnChain: string | null;
+  windowIdOnChain: string;
   intents: TransactionIntent[];
 }
 
 export interface SettlementIntentResponse {
-  intent: TransactionIntent | null;
+  intent: TransactionIntent;
 }
 
 export type SettlementMode = "off" | "prepare" | "execute";
@@ -395,6 +402,27 @@ export interface ConsistencyReport {
     paidInvoicesWithoutPayment: number;
     executedWindowsWithoutTx: number;
     unknownEvents: number;
+    feeDriftPayments: number;
+  };
+  pending: {
+    escrows: number;
+    subscriptionPlans: number;
+    subscriptions: number;
+    settlementWindows: number;
+    stale: number;
+  };
+  feeDriftPayments: {
+    count: number;
+    items: Array<{
+      id: string;
+      merchantId: string;
+      contractPaymentId: string | null;
+      txHash: string | null;
+      amount: string;
+      quotedFee: string;
+      settledFee: string;
+      settledNet: string;
+    }>;
   };
 }
 
@@ -403,11 +431,23 @@ export interface ApiKeyRecord {
   name: string;
   prefix: string;
   merchantId: string | null;
+  scopes: string[];
   createdAt: string;
   lastUsedAt: string | null;
   revokedAt: string | null;
   /** Present only in the creation response. */
   key?: string;
+}
+
+export interface AuthPrincipal {
+  id: string;
+  email: string;
+  role: string;
+  stellarAddress: string | null;
+  scopedMerchantId: string | null;
+  viaApiKey: boolean;
+  /** Granted API key scopes, or `["*"]` for a JWT user. */
+  scopes: string[];
 }
 
 export interface WebhookRecord {
@@ -419,6 +459,13 @@ export interface WebhookRecord {
   createdAt: string;
   /** Present only in the creation response. */
   secret?: string;
+}
+
+export interface WebhookSecretRotation {
+  id: string;
+  merchantId: string;
+  secret: string;
+  previousSecretExpiresAt: string;
 }
 
 export interface WebhookDeliveryRecord {
@@ -504,6 +551,36 @@ export class WPayApi {
       this.http.request<AuthSession>("POST", "/v1/auth/login", input, {
         skipAuthRefresh: true,
       }),
+    requestPasswordReset: (input: RequestPasswordResetInput) =>
+      this.http.request<AccountActionAccepted>(
+        "POST",
+        "/v1/auth/password-reset/request",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    resetPassword: (input: ResetPasswordInput) =>
+      this.http.request<PasswordChanged>(
+        "POST",
+        "/v1/auth/password-reset/confirm",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    requestEmailVerification: (input: RequestEmailVerificationInput) =>
+      this.http.request<AccountActionAccepted>(
+        "POST",
+        "/v1/auth/email/verification/request",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    verifyEmail: (input: VerifyEmailInput) =>
+      this.http.request<{ verified: true }>(
+        "POST",
+        "/v1/auth/email/verification/confirm",
+        input,
+        { skipAuthRefresh: true },
+      ),
+    changePassword: (input: ChangePasswordInput) =>
+      this.http.request<PasswordChanged>("POST", "/v1/auth/password/change", input),
     csrf: () =>
       this.http.request<{ csrfToken: string }>("GET", "/v1/auth/csrf", undefined, {
         skipAuthRefresh: true,
@@ -525,7 +602,7 @@ export class WPayApi {
       this.http.request<AuthSession>("POST", "/v1/auth/wallet/verify", input, {
         skipAuthRefresh: true,
       }),
-    me: () => this.http.request<AuthSession["user"]>("GET", "/v1/auth/me"),
+    me: () => this.http.request<AuthPrincipal>("GET", "/v1/auth/me"),
   };
 
   merchants = {
@@ -536,6 +613,8 @@ export class WPayApi {
     list: (query: { status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<MerchantRecord>("/v1/merchants", query),
     get: (id: string) => this.http.request<MerchantRecord>("GET", `/v1/merchants/${id}`),
+    effectiveFee: (id: string) =>
+      this.http.request<EffectiveFeeRate>("GET", `/v1/merchants/${id}/fee`),
     update: (id: string, input: UpdateMerchantInput) =>
       this.http.request<MerchantRecord>("PATCH", `/v1/merchants/${id}`, input),
     approve: (id: string) =>
@@ -548,6 +627,8 @@ export class WPayApi {
         "POST",
         `/v1/merchants/${id}/suspend`,
       ),
+    registrationIntent: (id: string) =>
+      this.http.request<TransactionIntent>("POST", `/v1/merchants/${id}/registration-intent`),
     settlementIntent: (id: string, settlementAddress: string) =>
       this.http.request<TransactionIntent>("POST", `/v1/merchants/${id}/settlement-intent`, {
         settlementAddress,
@@ -576,8 +657,8 @@ export class WPayApi {
   };
 
   invoices = {
-    create: (input: CreateInvoiceInput) =>
-      this.http.request<InvoiceRecord>("POST", "/v1/invoices", input),
+    create: (input: CreateInvoiceInput, idempotencyKey?: string) =>
+      this.http.request<InvoiceRecord>("POST", "/v1/invoices", input, { idempotencyKey }),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<InvoiceRecord>("/v1/invoices", query),
     get: (id: string) => this.http.request<InvoiceRecord>("GET", `/v1/invoices/${id}`),
@@ -595,8 +676,10 @@ export class WPayApi {
   };
 
   paymentLinks = {
-    create: (input: CreatePaymentLinkInput) =>
-      this.http.request<PaymentLinkRecord>("POST", "/v1/payment-links", input),
+    create: (input: CreatePaymentLinkInput, idempotencyKey?: string) =>
+      this.http.request<PaymentLinkRecord>("POST", "/v1/payment-links", input, {
+        idempotencyKey,
+      }),
     list: (query: { merchantId?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<PaymentLinkRecord>("/v1/payment-links", query),
     get: (id: string) =>
@@ -616,8 +699,10 @@ export class WPayApi {
   };
 
   escrows = {
-    create: (input: CreateEscrowInput) =>
-      this.http.request<EscrowIntentResponse>("POST", "/v1/escrows", input),
+    create: (input: CreateEscrowInput, idempotencyKey?: string) =>
+      this.http.request<EscrowIntentResponse>("POST", "/v1/escrows", input, {
+        idempotencyKey,
+      }),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<EscrowRecord>("/v1/escrows", query),
     get: (id: string) => this.http.request<EscrowRecord>("GET", `/v1/escrows/${id}`),
@@ -632,8 +717,8 @@ export class WPayApi {
   };
 
   refunds = {
-    request: (input: RequestRefundInput) =>
-      this.http.request<RefundRecord>("POST", "/v1/refunds", input),
+    request: (input: RequestRefundInput, idempotencyKey?: string) =>
+      this.http.request<RefundRecord>("POST", "/v1/refunds", input, { idempotencyKey }),
     list: (query: { merchantId?: string; status?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<RefundRecord>("/v1/refunds", query),
     get: (id: string) => this.http.request<RefundRecord>("GET", `/v1/refunds/${id}`),
@@ -651,11 +736,12 @@ export class WPayApi {
   };
 
   subscriptions = {
-    createPlan: (input: CreatePlanInput) =>
+    createPlan: (input: CreatePlanInput, idempotencyKey?: string) =>
       this.http.request<SubscriptionPlanRecord & { transaction: TransactionIntent | null }>(
         "POST",
         "/v1/subscriptions/plans",
         input,
+        { idempotencyKey },
       ),
     listPlans: (
       merchantId: string,
@@ -665,11 +751,12 @@ export class WPayApi {
         merchantId,
         ...query,
       }),
-    subscribe: (input: SubscribeInput) =>
+    subscribe: (input: SubscribeInput, idempotencyKey?: string) =>
       this.http.request<{ subscription: SubscriptionRecord; transaction: TransactionIntent | null }>(
         "POST",
         "/v1/subscriptions",
         input,
+        { idempotencyKey },
       ),
     list: (query: { merchantId?: string; subscriber?: string; limit?: number; cursor?: string } = {}) =>
       this.http.requestPage<SubscriptionRecord>("/v1/subscriptions", query),
@@ -716,7 +803,7 @@ export class WPayApi {
      * Builds an unsigned treasury withdrawal intent. Requires ADMIN with a
      * linked Stellar wallet; the API never signs the transaction.
      */
-    withdrawIntent: (input: { token: string; to: string; amount: string }) =>
+    withdrawIntent: (input: TreasuryWithdrawInput) =>
       this.http.request<TransactionIntent>(
         "POST",
         "/v1/treasury/withdraw-intent",
@@ -769,11 +856,12 @@ export class WPayApi {
         `/v1/settlements/${encodeURIComponent(id)}`,
       ),
     /** OPERATOR or ADMIN. Entries must aggregate per merchant settlement address. */
-    createBatch: (input: SettlementBatchInput) =>
+    createBatch: (input: SettlementBatchInput, idempotencyKey?: string) =>
       this.http.request<SettlementBatchCreatedResponse>(
         "POST",
         "/v1/settlements/batches",
         input,
+        { idempotencyKey },
       ),
     /** Links an on-chain window id; returns 409 if already linked. */
     link: (id: string, windowId: string) =>
@@ -806,11 +894,18 @@ export class WPayApi {
   webhooks = {
     create: (input: CreateWebhookInput) =>
       this.http.request<WebhookRecord>("POST", "/v1/webhooks", input),
+    update: (id: string, input: UpdateWebhookInput) =>
+      this.http.request<WebhookRecord>("PATCH", `/v1/webhooks/${encodeURIComponent(id)}`, input),
+    rotateSecret: (id: string) =>
+      this.http.request<WebhookSecretRotation>(
+        "POST",
+        `/v1/webhooks/${encodeURIComponent(id)}/rotate-secret`,
+      ),
     list: (merchantId: string) =>
       this.http.requestPage<WebhookRecord>("/v1/webhooks", { merchantId }),
     remove: (id: string) => this.http.request<void>("DELETE", `/v1/webhooks/${id}`),
-    deliveries: (id: string) =>
-      this.http.requestPage<WebhookDeliveryRecord>("/v1/webhooks/%s/deliveries".replace("%s", id)),
+    deliveries: (id: string, query: { limit?: number; cursor?: string } = {}) =>
+      this.http.requestPage<WebhookDeliveryRecord>("/v1/webhooks/%s/deliveries".replace("%s", id), query),
     retry: (deliveryId: string) =>
       this.http.request<WebhookDeliveryRecord>(
         "POST",
@@ -855,6 +950,16 @@ export class WPayApi {
       /** ADMIN only. Builds an emergency unpause-all intent; requires a linked wallet. */
       unpause: () =>
         this.http.request<TransactionIntent>("POST", "/v1/admin/unpause"),
+      /** ADMIN only. Builds and audits an intent to change the FeeManager default rate. */
+      setDefaultFee: (feeBps: number) =>
+        this.http.request<TransactionIntent>("POST", "/v1/admin/fees/default-intent", { feeBps }),
+      /** ADMIN only. Builds and audits a merchant override intent; null clears the override. */
+      setMerchantFee: (merchantId: string, feeBps: number | null) =>
+        this.http.request<TransactionIntent>(
+          "POST",
+          `/v1/admin/fees/merchants/${encodeURIComponent(merchantId)}/intent`,
+          { feeBps },
+        ),
       /** OPERATOR or ADMIN. Paginated audit trail, filtered by action/entity. */
       auditLogs,
       /** OPERATOR or ADMIN. Checkpoints, unresolved failure count, and recent failures. */

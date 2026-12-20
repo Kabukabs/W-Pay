@@ -8,6 +8,7 @@ import {
   Logger,
   Module,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from "@nestjs/common";
 import { Indexer } from "@wpay/indexer/indexer";
@@ -22,6 +23,8 @@ import { WebhooksModule } from "./webhooks/webhooks.controller";
 import { WebhooksService } from "./webhooks/webhooks.service";
 import { SettlementAutomationService } from "./settlement.service";
 import { SettlementModule } from "./settlement.controller";
+import { RetentionService } from "./retention";
+import { expireInvoiceAndQueueWebhook } from "./invoice-expiry";
 
 function describeError(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -62,6 +65,7 @@ export class MaintenanceService {
     private readonly webhooks: WebhooksService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly settlement?: SettlementAutomationService,
+    @Optional() private readonly retention?: RetentionService,
   ) {}
 
   async run(): Promise<Record<string, unknown>> {
@@ -125,6 +129,22 @@ export class MaintenanceService {
       }
     }
 
+    let retention: Record<string, unknown> = { skipped: "retention_service_not_configured" };
+    let retentionError: string | null = null;
+    if (this.retention) {
+      try {
+        retention = { ...(await this.retention.run()) };
+        if (retention.ok === false) {
+          retentionError = "one or more retention steps failed";
+          this.logger.warn(retentionError);
+        }
+      } catch (error) {
+        retentionError = describeError(error);
+        retention = { error: retentionError };
+        this.logger.warn(`retention cleanup failed: ${retentionError}`);
+      }
+    }
+
     const indexerFailed = Number(indexer.failed ?? 0);
 
     return {
@@ -133,11 +153,13 @@ export class MaintenanceService {
         !("error" in indexer) &&
         indexerFailed === 0 &&
         settlementError === null &&
-        invoiceError === null,
+        invoiceError === null &&
+        retentionError === null,
       webhooks: { delivered, error: webhookError },
       invoices: { expired: expiredInvoices, error: invoiceError },
       indexer,
       settlement,
+      retention,
       durationMs: Date.now() - started,
     };
   }
@@ -148,44 +170,17 @@ export class MaintenanceService {
    * notification failure never fails the sweep or the maintenance pass.
    */
   private async expireInvoices(now: Date): Promise<number> {
-    const invoices = this.prisma.invoice as unknown as {
-      findMany?: (args: {
-        where: { status: "OPEN"; dueAt: { lt: Date } };
-        select: { id: true; merchantId: true; number: true; amount: true; dueAt: true };
-      }) => Promise<
-        Array<{
-          id: string;
-          merchantId: string;
-          number: string;
-          amount: bigint | string;
-          dueAt: Date;
-        }>
-      >;
-      updateMany: (args: {
-        where: Record<string, unknown>;
-        data: Record<string, unknown>;
-      }) => Promise<{ count: number }>;
-    };
-    if (typeof invoices.findMany !== "function") {
-      return (
-        await invoices.updateMany({
-          where: { status: "OPEN", dueAt: { lt: now } },
-          data: { status: "EXPIRED" },
-        })
-      ).count;
-    }
-    const candidates = await invoices.findMany({
+    const candidates = await this.prisma.invoice.findMany({
       where: { status: "OPEN", dueAt: { lt: now } },
       select: { id: true, merchantId: true, number: true, amount: true, dueAt: true },
     });
     let expired = 0;
     for (const invoice of candidates) {
-      const result = await invoices.updateMany({
-        where: { id: invoice.id, status: "OPEN", dueAt: { lt: now } },
-        data: { status: "EXPIRED" },
+      const didExpire = await expireInvoiceAndQueueWebhook(this.prisma, invoice, {
+        dueBefore: now,
       });
-      if (result.count === 0) continue;
-      expired += result.count;
+      if (!didExpire) continue;
+      expired += 1;
       await createNotification(this.prisma, {
         type: "invoice.expired",
         title: "Invoice expired",
@@ -214,7 +209,7 @@ export class MaintenanceController {
   @ApiRoute({
     summary: "Run scheduled maintenance",
     description:
-      "Authenticated by the CRON_SECRET bearer header rather than user auth. Drains webhooks, expires invoices, runs one indexer pass, and processes settlements; returns 502 with details when any step fails.",
+      "Authenticated by the CRON_SECRET bearer header rather than user auth. Drains webhooks, expires invoices, runs one indexer pass, processes settlements, and performs bounded retention cleanup; returns 502 with details when any step fails.",
     public: true,
     status: 200,
     response: { type: "object", additionalProperties: true },
@@ -255,6 +250,6 @@ export class MaintenanceController {
 @Module({
   imports: [WebhooksModule, SettlementModule],
   controllers: [MaintenanceController],
-  providers: [MaintenanceService],
+  providers: [MaintenanceService, RetentionService],
 })
 export class MaintenanceModule {}

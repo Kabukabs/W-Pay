@@ -22,7 +22,7 @@ const {
   xdr,
 } = apiRequire("@stellar/stellar-sdk");
 
-const { PAYMENT_ROUTER_ID, MERCHANT_REGISTRY_ID } = require("./constants.cjs");
+const { FEE_MANAGER_ID, MERCHANT_REGISTRY_ID, PAYMENT_ROUTER_ID } = require("./constants.cjs");
 
 const PORT = Number(process.env.STUB_RPC_PORT ?? 4200);
 const PASS_PHRASE = Networks.TESTNET;
@@ -129,7 +129,25 @@ function getLedgerEntries(params) {
   return { latestLedger, entries };
 }
 
-function simulationResult() {
+function simulationValueXdr(params) {
+  if (!params?.transaction) return xdr.ScVal.scvVoid().toXDR("base64");
+  try {
+    const transaction = TransactionBuilder.fromXDR(params.transaction, PASS_PHRASE);
+    const invocation = extractInvocation(transaction);
+    if (
+      invocation &&
+      invocation.contractId === FEE_MANAGER_ID &&
+      invocation.functionName === "fee_bps_for"
+    ) {
+      return nativeToScVal(Number(PAYMENT_FEE_BPS), { type: "u32" }).toXDR("base64");
+    }
+  } catch (error) {
+    log("ignoring undecodable simulation transaction", error.message);
+  }
+  return xdr.ScVal.scvVoid().toXDR("base64");
+}
+
+function simulationResult(params) {
   const sorobanData = new xdr.SorobanTransactionData({
     resources: new xdr.SorobanResources({
       footprint: new xdr.LedgerFootprint({ readOnly: [], readWrite: [] }),
@@ -144,7 +162,7 @@ function simulationResult() {
     latestLedger,
     transactionData: sorobanData.toXDR("base64"),
     minResourceFee: "100",
-    results: [{ auth: [], xdr: xdr.ScVal.scvVoid().toXDR("base64") }],
+    results: [{ auth: [], xdr: simulationValueXdr(params) }],
     events: [],
   };
 }
@@ -290,7 +308,7 @@ function dispatch(method, params) {
     case "getLedgerEntries":
       return getLedgerEntries(params);
     case "simulateTransaction":
-      return simulationResult();
+      return simulationResult(params);
     case "sendTransaction":
       return sendTransaction(params);
     case "getTransaction":

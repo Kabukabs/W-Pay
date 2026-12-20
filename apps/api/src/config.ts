@@ -56,6 +56,21 @@ export function assertProductionConfig(env: ServerEnv): void {
   if (/replace-with|changeme|change-me|your-jwt|example/i.test(env.JWT_SECRET)) {
     throw new Error("JWT_SECRET still contains a placeholder value");
   }
+  if (!env.WEBHOOK_SECRET_ENCRYPTION_KEY) {
+    throw new Error("WEBHOOK_SECRET_ENCRYPTION_KEY is required in production");
+  }
+  if (!env.AUTH_EMAIL_API_KEY || !env.AUTH_EMAIL_FROM) {
+    throw new Error("AUTH_EMAIL_API_KEY and AUTH_EMAIL_FROM are required in production");
+  }
+  if (
+    env.WEBHOOK_SECRET_PREVIOUS_ENCRYPTION_KEY &&
+    (!env.WEBHOOK_SECRET_PREVIOUS_KEY_VERSION ||
+      env.WEBHOOK_SECRET_PREVIOUS_KEY_VERSION === env.WEBHOOK_SECRET_KEY_VERSION)
+  ) {
+    throw new Error(
+      "WEBHOOK_SECRET_PREVIOUS_KEY_VERSION must identify a different previous key",
+    );
+  }
   if (!env.REDIS_URL && env.ALLOW_IN_MEMORY_RATE_LIMIT !== "1") {
     throw new Error(
       "REDIS_URL is required in production for shared rate limiting; set ALLOW_IN_MEMORY_RATE_LIMIT=1 only for a deliberate single-replica deployment",

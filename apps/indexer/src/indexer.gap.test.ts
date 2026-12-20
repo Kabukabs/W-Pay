@@ -113,11 +113,22 @@ describe("Indexer retention-clamped history gaps (#123)", () => {
           _max: { ledger: null },
         }),
       },
+      indexedEventArchive: {
+        groupBy: vi.fn().mockResolvedValue([]),
+        aggregate: vi.fn().mockResolvedValue({
+          _count: { _all: 0 },
+          _min: { ledger: null },
+          _max: { ledger: null },
+        }),
+      },
       indexerFailure: {
         findMany: vi.fn().mockResolvedValue([]),
         aggregate: vi.fn().mockResolvedValue({ _max: { attempts: 0 } }),
       },
-      payment: { count: vi.fn().mockResolvedValue(0) },
+      payment: {
+        count: vi.fn().mockResolvedValue(0),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
       invoice: { count: vi.fn().mockResolvedValue(0) },
       settlementWindow: { count: vi.fn().mockResolvedValue(0) },
     } as unknown as PrismaClient;

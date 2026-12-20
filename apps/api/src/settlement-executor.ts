@@ -1,5 +1,5 @@
 import type { xdr } from "@stellar/stellar-sdk";
-import { calls, scv, type WalletSigner } from "@wpay/sdk";
+import { calls, scv, SorobanSimulationError, type WalletSigner } from "@wpay/sdk";
 import type { SorobanService } from "./soroban.service";
 import { txWaitMs } from "./tx-wait";
 
@@ -42,7 +42,15 @@ export class SettlementExecutionError extends Error {
   }
 }
 
+export class SettlementWindowNotFoundError extends SettlementExecutionError {
+  constructor(windowId: bigint) {
+    super(`on-chain settlement window ${windowId} was not found`, false);
+    this.name = "SettlementWindowNotFoundError";
+  }
+}
+
 interface RawWindow {
+  id?: unknown;
   token?: unknown;
   period_start?: unknown;
   period_end?: unknown;
@@ -136,9 +144,67 @@ export function parseOnChainEntries(value: unknown): OnChainEntry[] | null {
 export interface OnChainWindow {
   windowId: bigint;
   token: string | null;
+  periodStartSecs: bigint | null;
+  periodEndSecs: bigint | null;
   status: OnChainSettlementStatus | null;
   executed: boolean;
   entries: OnChainEntry[];
+}
+
+function toUnsignedInteger(value: unknown): bigint | null {
+  if (typeof value === "bigint") return value >= 0n ? value : null;
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === "string" && /^\d+$/.test(value)) return BigInt(value);
+  return null;
+}
+
+export async function readSettlementWindow(
+  soroban: SorobanService,
+  windowId: bigint,
+  source: string,
+): Promise<OnChainWindow> {
+  let raw: RawWindow;
+  try {
+    raw = await soroban.gateway.read<RawWindow>({
+      contract: "settlementManager",
+      method: "get_window",
+      args: [scv.u64(windowId)],
+      source,
+    });
+  } catch (error) {
+    if (
+      error instanceof SorobanSimulationError &&
+      /Error\(Contract,\s*#4\)/.test(error.simulationError)
+    ) {
+      throw new SettlementWindowNotFoundError(windowId);
+    }
+    throw error;
+  }
+  if (!raw || typeof raw !== "object") {
+    throw new SettlementExecutionError(`window ${windowId} returned no state`, false);
+  }
+  if (parseWindowId(raw.id) !== windowId) {
+    throw new SettlementExecutionError(
+      `window ${windowId} returned mismatched on-chain state`,
+      false,
+    );
+  }
+  const entries = parseOnChainEntries(raw.entries);
+  if (entries === null) {
+    throw new SettlementExecutionError(
+      `window ${windowId} entries could not be decoded; operator review required`,
+      false,
+    );
+  }
+  return {
+    windowId,
+    token: typeof raw.token === "string" ? raw.token : null,
+    periodStartSecs: toUnsignedInteger(raw.period_start),
+    periodEndSecs: toUnsignedInteger(raw.period_end),
+    status: normalizeSettlementStatus(raw.status),
+    executed: raw.executed_at !== null && raw.executed_at !== undefined,
+    entries,
+  };
 }
 
 /**
@@ -324,29 +390,7 @@ export class SorobanSettlementExecutor implements SettlementExecutor {
   private async readWindow(windowId: bigint): Promise<OnChainWindow> {
     const signer = this.signer;
     if (!signer) throw new SettlementExecutionError("operator signer is not configured", false);
-    const raw = await this.soroban.gateway.read<RawWindow>({
-      contract: "settlementManager",
-      method: "get_window",
-      args: [scv.u64(windowId)],
-      source: signer.publicKey,
-    });
-    if (!raw || typeof raw !== "object") {
-      throw new SettlementExecutionError(`window ${windowId} returned no state`, false);
-    }
-    const entries = parseOnChainEntries(raw.entries);
-    if (entries === null) {
-      throw new SettlementExecutionError(
-        `window ${windowId} entries could not be decoded; operator review required`,
-        false,
-      );
-    }
-    return {
-      windowId,
-      token: typeof raw.token === "string" ? raw.token : null,
-      status: normalizeSettlementStatus(raw.status),
-      executed: raw.executed_at !== null && raw.executed_at !== undefined,
-      entries,
-    };
+    return readSettlementWindow(this.soroban, windowId, signer.publicKey);
   }
 
   private async runCall(

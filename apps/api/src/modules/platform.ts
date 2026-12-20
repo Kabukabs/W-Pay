@@ -6,6 +6,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Headers,
   Injectable,
   Module,
   NotFoundException,
@@ -13,15 +14,30 @@ import {
   Post,
   Query,
   Res,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { ApiTags } from "@nestjs/swagger";
+import { timingSafeEqual } from "node:crypto";
 import type { Response } from "express";
 import { z } from "zod";
 import {
+  AuditLogListQuerySchema,
+  CreateApiKeySchema,
+  DEFAULT_API_KEY_SCOPES,
+  MerchantListQuerySchema,
+  NotificationListQuerySchema,
+  ResourceIdSchema,
   I128_MAX,
-  PositiveAmountSchema,
+  SettlementBatchSchema,
+  SettlementListQuerySchema,
+  SettlementLinkInputSchema,
   SETTLEMENT_MAX_ENTRIES,
   SETTLEMENT_MAX_PERIOD_SECS,
+  TreasuryWithdrawSchema,
+  type CreateApiKeyInput,
+  type SettlementBatchInput,
+  type SettlementLinkInput,
+  type TreasuryWithdrawInput,
   type TransactionIntent,
   type UserRole,
 } from "@wpay/types";
@@ -32,6 +48,12 @@ import type { ContractName } from "@wpay/config";
 import { Indexer } from "@wpay/indexer/indexer";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
+import {
+  readSettlementWindow,
+  SettlementExecutionError,
+  SettlementWindowNotFoundError,
+  type OnChainWindow,
+} from "../settlement-executor";
 import { AuditService } from "../audit.service";
 import { probeRedis } from "../rate-limit.store";
 import { formatHttpMetrics } from "../http-metrics";
@@ -44,15 +66,40 @@ import {
   ZodPipe,
   generateApiKey,
   pageCursor,
+  requireStellarAddress,
   requireMerchantAccess,
   type AuthUser,
 } from "../common";
 import { Inject } from "@nestjs/common";
 import { ApiRoute } from "../openapi";
+import { runIdempotent } from "../idempotency";
 
 /* ------------------------------------------------------------------ */
 /* Health + metrics                                                    */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Build version reported by /health. Injected at build or startup (APP_VERSION,
+ * then GIT_SHA), falling back to the package version npm/pnpm sets.
+ */
+function buildVersion(): string {
+  return process.env.APP_VERSION || process.env.GIT_SHA || process.env.npm_package_version || "unknown";
+}
+
+/**
+ * Metrics expose business counters, so they are gated. With METRICS_TOKEN set a
+ * matching bearer token is required. Without it they stay open outside
+ * production, and in production only when METRICS_PUBLIC=1 opts in.
+ */
+function metricsAllowed(authorization: string | undefined): boolean {
+  const token = process.env.METRICS_TOKEN;
+  if (token) {
+    const given = Buffer.from(authorization?.replace(/^Bearer\s+/i, "") ?? "");
+    const expected = Buffer.from(token);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  }
+  return process.env.NODE_ENV !== "production" || process.env.METRICS_PUBLIC === "1";
+}
 
 @ApiTags("health")
 @Controller("health")
@@ -88,7 +135,7 @@ export class HealthController {
       status:
         database === "up" && soroban !== "down" && redis !== "down" ? "ok" : "degraded",
       uptimeSeconds: Math.floor((Date.now() - this.startedAt) / 1000),
-      version: "0.1.0",
+      version: buildVersion(),
       database,
       soroban,
       redis,
@@ -186,10 +233,16 @@ export class HealthController {
   }
 
   /** Minimal Prometheus exposition; the full stack scrapes this endpoint. */
-  @ApiRoute({"summary":"Prometheus metrics exposition","description":"Plain-text Prometheus metrics for the API, database and indexer.","public":true,"status":200,"response":{"type":"string"},"responseDescription":"Prometheus text exposition format"})
+  @ApiRoute({"summary":"Prometheus metrics exposition","description":"Plain-text Prometheus metrics for the API, database and indexer.","public":true,"status":200,"response":{"type":"string"},"responseDescription":"Prometheus text exposition format","errors":[403]})
   @Public()
   @Get("/metrics")
-  async metrics(@Res() response: Response): Promise<void> {
+  async metrics(
+    @Res() response: Response,
+    @Headers("authorization") authorization?: string,
+  ): Promise<void> {
+    if (!metricsAllowed(authorization)) {
+      throw new ForbiddenException("metrics are restricted");
+    }
     let databaseUp = 1;
     let payments = 0;
     let invoices = 0;
@@ -354,8 +407,10 @@ export class AnalyticsController {
 
   @ApiRoute({"summary":"Get 30-day analytics overview","query":[{"name":"merchantId","required":true,"description":"Merchant identifier"}],"status":200,"response":"AnalyticsOverview","errors":[400,404]})
   @Get("overview")
-  overview(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId: string) {
-    if (!merchantId) throw new BadRequestException("merchantId is required");
+  overview(
+    @CurrentUser() user: AuthUser,
+    @Query("merchantId", new ZodPipe(ResourceIdSchema)) merchantId: string,
+  ) {
     return this.analytics.overview(user, merchantId);
   }
 }
@@ -404,91 +459,99 @@ export class PlatformService {
 
   async createSettlementBatch(
     user: AuthUser,
-    input: {
-      token: string;
-      periodStart: string;
-      periodEnd: string;
-      entries: { payee: string; amount: string; merchantId?: string }[];
-    },
+    input: SettlementBatchInput,
+    idempotencyKey?: string,
   ) {
-    if (!user.stellarAddress) {
-      throw new BadRequestException("an operator wallet address is required to open a settlement window");
-    }
-    const periodStart = new Date(input.periodStart);
-    const periodEnd = new Date(input.periodEnd);
-    const periodStartSecs = Math.floor(periodStart.getTime() / 1000);
-    const periodEndSecs = Math.floor(periodEnd.getTime() / 1000);
-    if (!(periodStartSecs < periodEndSecs)) {
-      throw new BadRequestException("periodStart must be before periodEnd");
-    }
-    if (periodStartSecs > Math.floor(Date.now() / 1000)) {
-      throw new BadRequestException("periodStart must not be in the future");
-    }
-    if (periodEndSecs - periodStartSecs > SETTLEMENT_MAX_PERIOD_SECS) {
-      throw new BadRequestException(
-        `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
-      );
-    }
-    if (input.entries.length === 0 || input.entries.length > SETTLEMENT_MAX_ENTRIES) {
-      throw new BadRequestException(
-        `a settlement batch needs between 1 and ${SETTLEMENT_MAX_ENTRIES} entries`,
-      );
-    }
-    const payees = new Set<string>();
-    let total = 0n;
-    const entries: { payee: string; amount: bigint; merchantId: string | null }[] = [];
-    for (const entry of input.entries) {
-      if (payees.has(entry.payee)) {
-        throw new BadRequestException(`duplicate payee ${entry.payee} in settlement batch`);
-      }
-      payees.add(entry.payee);
-      const amount = BigInt(entry.amount);
-      if (amount <= 0n) throw new BadRequestException("settlement amounts must be positive");
-      if (entry.merchantId) {
-        const merchant = await this.prisma.merchant.findUnique({ where: { id: entry.merchantId } });
-        if (!merchant) throw new NotFoundException("merchant not found");
-        if (merchant.settlementAddress !== entry.payee) {
-          throw new BadRequestException("entry payee must match the merchant settlement address");
+    return runIdempotent(this.prisma, {
+      scope: `settlement_batch.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        if (!user.stellarAddress) {
+          throw new BadRequestException("an operator wallet address is required to open a settlement window");
         }
-      }
-      total += amount;
-      if (total > I128_MAX) {
-        throw new BadRequestException("settlement total exceeds i128 range");
-      }
-      entries.push({ payee: entry.payee, amount, merchantId: entry.merchantId ?? null });
-    }
+        const periodStart = new Date(input.periodStart);
+        const periodEnd = new Date(input.periodEnd);
+        const periodStartSecs = Math.floor(periodStart.getTime() / 1000);
+        const periodEndSecs = Math.floor(periodEnd.getTime() / 1000);
+        if (!(periodStartSecs < periodEndSecs)) {
+          throw new BadRequestException("periodStart must be before periodEnd");
+        }
+        if (periodStartSecs > Math.floor(Date.now() / 1000)) {
+          throw new BadRequestException("periodStart must not be in the future");
+        }
+        if (periodEndSecs - periodStartSecs > SETTLEMENT_MAX_PERIOD_SECS) {
+          throw new BadRequestException(
+            `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
+          );
+        }
+        if (input.entries.length === 0 || input.entries.length > SETTLEMENT_MAX_ENTRIES) {
+          throw new BadRequestException(
+            `a settlement batch needs between 1 and ${SETTLEMENT_MAX_ENTRIES} entries`,
+          );
+        }
+        const payees = new Set<string>();
+        let total = 0n;
+        const entries: { payee: string; amount: bigint; merchantId: string | null }[] = [];
+        for (const entry of input.entries) {
+          if (payees.has(entry.payee)) {
+            throw new BadRequestException(`duplicate payee ${entry.payee} in settlement batch`);
+          }
+          payees.add(entry.payee);
+          const amount = BigInt(entry.amount);
+          if (amount <= 0n) throw new BadRequestException("settlement amounts must be positive");
+          if (entry.merchantId) {
+            const merchant = await this.prisma.merchant.findUnique({ where: { id: entry.merchantId } });
+            if (!merchant) throw new NotFoundException("merchant not found");
+            if (merchant.settlementAddress !== entry.payee) {
+              throw new BadRequestException("entry payee must match the merchant settlement address");
+            }
+          }
+          total += amount;
+          if (total > I128_MAX) {
+            throw new BadRequestException("settlement total exceeds i128 range");
+          }
+          entries.push({ payee: entry.payee, amount, merchantId: entry.merchantId ?? null });
+        }
 
-    let window;
-    try {
-      window = await this.prisma.settlementWindow.create({
-        data: {
+        // Build the intent before inserting any rows. The window is PENDING until
+        // the operator submits it and the indexer observes settlement.opened.
+        const intent = await this.soroban.openSettlementWindowIntent({
+          operator: user.stellarAddress,
           token: input.token,
-          periodStart,
-          periodEnd,
-          total,
-          entries: { create: entries },
-        },
-        include: { entries: true },
-      });
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        throw new ConflictException("a settlement batch already exists for this token and period");
-      }
-      throw error;
-    }
+          periodStart: periodStartSecs,
+          periodEnd: periodEndSecs,
+        });
+        if (!intent) throw new ServiceUnavailableException("unable to build settlement window intent");
 
-    const intent = await this.soroban.openSettlementWindowIntent({
-      operator: user.stellarAddress,
-      token: input.token,
-      periodStart: Math.floor(periodStart.getTime() / 1000),
-      periodEnd: Math.floor(periodEnd.getTime() / 1000),
+        let window;
+        try {
+          window = await this.prisma.settlementWindow.create({
+            data: {
+              token: input.token,
+              periodStart,
+              periodEnd,
+              status: "PENDING",
+              total,
+              entries: { create: entries },
+            },
+            include: { entries: true },
+          });
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+            throw new ConflictException("a settlement batch already exists for this token and period");
+          }
+          throw error;
+        }
+
+        await this.audit.record(user, "settlement.batch.create", "SettlementWindow", window.id, {
+          token: input.token,
+          total: total.toString(),
+          entries: entries.length,
+        });
+        return { window: settlementWindowRecord(window), intent };
+      },
     });
-    await this.audit.record(user, "settlement.batch.create", "SettlementWindow", window.id, {
-      token: input.token,
-      total: total.toString(),
-      entries: entries.length,
-    });
-    return { window: settlementWindowRecord(window), intent };
   }
 
   async getSettlementBatch(id: string) {
@@ -508,13 +571,28 @@ export class PlatformService {
       throw new ConflictException("settlement batch is already linked on chain");
     }
     const onChain = BigInt(windowId);
+    const onChainWindow = await this.readSettlementBatchWindow(user, row, onChain);
+    if (onChainWindow.status !== "OPEN") {
+      throw new ConflictException("only an open on-chain settlement window can be linked");
+    }
+    if (onChainWindow.entries.length !== 0) {
+      throw new ConflictException("only an empty on-chain settlement window can be linked");
+    }
     const clash = await this.prisma.settlementWindow.findUnique({ where: { windowIdOnChain: onChain } });
     if (clash) throw new ConflictException("that on-chain window is already linked");
-    const updated = await this.prisma.settlementWindow.update({
-      where: { id },
-      data: { windowIdOnChain: onChain },
-      include: { entries: true },
-    });
+    let updated: Prisma.SettlementWindowGetPayload<{ include: { entries: true } }>;
+    try {
+      updated = await this.prisma.settlementWindow.update({
+        where: { id },
+        data: { windowIdOnChain: onChain, status: "OPEN" },
+        include: { entries: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        throw new ConflictException("that on-chain window is already linked");
+      }
+      throw error;
+    }
     await this.audit.record(user, "settlement.batch.link", "SettlementWindow", id, { windowId });
     return settlementWindowRecord(updated);
   }
@@ -528,42 +606,70 @@ export class PlatformService {
     if (!row) throw new NotFoundException("settlement batch not found");
     if (row.status !== "OPEN") throw new ConflictException("settlement batch is not open");
     if (row.windowIdOnChain === null) {
-      const intent = await this.soroban.openSettlementWindowIntent({
-        operator: user.stellarAddress,
-        token: row.token,
-        periodStart: Math.floor(row.periodStart.getTime() / 1000),
-        periodEnd: Math.floor(row.periodEnd.getTime() / 1000),
-      });
-      return { windowIdOnChain: null, intents: intent ? [intent] : [] };
+      throw new ConflictException("settlement batch must be linked before entry intents can be built");
     }
+    const onChain = await this.readSettlementBatchWindow(user, row, row.windowIdOnChain);
+
+    const expected = new Map(row.entries.map((entry) => [entry.payee, entry.amount]));
+    const onChainEntries = new Map<string, bigint>();
+    for (const entry of onChain.entries) {
+      if (onChainEntries.has(entry.payee)) {
+        throw new ConflictException("on-chain settlement window contains duplicate payees");
+      }
+      if (expected.get(entry.payee) !== entry.amount) {
+        throw new ConflictException("on-chain settlement entries do not match the batch");
+      }
+      onChainEntries.set(entry.payee, entry.amount);
+    }
+    if (onChain.status === "CLOSED" && onChainEntries.size === expected.size) {
+      return { windowIdOnChain: row.windowIdOnChain.toString(), intents: [] };
+    }
+    if (onChain.status !== "OPEN") {
+      throw new ConflictException("on-chain settlement window is not open");
+    }
+
+    const missingEntries = row.entries.filter((entry) => !onChainEntries.has(entry.payee));
     const intents: TransactionIntent[] = [];
-    for (const entry of row.entries.sort((a, b) => a.payee.localeCompare(b.payee))) {
+    for (const entry of missingEntries.sort((a, b) => a.payee.localeCompare(b.payee))) {
       const intent = await this.soroban.addSettlementEntryIntent({
         operator: user.stellarAddress,
         windowId: row.windowIdOnChain,
         payee: entry.payee,
         amount: entry.amount,
       });
-      if (intent) intents.push(intent);
+      if (!intent) throw new ServiceUnavailableException("unable to build settlement entry intent");
+      intents.push(intent);
     }
-    const close = await this.soroban.closeSettlementWindowIntent(
-      user.stellarAddress,
-      row.windowIdOnChain,
-    );
-    if (close) intents.push(close);
+    if (missingEntries.length === 0) {
+      const close = await this.soroban.closeSettlementWindowIntent(
+        user.stellarAddress,
+        row.windowIdOnChain,
+      );
+      if (!close) throw new ServiceUnavailableException("unable to build settlement close intent");
+      intents.push(close);
+    }
     return { windowIdOnChain: row.windowIdOnChain.toString(), intents };
   }
 
   async executeSettlementIntent(user: AuthUser, id: string) {
     if (!user.stellarAddress) throw new BadRequestException("operator wallet address is required");
-    const row = await this.prisma.settlementWindow.findUnique({ where: { id } });
+    const row = await this.prisma.settlementWindow.findUnique({
+      where: { id },
+      include: { entries: true },
+    });
     if (!row) throw new NotFoundException("settlement batch not found");
     if (row.windowIdOnChain === null) throw new ConflictException("settlement batch is not linked");
     if (row.status !== "CLOSED") throw new ConflictException("settlement batch is not closed");
+    const onChain = await this.readSettlementBatchWindow(user, row, row.windowIdOnChain);
+    this.assertSettlementEntriesMatch(row.entries, onChain.entries);
+    if (onChain.status !== "CLOSED") {
+      throw new ConflictException("on-chain settlement batch is not closed");
+    }
     const intent = await this.soroban.executeSettlementWindowIntent(
       user.stellarAddress,
       row.windowIdOnChain,
     );
+    if (!intent) throw new ServiceUnavailableException("unable to build settlement execute intent");
     await this.audit.record(user, "settlement.batch.execute", "SettlementWindow", id, {
       windowId: row.windowIdOnChain.toString(),
     });
@@ -572,18 +678,76 @@ export class PlatformService {
 
   async cancelSettlementIntent(user: AuthUser, id: string) {
     if (!user.stellarAddress) throw new BadRequestException("admin wallet address is required");
-    const row = await this.prisma.settlementWindow.findUnique({ where: { id } });
+    const row = await this.prisma.settlementWindow.findUnique({
+      where: { id },
+      include: { entries: true },
+    });
     if (!row) throw new NotFoundException("settlement batch not found");
     if (row.windowIdOnChain === null) throw new ConflictException("settlement batch is not linked");
-    if (row.status === "EXECUTED") throw new ConflictException("executed batches cannot be cancelled");
+    if (row.status === "EXECUTED" || row.status === "CANCELLED") {
+      throw new ConflictException("terminal settlement batches cannot be cancelled");
+    }
+    const onChain = await this.readSettlementBatchWindow(user, row, row.windowIdOnChain);
+    if (onChain.status !== "OPEN" && onChain.status !== "CLOSED") {
+      throw new ConflictException("on-chain settlement batch cannot be cancelled");
+    }
     const intent = await this.soroban.cancelSettlementWindowIntent(
       user.stellarAddress,
       row.windowIdOnChain,
     );
+    if (!intent) throw new ServiceUnavailableException("unable to build settlement cancel intent");
     await this.audit.record(user, "settlement.batch.cancel", "SettlementWindow", id, {
       windowId: row.windowIdOnChain.toString(),
     });
     return { intent };
+  }
+
+  private async readSettlementBatchWindow(
+    user: AuthUser,
+    row: { token: string; periodStart: Date; periodEnd: Date },
+    windowId: bigint,
+  ) {
+    const source = requireStellarAddress(user);
+    if (!this.soroban.has("settlementManager")) {
+      throw new ServiceUnavailableException("settlement manager contract is not configured");
+    }
+    let onChain: OnChainWindow;
+    try {
+      onChain = await readSettlementWindow(this.soroban, windowId, source);
+    } catch (error) {
+      if (error instanceof SettlementWindowNotFoundError) {
+        throw new NotFoundException("on-chain settlement window not found");
+      }
+      if (error instanceof SettlementExecutionError) {
+        throw new ConflictException("on-chain settlement window state could not be verified");
+      }
+      throw error;
+    }
+    if (
+      onChain.token !== row.token ||
+      onChain.periodStartSecs !== BigInt(Math.floor(row.periodStart.getTime() / 1000)) ||
+      onChain.periodEndSecs !== BigInt(Math.floor(row.periodEnd.getTime() / 1000))
+    ) {
+      throw new ConflictException("on-chain settlement window does not match the batch");
+    }
+    return onChain;
+  }
+
+  private assertSettlementEntriesMatch(
+    expected: { payee: string; amount: bigint }[],
+    actual: { payee: string; amount: bigint }[],
+  ): void {
+    if (expected.length !== actual.length) {
+      throw new ConflictException("on-chain settlement entries do not match the batch");
+    }
+    const byPayee = new Map(expected.map((entry) => [entry.payee, entry.amount]));
+    if (
+      byPayee.size !== expected.length ||
+      new Set(actual.map((entry) => entry.payee)).size !== actual.length ||
+      actual.some((entry) => byPayee.get(entry.payee) !== entry.amount)
+    ) {
+      throw new ConflictException("on-chain settlement entries do not match the batch");
+    }
   }
 
   async treasuryOverview(user: AuthUser, merchantId?: string) {
@@ -638,7 +802,7 @@ export class PlatformService {
     return intent;
   }
 
-  async createApiKey(user: AuthUser, body: { name: string; merchantId?: string }) {
+  async createApiKey(user: AuthUser, body: CreateApiKeyInput) {
     if (body.merchantId) {
       const merchant = await this.prisma.merchant.findUnique({ where: { id: body.merchantId } });
       if (!merchant) throw new NotFoundException("merchant not found");
@@ -649,6 +813,7 @@ export class PlatformService {
       throw new ForbiddenException("merchantId is required for non-staff API keys");
     }
     const generated = generateApiKey();
+    const scopes = body.scopes ?? [...DEFAULT_API_KEY_SCOPES];
     const row = await this.prisma.apiKey.create({
       data: {
         userId: user.id,
@@ -656,14 +821,19 @@ export class PlatformService {
         name: body.name,
         prefix: generated.prefix,
         keyHash: generated.hash,
+        scopes,
       },
     });
-    await this.audit.record(user, "api_key.created", "ApiKey", row.id, { name: body.name });
+    await this.audit.record(user, "api_key.created", "ApiKey", row.id, {
+      name: body.name,
+      scopes,
+    });
     return {
       id: row.id,
       name: row.name,
       prefix: row.prefix,
       merchantId: row.merchantId,
+      scopes: row.scopes,
       createdAt: row.createdAt.toISOString(),
       lastUsedAt: null,
       revokedAt: null,
@@ -682,6 +852,7 @@ export class PlatformService {
         name: row.name,
         prefix: row.prefix,
         merchantId: row.merchantId,
+        scopes: row.scopes,
         createdAt: row.createdAt.toISOString(),
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         revokedAt: row.revokedAt?.toISOString() ?? null,
@@ -694,7 +865,7 @@ export class PlatformService {
     const row = await this.prisma.apiKey.findFirst({ where: { id, userId: user.id } });
     if (!row) throw new NotFoundException("api key not found");
     await this.prisma.apiKey.update({ where: { id }, data: { revokedAt: new Date() } });
-    await this.audit.record(user, "api_key.revoked", "ApiKey", id, {});
+    await this.audit.record(user, "api_key.revoked", "ApiKey", id, { scopes: row.scopes });
   }
 
   private async notificationMerchantScope(
@@ -792,40 +963,53 @@ export class PlatformService {
     await this.audit.record(user, "emergency.unpause_all", "EmergencyPause", null, {});
     return intent;
   }
-}
 
-/**
- * Emergency actions are signed by the caller's wallet, so an account without a
- * linked Stellar address cannot invoke them. Building the call with an empty
- * address used to surface as an opaque 500 from the SDK; fail with a clear 400.
- */
-function requireStellarAddress(user: AuthUser): string {
-  if (!user.stellarAddress) {
-    throw new BadRequestException("a linked Stellar address is required for this action");
+  async setDefaultFeeIntent(user: AuthUser, feeBps: number): Promise<TransactionIntent> {
+    const caller = requireStellarAddress(user);
+    const intent = await this.soroban.setDefaultFeeIntent(caller, feeBps);
+    if (!intent) throw new ServiceUnavailableException("FeeManager is not configured");
+    await this.audit.record(user, "fee.default.intent_created", "FeeManager", null, { feeBps });
+    return intent;
   }
-  return user.stellarAddress;
+
+  async setMerchantFeeIntent(
+    user: AuthUser,
+    merchantId: string,
+    feeBps: number | null,
+  ): Promise<TransactionIntent> {
+    const merchant = await this.prisma.merchant.findUnique({ where: { id: merchantId } });
+    if (!merchant) throw new NotFoundException("merchant not found");
+    const caller = requireStellarAddress(user);
+    const intent = await this.soroban.setMerchantFeeIntent(
+      caller,
+      merchant.ownerAddress,
+      feeBps,
+    );
+    if (!intent) throw new ServiceUnavailableException("FeeManager is not configured");
+    await this.audit.record(user, "fee.merchant.intent_created", "Merchant", merchantId, {
+      feeBps,
+    });
+    return intent;
+  }
 }
 
-const WithdrawSchema = z.object({
-  token: z.string().min(1),
-  to: z.string().min(1),
-  amount: z.string().regex(/^\d+$/),
+const ApiKeySchema = CreateApiKeySchema.extend({
+  merchantId: ResourceIdSchema.optional(),
 });
 
-const ApiKeySchema = z.object({
-  name: z.string().min(1).max(60),
-  merchantId: z.string().optional(),
-});
+const MerchantScopeQuerySchema = z.object({
+  merchantId: ResourceIdSchema.optional(),
+}).strict();
 
 @ApiTags("treasury")
 @Controller("treasury")
 export class TreasuryController {
   constructor(private readonly platform: PlatformService) {}
 
-  @ApiRoute({"summary":"Get treasury overview","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":200,"response":"TreasuryOverview","errors":[404]})
+  @ApiRoute({"summary":"Get treasury overview","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":200,"response":"TreasuryOverview","errors":[400,404]})
   @Get("overview")
-  overview(@CurrentUser() user: AuthUser, @Query("merchantId") merchantId?: string) {
-    return this.platform.treasuryOverview(user, merchantId);
+  overview(@CurrentUser() user: AuthUser, @Query(new ZodPipe(MerchantScopeQuerySchema)) query: z.infer<typeof MerchantScopeQuerySchema>) {
+    return this.platform.treasuryOverview(user, query.merchantId);
   }
 
   @ApiRoute({"summary":"Build an admin treasury withdrawal intent","roles":["ADMIN"],"body":"WithdrawInput","status":201,"response":"TransactionIntent","errors":[400,404,503]})
@@ -833,7 +1017,7 @@ export class TreasuryController {
   @Post("withdraw-intent")
   withdraw(
     @CurrentUser() user: AuthUser,
-    @Body(new ZodPipe(WithdrawSchema)) body: { token: string; to: string; amount: string },
+    @Body(new ZodPipe(TreasuryWithdrawSchema)) body: TreasuryWithdrawInput,
   ) {
     return this.platform.withdrawIntent(user, body);
   }
@@ -871,47 +1055,29 @@ function settlementWindowRecord(row: {
   };
 }
 
-const SettlementBatchSchema = z.object({
-  token: z.string().regex(/^C[A-Z2-7]{55}$/),
-  periodStart: z.string().datetime(),
-  periodEnd: z.string().datetime(),
-  entries: z
-    .array(
-      z.object({
-        payee: z.string().regex(/^G[A-Z2-7]{55}$/),
-        amount: PositiveAmountSchema,
-        merchantId: z.string().optional(),
-      }),
-    )
-    .min(1)
-    .max(SETTLEMENT_MAX_ENTRIES),
-});
-
-const SettlementLinkSchema = z.object({ windowId: z.string().regex(/^[1-9][0-9]*$/) });
-
 @ApiTags("settlements")
 @Controller("settlements")
 export class SettlementsController {
   constructor(private readonly platform: PlatformService) {}
 
-  @ApiRoute({"summary":"List settlement batches","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"SettlementWindowPage"})
+  @ApiRoute({"summary":"List settlement batches","query":[{"name":"merchantId","description":"Merchant filter"},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"SettlementWindowPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(SettlementListQuerySchema)) query: z.infer<typeof SettlementListQuerySchema>,
   ) {
-    return this.platform.settlements(user, {
-      merchantId: query.merchantId,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.platform.settlements(user, query);
   }
 
-  @ApiRoute({"summary":"Create a settlement batch","roles":["OPERATOR"],"body":"SettlementBatchInput","status":201,"response":"SettlementBatchCreatedResponse","errors":[400,404,409,503]})
+  @ApiRoute({"summary":"Create a settlement batch","description":"Prepares a PENDING settlement batch and returns the transaction that opens it on chain.","roles":["OPERATOR"],"body":"SettlementBatchInput","status":201,"response":"SettlementBatchCreatedResponse","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post("batches")
-  createBatch(@CurrentUser() user: AuthUser, @Body(new ZodPipe(SettlementBatchSchema)) body: z.infer<typeof SettlementBatchSchema>) {
-    return this.platform.createSettlementBatch(user, body);
+  createBatch(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodPipe(SettlementBatchSchema)) body: SettlementBatchInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
+  ) {
+    return this.platform.createSettlementBatch(user, body, idempotencyKey);
   }
 
   @ApiRoute({"summary":"Get a settlement batch","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"SettlementWindow","errors":[404]})
@@ -922,18 +1088,18 @@ export class SettlementsController {
     return this.platform.getSettlementBatch(id);
   }
 
-  @ApiRoute({"summary":"Link an on-chain settlement window id","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"body":"SettlementLinkInput","status":201,"response":"SettlementWindow","errors":[404,409]})
+  @ApiRoute({"summary":"Link an on-chain settlement window id","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"body":"SettlementLinkInput","status":201,"response":"SettlementWindow","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/link")
   link(
     @CurrentUser() user: AuthUser,
     @Param("id") id: string,
-    @Body(new ZodPipe(SettlementLinkSchema)) body: { windowId: string },
+    @Body(new ZodPipe(SettlementLinkInputSchema)) body: SettlementLinkInput,
   ) {
     return this.platform.linkSettlementWindow(user, id, body.windowId);
   }
 
-  @ApiRoute({"summary":"Build settlement window transactions","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentsResponse","errors":[404,409,503]})
+  @ApiRoute({"summary":"Build settlement window transactions","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"SettlementIntentsResponse","errors":[400,404,409,503]})
   @Roles("OPERATOR" as UserRole)
   @Post(":id/intents")
   intents(@CurrentUser() user: AuthUser, @Param("id") id: string) {
@@ -964,7 +1130,7 @@ export class ApiKeysController {
   @Post()
   create(
     @CurrentUser() user: AuthUser,
-    @Body(new ZodPipe(ApiKeySchema)) body: { name: string; merchantId?: string },
+    @Body(new ZodPipe(ApiKeySchema)) body: CreateApiKeyInput,
   ) {
     return this.platform.createApiKey(user, body);
   }
@@ -988,33 +1154,22 @@ export class ApiKeysController {
 export class NotificationsController {
   constructor(private readonly platform: PlatformService) {}
 
-  @ApiRoute({"summary":"List notifications","query":[{"name":"merchantId","description":"Merchant scope"},{"name":"unreadOnly","description":"Return only unread notifications (true/1)","schema":{"type":"string","enum":["true","false","1","0"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"NotificationPage"})
+  @ApiRoute({"summary":"List notifications","query":[{"name":"merchantId","description":"Merchant scope"},{"name":"unreadOnly","description":"Return only unread notifications (true/false/1/0)","schema":{"type":"string","enum":["true","false","1","0"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"NotificationPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query()
-    query: {
-      merchantId?: string;
-      unreadOnly?: string;
-      limit?: string;
-      cursor?: string;
-    },
+    @Query(new ZodPipe(NotificationListQuerySchema)) query: z.infer<typeof NotificationListQuerySchema>,
   ) {
-    return this.platform.notifications(user, {
-      merchantId: query.merchantId,
-      unreadOnly: query.unreadOnly === "true" || query.unreadOnly === "1",
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.platform.notifications(user, query);
   }
 
-  @ApiRoute({"summary":"Mark notifications as read","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":201,"response":"ReadResponse"})
+  @ApiRoute({"summary":"Mark notifications as read","query":[{"name":"merchantId","description":"Optional merchant scope"}],"status":201,"response":"ReadResponse","errors":[400]})
   @Post("read-all")
   async readAll(
     @CurrentUser() user: AuthUser,
-    @Query("merchantId") merchantId?: string,
+    @Query(new ZodPipe(MerchantScopeQuerySchema)) query: z.infer<typeof MerchantScopeQuerySchema>,
   ) {
-    return this.platform.markAllRead(user, { merchantId });
+    return this.platform.markAllRead(user, query);
   }
 
   @ApiRoute({"summary":"Mark one notification read","params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"MarkReadResponse","errors":[404]})
@@ -1025,10 +1180,22 @@ export class NotificationsController {
   }
 }
 
+const IndexerResolveSchema = z
+  .object({ note: z.string().trim().min(1).max(500).optional() })
+  .optional();
+
 const IndexerReplaySchema = z.object({
   contract: z.string().min(1),
   fromLedger: z.coerce.number().int().min(0).optional(),
   maxPages: z.coerce.number().int().min(1).max(50).default(10),
+});
+
+const FeeBpsSchema = z.object({
+  feeBps: z.number().int().min(0).max(1_000),
+});
+
+const MerchantFeeOverrideSchema = z.object({
+  feeBps: z.number().int().min(0).max(1_000).nullable(),
 });
 
 @ApiTags("admin")
@@ -1075,16 +1242,34 @@ export class AdminController {
     return this.platform.unpauseAll(user);
   }
 
+  @ApiRoute({"summary":"Build an intent to update the default platform fee","description":"The signed FeeManager transaction is authoritative; this request is audited.","roles":["ADMIN"],"body":"FeeBpsInput","status":201,"response":"TransactionIntent","errors":[400,503]})
+  @Roles("ADMIN")
+  @Post("fees/default-intent")
+  setDefaultFee(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodPipe(FeeBpsSchema)) body: z.infer<typeof FeeBpsSchema>,
+  ) {
+    return this.platform.setDefaultFeeIntent(user, body.feeBps);
+  }
+
+  @ApiRoute({"summary":"Build an intent to set or clear a merchant fee override","description":"Pass null to clear the override and use the FeeManager default. The signed transaction request is audited.","roles":["ADMIN"],"params":[{"name":"id","description":"Merchant identifier"}],"body":"MerchantFeeOverrideInput","status":201,"response":"TransactionIntent","errors":[400,404,503]})
+  @Roles("ADMIN")
+  @Post("fees/merchants/:id/intent")
+  setMerchantFee(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body(new ZodPipe(MerchantFeeOverrideSchema))
+    body: z.infer<typeof MerchantFeeOverrideSchema>,
+  ) {
+    return this.platform.setMerchantFeeIntent(user, id, body.feeBps);
+  }
+
   @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage"})
+  @ApiRoute({"summary":"List audit log entries","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"action","description":"Audit action filter"},{"name":"entity","description":"Entity type filter"},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"AuditLogPage","errors":[400]})
   @Roles("OPERATOR" as UserRole)
   @Get("audit-logs")
-  auditLogs(@Query() query: { limit?: string; action?: string; entity?: string; cursor?: string }) {
-    return this.audit.list({
-      limit: query.limit ? Number(query.limit) : undefined,
-      action: query.action,
-      entity: query.entity,
-      cursor: query.cursor,
-    });
+  auditLogs(@Query(new ZodPipe(AuditLogListQuerySchema)) query: z.infer<typeof AuditLogListQuerySchema>) {
+    return this.audit.list(query);
   }
 
   @ApiRoute({"summary":"Get indexer checkpoint and failure status","roles":["OPERATOR"],"status":200,"response":"IndexerStatusResponse"})
@@ -1123,8 +1308,10 @@ export class AdminController {
   @ApiRoute({"summary":"List unresolved indexer failures","roles":["OPERATOR"],"query":[{"name":"limit","description":"Maximum failures to return (1-200)","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}],"status":200,"response":"IndexerFailurePage"})
   @Roles("OPERATOR" as UserRole)
   @Get("indexer/failures")
-  async indexerFailures(@Query("limit") limit?: string) {
-    const take = Math.min(Math.max(Number(limit ?? 50), 1), 200);
+  async indexerFailures(
+    @Query("limit", new ZodPipe(z.coerce.number().int().min(1).max(200).default(50)))
+    take: number,
+  ) {
     const rows = await this.prisma.indexerFailure.findMany({
       where: { resolvedAt: null },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -1146,19 +1333,32 @@ export class AdminController {
     };
   }
 
-  @ApiRoute({"summary":"Mark an indexer failure resolved","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"IndexerResolveResponse","errors":[404]})
+  @ApiRoute({"summary":"Mark an indexer failure resolved","roles":["OPERATOR"],"params":[{"name":"id","description":"Resource identifier"}],"status":201,"response":"IndexerResolveResponse","errors":[404,409]})
   @Roles("OPERATOR" as UserRole)
   @Post("indexer/failures/:id/resolve")
-  async resolveIndexerFailure(@CurrentUser() user: AuthUser, @Param("id") id: string) {
+  async resolveIndexerFailure(
+    @CurrentUser() user: AuthUser,
+    @Param("id") id: string,
+    @Body(new ZodPipe(IndexerResolveSchema)) body: z.infer<typeof IndexerResolveSchema>,
+  ) {
     const row = await this.prisma.indexerFailure.findUnique({ where: { id } });
     if (!row) throw new NotFoundException("indexer failure not found");
-    await this.prisma.indexerFailure.update({
-      where: { id },
-      data: { resolvedAt: new Date(), reason: "manually resolved by operator" },
+    // The original reason stays as it was; only the resolution fields are
+    // written, and only while the row is still unresolved.
+    const updated = await this.prisma.indexerFailure.updateMany({
+      where: { id, resolvedAt: null },
+      data: {
+        resolvedAt: new Date(),
+        resolutionNote: body?.note ?? null,
+        resolvedBy: user.id,
+      },
     });
+    if (updated.count === 0) throw new ConflictException("indexer failure is already resolved");
     await this.audit.record(user, "indexer.failure.resolve", "IndexerFailure", id, {
       contractId: row.contractId,
       txHash: row.txHash,
+      reason: row.reason,
+      note: body?.note ?? null,
     });
     return { resolved: true };
   }
@@ -1202,13 +1402,13 @@ export class AdminController {
     return this.indexer().consistency();
   }
 
-  @ApiRoute({"summary":"List merchants for staff","roles":["OPERATOR"],"query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage"})
+  @ApiRoute({"summary":"List merchants for staff","roles":["OPERATOR"],"query":[{"name":"status","description":"Merchant status filter","schema":{"type":"string","enum":["PENDING","ACTIVE","SUSPENDED","CLOSED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor"}],"status":200,"response":"MerchantPage","errors":[400]})
   @Roles("OPERATOR" as UserRole)
   @Get("merchants")
   async merchants(
-    @Query() query: { status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(MerchantListQuerySchema)) query: z.infer<typeof MerchantListQuerySchema>,
   ) {
-    const limit = clampPageSize(query.limit ? Number(query.limit) : undefined);
+    const limit = clampPageSize(query.limit);
     const rows = await this.prisma.merchant.findMany({
       where: query.status ? { status: query.status as never } : {},
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],

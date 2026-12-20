@@ -17,18 +17,19 @@ import { ApiTags } from "@nestjs/swagger";
 import {
   ConfirmPaymentSchema,
   CreatePaymentSchema,
+  PaymentListQuerySchema,
+  type PaymentListQuery,
   type CreatePaymentInput,
   type PaymentRecord,
   type TransactionIntent,
 } from "@wpay/types";
 import { clampPageSize, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma, createNotification } from "@wpay/database";
+import { Prisma, createNotification, createWebhookDeliveries } from "@wpay/database";
+import { runIdempotent } from "../idempotency";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
-import { WebhooksService } from "../webhooks/webhooks.service";
-import { WebhooksModule } from "../webhooks/webhooks.controller";
 import {
   CurrentUser,
   ZodPipe,
@@ -48,6 +49,7 @@ type PaymentRow = {
   amount: bigint;
   fee: bigint;
   net: bigint;
+  feeDrift: boolean;
   refunded: bigint;
   status: string;
   memo: string | null;
@@ -66,6 +68,7 @@ export function toPaymentRecord(row: PaymentRow): PaymentRecord {
     amount: row.amount.toString(),
     fee: row.fee.toString(),
     net: row.net.toString(),
+    feeDrift: row.feeDrift,
     refunded: row.refunded.toString(),
     status: row.status as PaymentRecord["status"],
     memo: row.memo,
@@ -82,7 +85,6 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly soroban: SorobanService,
     private readonly audit: AuditService,
-    private readonly webhooks: WebhooksService,
   ) {}
 
   async create(
@@ -90,110 +92,63 @@ export class PaymentsService {
     input: CreatePaymentInput,
     idempotencyKey?: string,
   ): Promise<{ payment: PaymentRecord; transaction: TransactionIntent | null }> {
-    const scope = `payment.create:${user.id}`;
-    const requestHash = JSON.stringify(input);
-    let idempotencyId: string | null = null;
+    return runIdempotent(this.prisma, {
+      scope: `payment.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        if (merchant.status !== "ACTIVE") {
+          throw new ConflictException("merchant is not active");
+        }
 
-    if (idempotencyKey) {
-      const existing = await this.prisma.idempotencyKey.findUnique({
-        where: { scope_key: { scope, key: idempotencyKey } },
-      });
-      if (existing) {
-        if (existing.requestHash !== requestHash) {
-          throw new ConflictException(
-            "idempotency key was already used for a different request body",
-          );
+        const amount = BigInt(input.amount);
+        const payer = input.payerAddress ?? user.stellarAddress;
+        if (!payer) {
+          throw new BadRequestException("payerAddress is required when the account has no wallet");
         }
-        if (existing.response) {
-          return existing.response as unknown as {
-            payment: PaymentRecord;
-            transaction: TransactionIntent | null;
-          };
-        }
-        throw new ConflictException("an identical request is still being processed");
-      }
-      try {
-        const claimed = await this.prisma.idempotencyKey.create({
+        const feeBps = await this.soroban.effectiveFeeBps(merchant);
+        const { fee, net } = splitAmount(amount, feeBps);
+
+        const row = await this.prisma.payment.create({
           data: {
-            key: idempotencyKey,
-            scope,
-            requestHash,
-            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+            merchantId: merchant.id,
+            payerAddress: payer,
+            token: input.token,
+            amount,
+            fee,
+            net,
+            quotedFee: fee,
+            memo: input.memo ?? null,
+            status: "PENDING",
           },
         });
-        idempotencyId = claimed.id;
-      } catch (error) {
-        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-          throw new ConflictException("an identical request is still being processed");
-        }
-        throw error;
-      }
-    }
 
-    try {
-      const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-      if (!merchant) throw new NotFoundException("merchant not found");
-      requireMerchantAccess(user, merchant);
-      if (merchant.status !== "ACTIVE") {
-        throw new ConflictException("merchant is not active");
-      }
+        const transaction =
+          merchant.registryId && this.soroban.has("paymentRouter")
+            ? await this.soroban
+                .paymentIntent({
+                  payer,
+                  merchantId: merchant.registryId,
+                  token: input.token,
+                  amount,
+                  memo: input.memo ?? "",
+                })
+                .catch(async (error: unknown) => {
+                  // Do not leave a PENDING record for a payment the customer was
+                  // never given a transaction to sign.
+                  await this.prisma.payment.delete({ where: { id: row.id } }).catch(() => undefined);
+                  throw error;
+                })
+            : null;
 
-      const amount = BigInt(input.amount);
-      const { fee, net } = splitAmount(amount, merchant.feeBps);
-      const payer = input.payerAddress ?? user.stellarAddress;
-      if (!payer) {
-        throw new BadRequestException("payerAddress is required when the account has no wallet");
-      }
-
-      const row = await this.prisma.payment.create({
-        data: {
-          merchantId: merchant.id,
-          payerAddress: payer,
-          token: input.token,
-          amount,
-          fee,
-          net,
-          memo: input.memo ?? null,
-          status: "PENDING",
-        },
-      });
-
-      const transaction =
-        merchant.registryId && this.soroban.has("paymentRouter")
-          ? await this.soroban
-              .paymentIntent({
-                payer,
-                merchantId: merchant.registryId,
-                token: input.token,
-                amount,
-                memo: input.memo ?? "",
-              })
-              .catch(async (error: unknown) => {
-                // Do not leave a PENDING record for a payment the customer was
-                // never given a transaction to sign.
-                await this.prisma.payment.delete({ where: { id: row.id } }).catch(() => undefined);
-                throw error;
-              })
-          : null;
-
-      const result = { payment: toPaymentRecord(row), transaction };
-      if (idempotencyId) {
-        await this.prisma.idempotencyKey.update({
-          where: { id: idempotencyId },
-          data: {
-            response: JSON.parse(JSON.stringify(result)) as object,
-            statusCode: 201,
-          },
-        });
-      }
-      await this.audit.record(user, "payment.created", "Payment", row.id, { amount: input.amount });
-      return result;
-    } catch (error) {
-      if (idempotencyId) {
-        await this.prisma.idempotencyKey.delete({ where: { id: idempotencyId } }).catch(() => {});
-      }
-      throw error;
-    }
+        const result = { payment: toPaymentRecord(row), transaction };
+        await this.audit.record(user, "payment.created", "Payment", row.id, { amount: input.amount });
+        return result;
+      },
+    });
   }
 
   async list(
@@ -326,6 +281,9 @@ export class PaymentsService {
             ledger: outcome.ledger,
             contractPaymentId: verified.contractPaymentId,
             contractMerchantId: verified.merchantId,
+            feeDrift:
+              (row.quotedFee ?? row.fee) !== verified.fee ||
+              row.net !== verified.amount - verified.fee,
             fee: verified.fee,
             net: verified.amount - verified.fee,
             settledAt: new Date(),
@@ -384,6 +342,52 @@ export class PaymentsService {
             txHash,
           },
         });
+        await createWebhookDeliveries(tx, {
+          merchantId: payment.merchantId,
+          event: "payment.settled",
+          dedupeKey: `${payment.id}:${txHash}`,
+          payload: {
+            paymentId: payment.id,
+            merchantId: payment.merchantId,
+            txHash,
+            contractPaymentId: verified.contractPaymentId.toString(),
+            ledger: outcome.ledger,
+            amount: payment.amount.toString(),
+            fee: payment.fee.toString(),
+            net: payment.net.toString(),
+          },
+        });
+        if (typeof tx.invoice.findMany === "function") {
+          const paidInvoices = await tx.invoice.findMany({
+            where: { OR: [{ paymentId: payment.id }, { txHash }] },
+            select: {
+              id: true,
+              number: true,
+              merchantId: true,
+              amount: true,
+              contractInvoiceId: true,
+            },
+          });
+          for (const invoice of paidInvoices) {
+            await createWebhookDeliveries(tx, {
+              merchantId: invoice.merchantId,
+              event: "invoice.paid",
+              dedupeKey: `${invoice.id}:${txHash}`,
+              payload: {
+                invoiceId: invoice.id,
+                number: invoice.number,
+                merchantId: invoice.merchantId,
+                amount: invoice.amount.toString(),
+                paymentId: payment.id,
+                txHash,
+                ...(invoice.contractInvoiceId != null
+                  ? { contractInvoiceId: invoice.contractInvoiceId.toString() }
+                  : {}),
+                contractPaymentId: verified.contractPaymentId.toString(),
+              },
+            });
+          }
+        }
         return payment;
       });
 
@@ -391,14 +395,6 @@ export class PaymentsService {
         txHash,
         contractPaymentId: verified.contractPaymentId.toString(),
       });
-      await this.webhooks.enqueueForMerchant(row.merchantId, "payment.settled", {
-        paymentId: id,
-        merchantId: row.merchantId,
-        amount: row.amount.toString(),
-        txHash,
-        contractPaymentId: verified.contractPaymentId.toString(),
-      });
-
       // A confirmed payment can settle an invoice linked by memo or contract id.
       const linkedInvoices =
         typeof this.prisma.invoice?.findMany === "function"
@@ -473,18 +469,13 @@ export class PaymentsController {
     return this.payments.create(user, input, idempotencyKey);
   }
 
-  @ApiRoute({"summary":"List payments","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["PENDING","SETTLED","PARTIALLY_REFUNDED","REFUNDED","FAILED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentPage"})
+  @ApiRoute({"summary":"List payments","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["PENDING","SETTLED","PARTIALLY_REFUNDED","REFUNDED","FAILED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"PaymentPage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(PaymentListQuerySchema)) query: PaymentListQuery,
   ) {
-    return this.payments.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.payments.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a payment by id","params":[{"name":"id","description":"Resource identifier"}],"status":200,"response":"PaymentRecord","errors":[404]})
@@ -511,7 +502,6 @@ export class PaymentsController {
 }
 
 @Module({
-  imports: [WebhooksModule],
   controllers: [PaymentsController],
   providers: [PaymentsService],
   exports: [PaymentsService],

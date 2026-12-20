@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  Headers,
   Inject,
   ConflictException,
   Controller,
@@ -18,7 +19,9 @@ import { randomBytes } from "node:crypto";
 import {
   ConfirmPaymentSchema,
   CreateInvoiceSchema,
+  InvoiceListQuerySchema,
   PayInvoiceIntentSchema,
+  type InvoiceListQuery,
   type CreateInvoiceInput,
   type InvoiceRecord,
   type PayInvoiceIntentInput,
@@ -27,7 +30,8 @@ import {
 } from "@wpay/types";
 import { clampPageSize, describeAsset, splitAmount } from "@wpay/config";
 import { encodeCursor } from "@wpay/shared";
-import { Prisma, createNotification } from "@wpay/database";
+import { Prisma, createNotification, createWebhookDeliveries } from "@wpay/database";
+import { expireInvoiceAndQueueWebhook } from "../invoice-expiry";
 import { PrismaService } from "../prisma.service";
 import { SorobanService } from "../soroban.service";
 import { AuditService } from "../audit.service";
@@ -43,6 +47,7 @@ import {
 } from "../common";
 import { ApiRoute } from "../openapi";
 import { txWaitMs } from "../tx-wait";
+import { runIdempotent } from "../idempotency";
 
 type InvoiceRow = {
   id: string;
@@ -120,35 +125,46 @@ export class InvoicesService {
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  async create(user: AuthUser, input: CreateInvoiceInput): Promise<InvoiceRecord> {
-    const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
-    if (!merchant) throw new NotFoundException("merchant not found");
-    requireMerchantAccess(user, merchant);
-    if (input.dueAt.getTime() <= Date.now()) {
-      throw new ConflictException("dueAt must be in the future");
-    }
-    let row: InvoiceRow | null = null;
-    for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS && !row; attempt += 1) {
-      try {
-        row = await this.prisma.invoice.create({
-          data: {
-            number: invoiceNumber(),
-            merchantId: merchant.id,
-            token: input.token,
-            amount: BigInt(input.amount),
-            memo: input.memo ?? null,
-            dueAt: input.dueAt,
-            customerEmail: input.customerEmail ?? null,
-            status: "OPEN",
-          },
-        });
-      } catch (error) {
-        if (!isInvoiceNumberConflict(error)) throw error;
-      }
-    }
-    if (!row) throw new ConflictException("could not allocate a unique invoice number; retry");
-    await this.audit.record(user, "invoice.created", "Invoice", row.id, { number: row.number });
-    return toInvoiceRecord(row);
+  async create(
+    user: AuthUser,
+    input: CreateInvoiceInput,
+    idempotencyKey?: string,
+  ): Promise<InvoiceRecord> {
+    return runIdempotent(this.prisma, {
+      scope: `invoice.create:${user.id}`,
+      key: idempotencyKey,
+      request: input,
+      execute: async () => {
+        const merchant = await this.prisma.merchant.findUnique({ where: { id: input.merchantId } });
+        if (!merchant) throw new NotFoundException("merchant not found");
+        requireMerchantAccess(user, merchant);
+        if (input.dueAt.getTime() <= Date.now()) {
+          throw new ConflictException("dueAt must be in the future");
+        }
+        let row: InvoiceRow | null = null;
+        for (let attempt = 0; attempt < INVOICE_NUMBER_ATTEMPTS && !row; attempt += 1) {
+          try {
+            row = await this.prisma.invoice.create({
+              data: {
+                number: invoiceNumber(),
+                merchantId: merchant.id,
+                token: input.token,
+                amount: BigInt(input.amount),
+                memo: input.memo ?? null,
+                dueAt: input.dueAt,
+                customerEmail: input.customerEmail ?? null,
+                status: "OPEN",
+              },
+            });
+          } catch (error) {
+            if (!isInvoiceNumberConflict(error)) throw error;
+          }
+        }
+        if (!row) throw new ConflictException("could not allocate a unique invoice number; retry");
+        await this.audit.record(user, "invoice.created", "Invoice", row.id, { number: row.number });
+        return toInvoiceRecord(row);
+      },
+    });
   }
 
   async list(
@@ -194,7 +210,8 @@ export class InvoicesService {
       include: { merchant: true },
     });
     if (!row) throw new NotFoundException("invoice not found");
-    const { fee, net } = splitAmount(row.amount, row.merchant.feeBps);
+    const feeBps = await this.soroban.effectiveFeeBps(row.merchant);
+    const { fee, net } = splitAmount(row.amount, feeBps);
     return {
       ...toInvoiceRecord(row),
       memo: row.number,
@@ -204,7 +221,7 @@ export class InvoicesService {
       merchantName: row.merchant.name,
       merchantWebsite: row.merchant.website,
       merchantDescription: row.merchant.description,
-      feeBps: row.merchant.feeBps,
+      feeBps,
       fee: fee.toString(),
       net: net.toString(),
       asset: describeAsset(this.config.network.name, row.token),
@@ -255,11 +272,8 @@ export class InvoicesService {
     if (row.status !== "OPEN") throw new ConflictException("invoice is not open");
     if (row.dueAt.getTime() < Date.now()) {
       // Persist the expiry so public listings stop advertising a payable invoice.
-      const expired = await this.prisma.invoice.updateMany({
-        where: { id: row.id, status: "OPEN" },
-        data: { status: "EXPIRED" },
-      });
-      if (expired.count > 0) {
+      const expired = await expireInvoiceAndQueueWebhook(this.prisma, row);
+      if (expired) {
         await createNotification(this.prisma, {
           type: "invoice.expired",
           title: "Invoice expired",
@@ -286,6 +300,7 @@ export class InvoicesService {
       throw new ConflictException("merchant is not registered on chain");
     }
 
+    const feeBps = await this.soroban.effectiveFeeBps(row.merchant);
     // Build the transaction first; never persist a PENDING payment for a
     // customer who was not given anything to sign.
     const intent = await this.soroban.paymentIntent({
@@ -297,7 +312,7 @@ export class InvoicesService {
     });
     if (!intent) throw new ConflictException("unable to build invoice payment");
 
-    const { fee, net } = splitAmount(row.amount, row.merchant.feeBps);
+    const { fee, net } = splitAmount(row.amount, feeBps);
     let payment = await this.prisma.payment.findFirst({
       where: {
         merchantId: row.merchantId,
@@ -318,6 +333,7 @@ export class InvoicesService {
           amount: row.amount,
           fee,
           net,
+          quotedFee: fee,
           memo: row.number,
           status: "PENDING",
         },
@@ -377,11 +393,8 @@ export class InvoicesService {
     // payment submitted before the deadline remains valid even if the customer
     // waits to confirm it.
     if (verified.createdAt && verified.createdAt.getTime() > row.dueAt.getTime()) {
-      const expired = await this.prisma.invoice.updateMany({
-        where: { id: row.id, status: "OPEN" },
-        data: { status: "EXPIRED" },
-      });
-      if (expired.count > 0) {
+      const expired = await expireInvoiceAndQueueWebhook(this.prisma, row, { txHash });
+      if (expired) {
         await createNotification(this.prisma, {
           type: "invoice.expired",
           title: "Invoice expired",
@@ -409,7 +422,13 @@ export class InvoicesService {
           tx,
         ): Promise<{
           invoice: InvoiceRow;
-          settledPayment: { id: string; merchantId: string; amount: bigint } | null;
+          settledPayment: {
+            id: string;
+            merchantId: string;
+            amount: bigint;
+            fee: bigint;
+            net: bigint;
+          } | null;
         }> => {
         let payment = await tx.payment.findFirst({
           where: {
@@ -428,7 +447,13 @@ export class InvoicesService {
         if (payment?.status === "SETTLED" && payment.txHash !== txHash) {
           throw new ConflictException("transaction is already linked to another payment");
         }
-        let settledPayment: { id: string; merchantId: string; amount: bigint } | null = null;
+        let settledPayment: {
+          id: string;
+          merchantId: string;
+          amount: bigint;
+          fee: bigint;
+          net: bigint;
+        } | null = null;
         if (!payment) {
           const candidates = await tx.payment.findMany({
             where: {
@@ -453,6 +478,9 @@ export class InvoicesService {
               ledger: outcome.ledger,
               contractPaymentId: verified.contractPaymentId,
               contractMerchantId: verified.merchantId,
+              feeDrift:
+                (payment.quotedFee ?? payment.fee) !== verified.fee ||
+                payment.net !== verified.amount - verified.fee,
               fee: verified.fee,
               net: verified.amount - verified.fee,
               settledAt: new Date(),
@@ -464,6 +492,8 @@ export class InvoicesService {
               id: payment.id,
               merchantId: payment.merchantId,
               amount: payment.amount,
+              fee: payment.fee,
+              net: payment.net,
             };
           }
         } else if (!payment) {
@@ -488,6 +518,8 @@ export class InvoicesService {
             id: payment.id,
             merchantId: payment.merchantId,
             amount: payment.amount,
+            fee: payment.fee,
+            net: payment.net,
           };
         }
         const marked = await tx.invoice.updateMany({
@@ -506,6 +538,40 @@ export class InvoicesService {
             return { invoice: current, settledPayment: null };
           }
           throw new ConflictException("invoice was finalised by another transaction");
+        }
+        await createWebhookDeliveries(tx, {
+          merchantId: row.merchantId,
+          event: "invoice.paid",
+          dedupeKey: `${row.id}:${txHash}`,
+          payload: {
+            invoiceId: row.id,
+            number: row.number,
+            merchantId: row.merchantId,
+            amount: row.amount.toString(),
+            paymentId: payment.id,
+            txHash,
+            ...(row.contractInvoiceId != null
+              ? { contractInvoiceId: row.contractInvoiceId.toString() }
+              : {}),
+            contractPaymentId: verified.contractPaymentId.toString(),
+          },
+        });
+        if (settledPayment) {
+          await createWebhookDeliveries(tx, {
+            merchantId: settledPayment.merchantId,
+            event: "payment.settled",
+            dedupeKey: `${settledPayment.id}:${txHash}`,
+            payload: {
+              paymentId: settledPayment.id,
+              merchantId: settledPayment.merchantId,
+              txHash,
+              contractPaymentId: verified.contractPaymentId.toString(),
+              ledger: outcome.ledger,
+              amount: settledPayment.amount.toString(),
+              fee: settledPayment.fee.toString(),
+              net: settledPayment.net.toString(),
+            },
+          });
         }
         return {
           invoice: await tx.invoice.findUniqueOrThrow({ where: { id: row.id } }),
@@ -569,27 +635,23 @@ export class InvoicesService {
 export class InvoicesController {
   constructor(private readonly invoices: InvoicesService) {}
 
-  @ApiRoute({"summary":"Create an invoice","body":"CreateInvoiceInput","status":201,"response":"InvoiceRecord","errors":[404,503]})
+  @ApiRoute({"summary":"Create an invoice","body":"CreateInvoiceInput","status":201,"response":"InvoiceRecord","headers":[{"name":"Idempotency-Key","description":"Optional caller-generated key for safe retries"}],"errors":[400,404,409]})
   @Post()
   create(
     @CurrentUser() user: AuthUser,
     @Body(new ZodPipe(CreateInvoiceSchema)) input: CreateInvoiceInput,
+    @Headers("idempotency-key") idempotencyKey?: string,
   ) {
-    return this.invoices.create(user, input);
+    return this.invoices.create(user, input, idempotencyKey);
   }
 
-  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage"})
+  @ApiRoute({"summary":"List invoices","query":[{"name":"merchantId","description":"Merchant filter (scoped to caller access)"},{"name":"status","description":"Status filter","schema":{"type":"string","enum":["OPEN","PAID","CANCELLED","EXPIRED"]}},{"name":"limit","description":"Maximum items per page","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},{"name":"cursor","description":"Opaque cursor returned as nextCursor","schema":{"type":"string"}}],"status":200,"response":"InvoicePage","errors":[400]})
   @Get()
   list(
     @CurrentUser() user: AuthUser,
-    @Query() query: { merchantId?: string; status?: string; limit?: string; cursor?: string },
+    @Query(new ZodPipe(InvoiceListQuerySchema)) query: InvoiceListQuery,
   ) {
-    return this.invoices.list(user, {
-      merchantId: query.merchantId,
-      status: query.status,
-      limit: query.limit ? Number(query.limit) : undefined,
-      cursor: query.cursor,
-    });
+    return this.invoices.list(user, query);
   }
 
   @ApiRoute({"summary":"Get a public checkout invoice","description":"Public checkout view by invoice number; no authentication required.","public":true,"params":[{"name":"number","description":"Human-readable invoice number"}],"status":200,"response":"PublicInvoiceRecord","errors":[404]})

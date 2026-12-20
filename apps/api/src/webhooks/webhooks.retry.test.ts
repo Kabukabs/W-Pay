@@ -22,7 +22,7 @@ function delivery(overrides: Record<string, unknown> = {}) {
     nextAttemptAt: new Date("2026-12-01T00:00:00.000Z"),
     createdAt: new Date("2026-12-01T00:00:00.000Z"),
     deliveredAt: null,
-    endpoint: { id: "ep_1", merchantId: MERCHANT.id, merchant: MERCHANT },
+    endpoint: { id: "ep_1", merchantId: MERCHANT.id, merchant: MERCHANT, active: true, deletedAt: null },
     ...overrides,
   };
 }

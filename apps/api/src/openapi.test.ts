@@ -17,6 +17,9 @@ const REQUIRED_COMPONENTS = [
   "RefundRecord",
   "MerchantRecord",
   "AuthSession",
+  "AccountActionAccepted",
+  "EmailVerified",
+  "PasswordChanged",
   "TransactionIntent",
   "CreatePaymentInput",
   "CreateInvoiceInput",
@@ -27,6 +30,11 @@ const REQUIRED_COMPONENTS = [
 const BODY_ROUTES: Record<string, string> = {
   "POST /v1/auth/register": "RegisterInput",
   "POST /v1/auth/login": "LoginInput",
+  "POST /v1/auth/password-reset/request": "RequestPasswordResetInput",
+  "POST /v1/auth/password-reset/confirm": "ResetPasswordInput",
+  "POST /v1/auth/email/verification/request": "RequestEmailVerificationInput",
+  "POST /v1/auth/email/verification/confirm": "VerifyEmailInput",
+  "POST /v1/auth/password/change": "ChangePasswordInput",
   "POST /v1/auth/wallet/challenge": "WalletChallengeInput",
   "POST /v1/auth/wallet/verify": "WalletVerifyInput",
   "POST /v1/merchants": "CreateMerchantInput",
@@ -51,9 +59,12 @@ const BODY_ROUTES: Record<string, string> = {
   "POST /v1/settlements/{id}/link": "SettlementLinkInput",
   "POST /v1/api-keys": "CreateApiKeyInput",
   "POST /v1/admin/indexer/replay": "IndexerReplayInput",
+  "POST /v1/admin/fees/default-intent": "FeeBpsInput",
+  "POST /v1/admin/fees/merchants/{id}/intent": "MerchantFeeOverrideInput",
   "POST /v1/transactions/submit": "SubmitTransactionInput",
   "POST /v1/admin/settlements/run": "SettlementRunInput",
   "POST /v1/webhooks": "CreateWebhookInput",
+  "PATCH /v1/webhooks/{id}": "UpdateWebhookInput",
 };
 
 const HEADER_ROUTES: Record<string, string[]> = {
@@ -465,6 +476,20 @@ describe("OpenAPI document", () => {
     }
     expect(components.schemas.ApiErrorBody?.properties).toBeDefined();
     expect(components.schemas.CreatePaymentInput?.properties).toBeDefined();
+    const withdrawProperties = components.schemas.WithdrawInput?.properties as
+      | Record<string, JsonObject>
+      | undefined;
+    expect(withdrawProperties?.token?.pattern).toBe("^C[A-Z2-7]{55}$");
+    expect(withdrawProperties?.to?.pattern).toBe("^G[A-Z2-7]{55}$");
+    expect(withdrawProperties?.amount?.maxLength).toBe(39);
+    const refundRejectProperties = components.schemas.RejectRefundInput?.properties as
+      | Record<string, JsonObject>
+      | undefined;
+    expect(refundRejectProperties?.reason?.maxLength).toBe(128);
+    expect(refundRejectProperties?.reason?.pattern).toBe("^[^\\u0000-\\u001F\\u007F]+$");
+    const settlementCreatedProperties = components.schemas.SettlementBatchCreatedResponse
+      ?.properties as Record<string, JsonObject> | undefined;
+    expect(settlementCreatedProperties?.intent?.nullable).not.toBe(true);
     const paymentProperties = components.schemas.PaymentRecord?.properties as Record<string, JsonObject>;
     expect(paymentProperties.amount?.type).toBe("string");
     expect(paymentProperties.fee?.type).toBe("string");

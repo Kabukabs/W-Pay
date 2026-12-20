@@ -22,7 +22,23 @@ interface DeliveryState {
   status: string;
   attempts: number;
   nextAttemptAt: Date;
-  endpoint: { id: string; url: string; secret: string; merchantId: string };
+  endpoint: {
+    id: string;
+    url: string;
+    secret: string | null;
+    merchantId: string;
+    active: boolean;
+    deletedAt: Date | null;
+    secretCiphertext?: string | null;
+    secretIv?: string | null;
+    secretTag?: string | null;
+    secretKeyVersion?: string | null;
+    previousSecretCiphertext?: string | null;
+    previousSecretIv?: string | null;
+    previousSecretTag?: string | null;
+    previousSecretKeyVersion?: string | null;
+    previousSecretExpiresAt?: Date | null;
+  };
   lastError: string | null;
   responseStatus: number | null;
 }
@@ -52,6 +68,12 @@ function fakePrisma(state: DeliveryState) {
         return state;
       },
     },
+    webhookEndpoint: {
+      update: async (args: { data: Record<string, unknown> }) => {
+        Object.assign(state.endpoint, args.data);
+        return state.endpoint;
+      },
+    },
   };
   return { prisma: prisma as unknown as PrismaService };
 }
@@ -62,7 +84,12 @@ function createService(
   timeoutMs = 2_000,
 ): WebhooksService {
   const config = {
-    env: { NODE_ENV: "test", WEBHOOK_TIMEOUT_MS: timeoutMs },
+    env: {
+      NODE_ENV: "test",
+      WEBHOOK_TIMEOUT_MS: timeoutMs,
+      WEBHOOK_SECRET_ENCRYPTION_KEY: "d".repeat(64),
+      WEBHOOK_SECRET_KEY_VERSION: "v1",
+    },
   } as unknown as AppConfig;
   return new WebhooksService(prisma, config, undefined, resolver);
 }
@@ -76,7 +103,14 @@ describe("delivery-time DNS pinning", () => {
       status: "PENDING",
       attempts: 0,
       nextAttemptAt: new Date(0),
-      endpoint: { id: "endpoint-1", url: "", secret: "whsec_test", merchantId: "merchant-1" },
+      endpoint: {
+        id: "endpoint-1",
+        url: "",
+        secret: "whsec_test",
+        merchantId: "merchant-1",
+        active: true,
+        deletedAt: null,
+      },
       lastError: null,
       responseStatus: null,
     };
@@ -119,7 +153,14 @@ describe("delivery-time DNS pinning", () => {
       status: "PENDING",
       attempts: 0,
       nextAttemptAt: new Date(0),
-      endpoint: { id: "endpoint-2", url: "", secret: "whsec_test", merchantId: "merchant-1" },
+      endpoint: {
+        id: "endpoint-2",
+        url: "",
+        secret: "whsec_test",
+        merchantId: "merchant-1",
+        active: true,
+        deletedAt: null,
+      },
       lastError: null,
       responseStatus: null,
     };

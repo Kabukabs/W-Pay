@@ -11,6 +11,7 @@ import {
   ApiSecurity,
 } from "@nestjs/swagger";
 import {
+  apiKeyScopes,
   SETTLEMENT_MAX_ENTRIES,
   SUBSCRIPTION_MAX_CYCLES,
   SUBSCRIPTION_MAX_INTERVAL_SECS,
@@ -36,7 +37,8 @@ const STRING_I128: OpenApiSchema = {
 const POSITIVE_I128: OpenApiSchema = {
   type: "string",
   pattern: "^[1-9][0-9]*$",
-  description: "Positive i128 stroop amount encoded as a decimal string",
+  maxLength: 39,
+  description: "Positive i128 stroop amount encoded as a decimal string (at most 170141183460469231731687303715884105727)",
   example: "10000000",
 };
 
@@ -121,6 +123,7 @@ const PAYMENT_RECORD = object(
     amount: STRING_I128,
     fee: STRING_I128,
     net: STRING_I128,
+    feeDrift: { type: "boolean" },
     refunded: STRING_I128,
     status: { type: "string", enum: ["PENDING", "SETTLED", "PARTIALLY_REFUNDED", "REFUNDED", "FAILED"] },
     memo: NULLABLE_STRING,
@@ -129,7 +132,7 @@ const PAYMENT_RECORD = object(
     createdAt: TIMESTAMP,
     settledAt: NULLABLE_TIMESTAMP,
   },
-  ["id", "merchantId", "payerAddress", "token", "amount", "fee", "net", "refunded", "status", "memo", "txHash", "contractPaymentId", "createdAt", "settledAt"],
+  ["id", "merchantId", "payerAddress", "token", "amount", "fee", "net", "feeDrift", "refunded", "status", "memo", "txHash", "contractPaymentId", "createdAt", "settledAt"],
 );
 
 const INVOICE_RECORD = object(
@@ -226,6 +229,14 @@ const MERCHANT_RECORD = object(
   ["id", "registryId", "name", "ownerAddress", "settlementAddress", "feeBps", "status", "website", "description", "createdAt"],
 );
 
+const EFFECTIVE_FEE_RATE = object(
+  {
+    feeBps: { type: "integer", minimum: 0, maximum: 1000 },
+    source: { type: "string", enum: ["fee_manager", "database_fallback"] },
+  },
+  ["feeBps", "source"],
+);
+
 const ESCROW_RECORD = object(
   {
     id: { type: "string" },
@@ -236,7 +247,7 @@ const ESCROW_RECORD = object(
     token: { type: "string" },
     amount: STRING_I128,
     releaseAt: TIMESTAMP,
-    status: { type: "string", enum: ["CREATED", "FUNDED", "RELEASED", "REFUNDED", "DISPUTED", "RESOLVED"] },
+    status: { type: "string", enum: ["CREATED", "FUNDED", "RELEASED", "REFUNDED", "DISPUTED", "RESOLVED"], description: "CREATED is pending wallet funding; the indexer confirms it to FUNDED" },
     contractEscrowId: NULLABLE_STRING,
     createdAt: TIMESTAMP,
     viewerRoles: array({ type: "string", enum: ["PAYER", "PAYEE", "ARBITER"] }),
@@ -285,7 +296,7 @@ const SUBSCRIPTION_RECORD = object(
     prepaid: STRING_I128,
     cyclesCharged: { type: "integer" },
     nextDueAt: TIMESTAMP,
-    status: { type: "string", enum: ["ACTIVE", "CANCELLED", "LAPSED"] },
+    status: { type: "string", enum: ["PENDING", "ACTIVE", "CANCELLED", "LAPSED"], description: "PENDING awaits on-chain confirmation; the indexer activates it" },
     createdAt: TIMESTAMP,
   },
   ["id", "planId", "subscriber", "prepaid", "cyclesCharged", "nextDueAt", "status", "createdAt"],
@@ -310,8 +321,9 @@ const SESSION_USER = object(
     role: { type: "string", enum: ["USER", "MERCHANT", "OPERATOR", "ADMIN"] },
     stellarAddress: NULLABLE_STRING,
     displayName: NULLABLE_STRING,
+    emailVerified: { type: "boolean" },
   },
-  ["id", "email", "role", "stellarAddress", "displayName"],
+  ["id", "email", "role", "stellarAddress", "displayName", "emailVerified"],
 );
 
 const AUTH_SESSION = object(
@@ -333,8 +345,9 @@ const AUTH_USER = object(
     stellarAddress: NULLABLE_STRING,
     scopedMerchantId: NULLABLE_STRING,
     viaApiKey: { type: "boolean" },
+    scopes: { ...array({ type: "string", enum: [...apiKeyScopes, "*"] }), description: "Granted scopes, or [\"*\"] for a JWT user" },
   },
-  ["id", "email", "role", "stellarAddress", "scopedMerchantId", "viaApiKey"],
+  ["id", "email", "role", "stellarAddress", "scopedMerchantId", "viaApiKey", "scopes"],
 );
 
 const NOTIFICATION_RECORD = object(
@@ -382,6 +395,16 @@ const WEBHOOK_ENDPOINT_CREATED = object(
   ["id", "merchantId", "url", "events", "active", "createdAt", "secret"],
 );
 
+const WEBHOOK_SECRET_ROTATION = object(
+  {
+    id: { type: "string" },
+    merchantId: { type: "string" },
+    secret: { type: "string", description: "New signing secret returned once" },
+    previousSecretExpiresAt: TIMESTAMP,
+  },
+  ["id", "merchantId", "secret", "previousSecretExpiresAt"],
+);
+
 const WEBHOOK_DELIVERY = object(
   {
     id: { type: "string" },
@@ -413,7 +436,7 @@ const SETTLEMENT_WINDOW = object(
     token: { type: "string" },
     periodStart: TIMESTAMP,
     periodEnd: TIMESTAMP,
-    status: { type: "string", enum: ["OPEN", "CLOSED", "EXECUTED", "CANCELLED"] },
+    status: { type: "string", enum: ["PENDING", "OPEN", "CLOSED", "EXECUTED", "CANCELLED"], description: "PENDING awaits on-chain open confirmation" },
     total: STRING_I128,
     windowIdOnChain: NULLABLE_STRING,
     txHash: NULLABLE_STRING,
@@ -430,11 +453,12 @@ const API_KEY = object(
     name: { type: "string" },
     prefix: { type: "string" },
     merchantId: NULLABLE_STRING,
+    scopes: { ...array({ type: "string", enum: [...apiKeyScopes] }), description: "Granted least-privilege scopes" },
     createdAt: TIMESTAMP,
     lastUsedAt: NULLABLE_TIMESTAMP,
     revokedAt: NULLABLE_TIMESTAMP,
   },
-  ["id", "name", "prefix", "merchantId", "createdAt", "lastUsedAt", "revokedAt"],
+  ["id", "name", "prefix", "merchantId", "scopes", "createdAt", "lastUsedAt", "revokedAt"],
 );
 
 const API_KEY_CREATED = object(
@@ -442,7 +466,7 @@ const API_KEY_CREATED = object(
     ...(API_KEY.properties as Record<string, OpenApiSchema>),
     key: { type: "string", description: "Full API key returned once at creation time" },
   },
-  ["id", "name", "prefix", "merchantId", "createdAt", "lastUsedAt", "revokedAt", "key"],
+  ["id", "name", "prefix", "merchantId", "scopes", "createdAt", "lastUsedAt", "revokedAt", "key"],
 );
 
 const AUDIT_LOG = object(
@@ -584,11 +608,43 @@ const INDEXER_CONSISTENCY = object(
         paidInvoicesWithoutPayment: { type: "integer" },
         executedWindowsWithoutTx: { type: "integer" },
         unknownEvents: { type: "integer" },
+        feeDriftPayments: { type: "integer" },
       },
-      ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents"],
+      ["settledWithoutContractLink", "paidInvoicesWithoutPayment", "executedWindowsWithoutTx", "unknownEvents", "feeDriftPayments"],
+    ),
+    pending: object(
+      {
+        escrows: { type: "integer" },
+        subscriptionPlans: { type: "integer" },
+        subscriptions: { type: "integer" },
+        settlementWindows: { type: "integer" },
+        stale: { type: "integer" },
+      },
+      ["escrows", "subscriptionPlans", "subscriptions", "settlementWindows", "stale"],
+    ),
+    feeDriftPayments: object(
+      {
+        count: { type: "integer" },
+        items: array(
+          object(
+            {
+              id: { type: "string" },
+              merchantId: { type: "string" },
+              contractPaymentId: NULLABLE_STRING,
+              txHash: NULLABLE_STRING,
+              amount: STRING_I128,
+              quotedFee: { type: "string" },
+              settledFee: STRING_I128,
+              settledNet: STRING_I128,
+            },
+            ["id", "merchantId", "contractPaymentId", "txHash", "amount", "quotedFee", "settledFee", "settledNet"],
+          ),
+        ),
+      },
+      ["count", "items"],
     ),
   },
-  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants"],
+  ["generatedAt", "ok", "contracts", "events", "failures", "gaps", "invariants", "pending", "feeDriftPayments"],
 );
 
 const HEALTH_INDEXER = object(
@@ -685,14 +741,14 @@ const TREASURY_OVERVIEW = object(
 const SETTLEMENT_BATCH_CREATED = object(
   {
     window: ref("SettlementWindow"),
-    intent: { ...TRANSACTION_INTENT, nullable: true },
+    intent: TRANSACTION_INTENT,
   },
   ["window", "intent"],
 );
 
 const SETTLEMENT_INTENTS = object(
   {
-    windowIdOnChain: NULLABLE_STRING,
+    windowIdOnChain: { type: "string" },
     intents: array(ref("TransactionIntent")),
   },
   ["windowIdOnChain", "intents"],
@@ -700,7 +756,7 @@ const SETTLEMENT_INTENTS = object(
 
 const SETTLEMENT_INTENT_WRAPPER = object(
   {
-    intent: { ...TRANSACTION_INTENT, nullable: true },
+    intent: TRANSACTION_INTENT,
   },
   ["intent"],
 );
@@ -947,6 +1003,32 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["email", "password"],
   ),
+  RequestPasswordResetInput: object(
+    { email: { type: "string", format: "email", maxLength: 320 } },
+    ["email"],
+  ),
+  RequestEmailVerificationInput: object(
+    { email: { type: "string", format: "email", maxLength: 320 } },
+    ["email"],
+  ),
+  VerifyEmailInput: object(
+    { token: { type: "string", minLength: 32, maxLength: 128 } },
+    ["token"],
+  ),
+  ResetPasswordInput: object(
+    {
+      token: { type: "string", minLength: 32, maxLength: 128 },
+      newPassword: { type: "string", minLength: 10, maxLength: 128 },
+    },
+    ["token", "newPassword"],
+  ),
+  ChangePasswordInput: object(
+    {
+      currentPassword: { type: "string", minLength: 10, maxLength: 128 },
+      newPassword: { type: "string", minLength: 10, maxLength: 128 },
+    },
+    ["currentPassword", "newPassword"],
+  ),
   WalletChallengeInput: object({ address: ADDRESS }, ["address"]),
   WalletVerifyInput: object(
     {
@@ -961,7 +1043,13 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
       name: { type: "string", minLength: 1, maxLength: 64 },
       ownerAddress: ADDRESS,
       settlementAddress: ADDRESS,
-      feeBps: { type: "integer", minimum: 0, maximum: 1000, default: 250 },
+      feeBps: {
+        type: "integer",
+        minimum: 0,
+        maximum: 1000,
+        default: 250,
+        description: "Legacy fallback only; registered merchants use FeeManager.",
+      },
       website: { type: "string", format: "uri", maxLength: 200 },
       description: { type: "string", maxLength: 500 },
     },
@@ -973,6 +1061,15 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     website: { type: "string", format: "uri", maxLength: 200, nullable: true },
     description: { type: "string", maxLength: 500, nullable: true },
   }),
+  EffectiveFeeRate: EFFECTIVE_FEE_RATE,
+  FeeBpsInput: object(
+    { feeBps: { type: "integer", minimum: 0, maximum: 1000 } },
+    ["feeBps"],
+  ),
+  MerchantFeeOverrideInput: object(
+    { feeBps: { type: "integer", minimum: 0, maximum: 1000, nullable: true } },
+    ["feeBps"],
+  ),
   UpdateMerchantSettlementInput: object({ settlementAddress: ADDRESS }, ["settlementAddress"]),
   CreatePaymentInput: object(
     {
@@ -1030,7 +1127,11 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
       arbiterAddress: ADDRESS,
       token: ADDRESS,
       amount: POSITIVE_I128,
-      releaseAt: TIMESTAMP,
+      releaseAt: {
+        ...TIMESTAMP,
+        description:
+          "Release timestamp; must be strictly in the future and no more than 365 days ahead",
+      },
     },
     ["merchantId", "payerAddress", "payeeAddress", "arbiterAddress", "token", "amount", "releaseAt"],
   ),
@@ -1043,7 +1144,15 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["paymentId", "amount", "reason"],
   ),
-  RejectRefundInput: object({ reason: { type: "string", maxLength: 128 } }),
+  RejectRefundInput: object({
+    reason: {
+      type: "string",
+      minLength: 1,
+      maxLength: 128,
+      pattern: "^[^\\u0000-\\u001F\\u007F]+$",
+      description: "Optional trimmed reason; control characters are not allowed",
+    },
+  }),
   CreatePlanInput: object(
     {
       merchantId: { type: "string", minLength: 1 },
@@ -1090,17 +1199,38 @@ const REQUEST_SCHEMAS: Record<string, OpenApiSchema> = {
     },
     ["merchantId", "url", "events"],
   ),
+  UpdateWebhookInput: object(
+    {
+      url: { type: "string", format: "uri", maxLength: 500 },
+      events: array({
+        type: "string",
+        enum: [
+          "payment.settled", "payment.refunded", "invoice.paid", "invoice.expired",
+          "escrow.released", "escrow.disputed", "refund.requested", "refund.approved",
+          "subscription.charged", "merchant.status_changed",
+        ],
+        minItems: 1,
+      }),
+      active: { type: "boolean" },
+    },
+    [],
+  ),
   CreateApiKeyInput: object(
     {
       name: { type: "string", minLength: 1, maxLength: 60 },
       merchantId: { type: "string" },
+      scopes: {
+        ...array({ type: "string", enum: [...apiKeyScopes] }),
+        minItems: 1,
+        description: "Allowed scopes; omit for the documented read-only least-privilege default",
+      },
     },
     ["name"],
   ),
   WithdrawInput: object(
     {
-      token: { type: "string", minLength: 1 },
-      to: ADDRESS,
+      token: CONTRACT_ADDRESS,
+      to: ACCOUNT_ADDRESS,
       amount: POSITIVE_I128,
     },
     ["token", "to", "amount"],
@@ -1159,6 +1289,12 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   AuthSession: AUTH_SESSION,
   SessionUser: SESSION_USER,
   AuthUser: AUTH_USER,
+  AccountActionAccepted: object(
+    { accepted: { type: "boolean", enum: [true] } },
+    ["accepted"],
+  ),
+  EmailVerified: object({ verified: { type: "boolean", enum: [true] } }, ["verified"]),
+  PasswordChanged: object({ changed: { type: "boolean", enum: [true] } }, ["changed"]),
   CsrfTokenResponse: object({ csrfToken: { type: "string" } }, ["csrfToken"]),
   WalletChallengeResponse: object(
     {
@@ -1213,6 +1349,7 @@ export const OPENAPI_COMPONENT_SCHEMAS: Record<string, OpenApiSchema> = {
   NotificationPage: pageOf("NotificationRecord"),
   WebhookEndpoint: WEBHOOK_ENDPOINT,
   WebhookEndpointCreated: WEBHOOK_ENDPOINT_CREATED,
+  WebhookSecretRotation: WEBHOOK_SECRET_ROTATION,
   WebhookEndpointPage: pageOf("WebhookEndpoint"),
   WebhookDelivery: WEBHOOK_DELIVERY,
   WebhookDeliveryPage: pageOf("WebhookDelivery"),
@@ -1286,7 +1423,7 @@ export interface OpenApiRouteOptions {
   public?: boolean;
   roles?: UserRole[];
   body?: string;
-  status?: 200 | 201;
+  status?: 200 | 201 | 202;
   response?: SchemaLike;
   responseDescription?: string;
   query?: OpenApiQueryParam[];

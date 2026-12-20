@@ -41,6 +41,87 @@ export const StellarAddressSchema = z
   .string()
   .regex(/^[GC][A-Z2-7]{55}$/, "invalid Stellar address");
 
+export const StellarAccountAddressSchema = z
+  .string()
+  .regex(/^G[A-Z2-7]{55}$/, "invalid Stellar account address");
+
+export const StellarContractAddressSchema = z
+  .string()
+  .regex(/^C[A-Z2-7]{55}$/, "invalid Stellar contract address");
+
+/** Payment token identifiers are Soroban contract ids or the native asset. */
+export const AssetTokenSchema = z.union([
+  StellarContractAddressSchema,
+  z.literal("native"),
+]);
+
+export const TreasuryWithdrawSchema = z.object({
+  token: StellarContractAddressSchema,
+  to: StellarAccountAddressSchema,
+  amount: PositiveAmountSchema,
+}).strict();
+export type TreasuryWithdrawInput = z.infer<typeof TreasuryWithdrawSchema>;
+
+export const SettlementBatchSchema = z.object({
+  token: StellarContractAddressSchema,
+  periodStart: z.string().datetime(),
+  periodEnd: z.string().datetime(),
+  entries: z.array(
+    z.object({
+      payee: StellarAccountAddressSchema,
+      amount: PositiveAmountSchema,
+      merchantId: z.string().min(1).max(128).optional(),
+    }),
+  ).min(1).max(SETTLEMENT_MAX_ENTRIES),
+}).strict().superRefine((batch, context) => {
+  const start = Math.floor(new Date(batch.periodStart).getTime() / 1000);
+  const end = Math.floor(new Date(batch.periodEnd).getTime() / 1000);
+  if (start >= end) {
+    context.addIssue({ code: "custom", path: ["periodEnd"], message: "periodEnd must follow periodStart" });
+  }
+  if (start > Math.floor(Date.now() / 1000)) {
+    context.addIssue({ code: "custom", path: ["periodStart"], message: "periodStart must not be in the future" });
+  }
+  if (end - start > SETTLEMENT_MAX_PERIOD_SECS) {
+    context.addIssue({
+      code: "custom",
+      path: ["periodEnd"],
+      message: `settlement period must not exceed ${SETTLEMENT_MAX_PERIOD_SECS} seconds`,
+    });
+  }
+
+  const payees = new Set<string>();
+  let total = 0n;
+  batch.entries.forEach((entry, index) => {
+    if (payees.has(entry.payee)) {
+      context.addIssue({
+        code: "custom",
+        path: ["entries", index, "payee"],
+        message: "duplicate payee in settlement batch",
+      });
+    }
+    payees.add(entry.payee);
+    total += BigInt(entry.amount);
+  });
+  if (total > I128_MAX) {
+    context.addIssue({
+      code: "custom",
+      path: ["entries"],
+      message: "settlement total exceeds i128 range",
+    });
+  }
+});
+export type SettlementBatchInput = z.infer<typeof SettlementBatchSchema>;
+
+const MAX_U64 = 18_446_744_073_709_551_615n;
+export const SettlementLinkInputSchema = z.object({
+  windowId: z.string()
+    .max(20)
+    .regex(/^[1-9][0-9]*$/)
+    .refine((value) => BigInt(value) <= MAX_U64, "windowId exceeds u64 range"),
+}).strict();
+export type SettlementLinkInput = z.infer<typeof SettlementLinkInputSchema>;
+
 export const TxHashSchema = z.string().regex(/^[0-9a-f]{64}$/i, "invalid transaction hash");
 
 export type AssetType = "native" | "credit_alphanum4" | "credit_alphanum12";
@@ -73,10 +154,13 @@ export interface AssetListResponse {
 
 export const PaginationSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
-  cursor: z.string().optional(),
+  cursor: z.string().regex(/^[A-Za-z0-9_-]{1,512}$/, "invalid cursor").optional(),
 });
 
 export type Pagination = z.infer<typeof PaginationSchema>;
+
+export const ResourceIdSchema = z.string().min(1).max(128);
+const OptionalResourceIdSchema = ResourceIdSchema.optional();
 
 export const merchantStatuses = ["PENDING", "ACTIVE", "SUSPENDED", "CLOSED"] as const;
 export const MerchantStatusSchema = z.enum(merchantStatuses);
@@ -107,13 +191,82 @@ export const escrowStatuses = [
 export const EscrowStatusSchema = z.enum(escrowStatuses);
 export type EscrowStatus = z.infer<typeof EscrowStatusSchema>;
 
+export const EscrowResolveSchema = z.object({
+  releaseToPayee: z.boolean().optional(),
+}).strict();
+export type EscrowResolveInput = z.infer<typeof EscrowResolveSchema>;
+
 export const refundStatuses = ["PENDING", "APPROVED", "REJECTED"] as const;
 export const RefundStatusSchema = z.enum(refundStatuses);
 export type RefundStatus = z.infer<typeof RefundStatusSchema>;
 
-export const subscriptionStatuses = ["ACTIVE", "CANCELLED", "LAPSED"] as const;
+export const subscriptionStatuses = ["PENDING", "ACTIVE", "CANCELLED", "LAPSED"] as const;
 export const SubscriptionStatusSchema = z.enum(subscriptionStatuses);
 export type SubscriptionStatus = z.infer<typeof SubscriptionStatusSchema>;
+
+export const PaymentListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: PaymentStatusSchema.optional(),
+});
+export type PaymentListQuery = z.infer<typeof PaymentListQuerySchema>;
+
+export const InvoiceListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: InvoiceStatusSchema.optional(),
+});
+export type InvoiceListQuery = z.infer<typeof InvoiceListQuerySchema>;
+
+export const MerchantListQuerySchema = PaginationSchema.extend({
+  status: MerchantStatusSchema.optional(),
+});
+export type MerchantListQuery = z.infer<typeof MerchantListQuerySchema>;
+
+export const EscrowListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: EscrowStatusSchema.optional(),
+});
+export type EscrowListQuery = z.infer<typeof EscrowListQuerySchema>;
+
+export const RefundListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  status: RefundStatusSchema.optional(),
+});
+export type RefundListQuery = z.infer<typeof RefundListQuerySchema>;
+
+export const PaymentLinkListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+});
+export type PaymentLinkListQuery = z.infer<typeof PaymentLinkListQuerySchema>;
+
+export const SettlementListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+});
+export type SettlementListQuery = z.infer<typeof SettlementListQuerySchema>;
+
+export const SubscriptionPlanListQuerySchema = PaginationSchema.extend({
+  merchantId: ResourceIdSchema,
+});
+export type SubscriptionPlanListQuery = z.infer<typeof SubscriptionPlanListQuerySchema>;
+
+export const SubscriptionListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  subscriber: StellarAccountAddressSchema.optional(),
+});
+export type SubscriptionListQuery = z.infer<typeof SubscriptionListQuerySchema>;
+
+export const AuditLogListQuerySchema = PaginationSchema.extend({
+  action: z.string().min(1).max(128).optional(),
+  entity: z.string().min(1).max(128).optional(),
+});
+export type AuditLogListQuery = z.infer<typeof AuditLogListQuerySchema>;
+
+export const NotificationListQuerySchema = PaginationSchema.extend({
+  merchantId: OptionalResourceIdSchema,
+  unreadOnly: z.enum(["true", "false", "1", "0"])
+    .transform((value) => value === "true" || value === "1")
+    .optional(),
+}).strict();
+export type NotificationListQuery = z.infer<typeof NotificationListQuerySchema>;
 
 export const userRoles = ["USER", "MERCHANT", "OPERATOR", "ADMIN"] as const;
 export const UserRoleSchema = z.enum(userRoles);
@@ -133,6 +286,112 @@ export const webhookEvents = [
 ] as const;
 export const WebhookEventSchema = z.enum(webhookEvents);
 export type WebhookEvent = z.infer<typeof WebhookEventSchema>;
+
+export interface WebhookEventDataMap {
+  "payment.settled": {
+    paymentId: string;
+    merchantId: string;
+    txHash: string;
+    contractPaymentId: string;
+    ledger: number;
+    amount: string;
+    fee: string;
+    net: string;
+  };
+  "payment.refunded": {
+    paymentId: string;
+    merchantId: string;
+    contractPaymentId: string;
+    refunded: string;
+    amount: string;
+    status: "PARTIALLY_REFUNDED" | "REFUNDED";
+    txHash: string;
+  };
+  "invoice.paid": {
+    invoiceId: string;
+    number: string;
+    merchantId: string;
+    amount: string;
+    paymentId: string | null;
+    txHash: string;
+    contractInvoiceId?: string;
+    contractPaymentId?: string;
+  };
+  "invoice.expired": {
+    invoiceId: string;
+    number: string;
+    merchantId: string;
+    amount: string;
+    dueAt: string;
+    status: "EXPIRED";
+    contractInvoiceId?: string;
+    txHash?: string;
+  };
+  "escrow.released": {
+    escrowId: string;
+    merchantId: string;
+    contractEscrowId: string;
+    previousStatus: string;
+    status: "RELEASED";
+    resolved: boolean;
+    amount: string;
+    payerAddress: string;
+    payeeAddress: string;
+    arbiterAddress: string;
+    txHash: string;
+  };
+  "escrow.disputed": {
+    escrowId: string;
+    merchantId: string;
+    contractEscrowId: string;
+    previousStatus: string;
+    status: "DISPUTED";
+    resolved: boolean;
+    amount: string;
+    payerAddress: string;
+    payeeAddress: string;
+    arbiterAddress: string;
+    txHash: string;
+  };
+  "refund.requested": {
+    refundId: string;
+    paymentId: string;
+    merchantId: string;
+    amount: string;
+    reason: string;
+    contractRefundId: string;
+    txHash: string;
+  };
+  "refund.approved": {
+    refundId: string;
+    paymentId: string;
+    merchantId: string;
+    amount: string;
+    contractRefundId: string;
+    txHash: string;
+  };
+  "subscription.charged": {
+    subscriptionId: string;
+    planId: string;
+    merchantId: string;
+    contractSubId: string;
+    amount: string;
+    cyclesCharged: string;
+    prepaid: string;
+    status: string;
+    txHash: string;
+  };
+  "merchant.status_changed": {
+    merchantId: string;
+    registryId: string | null;
+    previousStatus: string;
+    status: "ACTIVE" | "SUSPENDED" | "CLOSED";
+    txHash?: string;
+  };
+}
+
+export type WebhookEventData<Event extends WebhookEvent = WebhookEvent> =
+  WebhookEventDataMap[Event];
 
 export const notificationEventTypes = [
   "payment.settled",
@@ -189,6 +448,36 @@ export type RegisterInput = z.infer<typeof RegisterSchema>;
 export const LoginSchema = z.object({ email, password });
 export type LoginInput = z.infer<typeof LoginSchema>;
 
+export const RequestPasswordResetSchema = z.object({ email });
+export type RequestPasswordResetInput = z.infer<typeof RequestPasswordResetSchema>;
+
+export const RequestEmailVerificationSchema = z.object({ email });
+export type RequestEmailVerificationInput = z.infer<typeof RequestEmailVerificationSchema>;
+
+const AccountTokenSchema = z.object({ token: z.string().min(32).max(128) });
+
+export const VerifyEmailSchema = AccountTokenSchema;
+export type VerifyEmailInput = z.infer<typeof VerifyEmailSchema>;
+
+export const ResetPasswordSchema = AccountTokenSchema.extend({ newPassword: password });
+export type ResetPasswordInput = z.infer<typeof ResetPasswordSchema>;
+
+export const ChangePasswordSchema = z
+  .object({ currentPassword: password, newPassword: password })
+  .refine((value) => value.currentPassword !== value.newPassword, {
+    path: ["newPassword"],
+    message: "new password must differ from the current password",
+  });
+export type ChangePasswordInput = z.infer<typeof ChangePasswordSchema>;
+
+export interface AccountActionAccepted {
+  accepted: true;
+}
+
+export interface PasswordChanged {
+  changed: true;
+}
+
 export const WalletChallengeSchema = z.object({
   address: StellarAddressSchema,
 });
@@ -233,7 +522,7 @@ export type UpdateMerchantSettlementInput = z.infer<typeof UpdateMerchantSettlem
 
 export const CreatePaymentSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   memo: z.string().max(64).optional(),
   payerAddress: StellarAddressSchema.optional(),
@@ -253,7 +542,7 @@ export type PayInvoiceIntentInput = z.infer<typeof PayInvoiceIntentSchema>;
 
 export const CreateInvoiceSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   /** Merchant-facing reference note (surfaced as `reference` on public checkout; on-chain memo is always `invoice.number`). */
   memo: z.string().max(64).optional(),
@@ -270,7 +559,7 @@ export const PaymentLinkSlugSchema = z
 
 export const CreatePaymentLinkSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   /** Merchant-facing reference note copied to redeemed invoices as `reference` (on-chain memo is always `invoice.number`). */
   memo: z.string().max(64).optional(),
@@ -320,14 +609,40 @@ export interface PublicPaymentLinkRecord extends PaymentLinkRecord {
   redeemable: boolean;
 }
 
+/** Maximum window between creating an escrow and its `releaseAt` timestamp. */
+export const ESCROW_MAX_RELEASE_HORIZON_DAYS = 365;
+export const ESCROW_MAX_RELEASE_HORIZON_MS =
+  ESCROW_MAX_RELEASE_HORIZON_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * Returns why `releaseAt` is invalid for a new escrow, or `null` when it is
+ * strictly in the future and within the release horizon. Mirrors
+ * `validation::require_future_within` in `wpay-common`.
+ */
+export function escrowReleaseAtError(releaseAt: Date, nowMs: number = Date.now()): string | null {
+  const releaseMs = releaseAt.getTime();
+  if (releaseMs <= nowMs) {
+    return "releaseAt must be in the future";
+  }
+  if (releaseMs - nowMs > ESCROW_MAX_RELEASE_HORIZON_MS) {
+    return `releaseAt must be no more than ${ESCROW_MAX_RELEASE_HORIZON_DAYS} days in the future`;
+  }
+  return null;
+}
+
 export const CreateEscrowSchema = z.object({
   merchantId: z.string().min(1),
   payerAddress: StellarAddressSchema,
   payeeAddress: StellarAddressSchema,
   arbiterAddress: StellarAddressSchema,
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PositiveAmountSchema,
   releaseAt: z.coerce.date(),
+}).superRefine((value, ctx) => {
+  const message = escrowReleaseAtError(value.releaseAt);
+  if (message) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["releaseAt"], message });
+  }
 });
 export type CreateEscrowInput = z.infer<typeof CreateEscrowSchema>;
 
@@ -338,6 +653,20 @@ export const RequestRefundSchema = z.object({
 });
 export type RequestRefundInput = z.infer<typeof RequestRefundSchema>;
 
+export const RejectRefundSchema = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(128)
+    .refine(
+      (value) => !/[\u0000-\u001f\u007f]/.test(value),
+      "reason must not contain control characters",
+    )
+    .optional(),
+}).strict();
+export type RejectRefundInput = z.infer<typeof RejectRefundSchema>;
+
 export const PlanAmountSchema = PositiveAmountSchema.refine(
   (value) => BigInt(value) <= SUBSCRIPTION_MAX_PLAN_AMOUNT,
   "amount exceeds the maximum plan amount",
@@ -345,7 +674,7 @@ export const PlanAmountSchema = PositiveAmountSchema.refine(
 
 export const CreatePlanSchema = z.object({
   merchantId: z.string().min(1),
-  token: StellarAddressSchema,
+  token: StellarContractAddressSchema,
   amount: PlanAmountSchema,
   intervalSecs: z
     .number()
@@ -374,11 +703,87 @@ export const CreateWebhookSchema = z.object({
 });
 export type CreateWebhookInput = z.infer<typeof CreateWebhookSchema>;
 
+export const UpdateWebhookSchema = z
+  .object({
+    url: z.string().url().max(500).optional(),
+    events: z.array(WebhookEventSchema).min(1).optional(),
+    active: z.boolean().optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0, "at least one field must be provided");
+export type UpdateWebhookInput = z.infer<typeof UpdateWebhookSchema>;
+
+/**
+ * Canonical API key scopes. Resource endpoints require `<resource>:read` for
+ * GET/HEAD and `<resource>:write` for mutations. Staff APIs use admin:read and
+ * admin:write. The wildcard `*` is reserved for migration backfills and is
+ * never accepted from callers.
+ */
+export const apiKeyScopes = [
+  "profile:read",
+  "profile:write",
+  "merchants:read",
+  "merchants:write",
+  "payments:read",
+  "payments:write",
+  "invoices:read",
+  "invoices:write",
+  "payment-links:read",
+  "payment-links:write",
+  "escrows:read",
+  "escrows:write",
+  "refunds:read",
+  "refunds:write",
+  "subscriptions:read",
+  "subscriptions:write",
+  "settlements:read",
+  "settlements:write",
+  "treasury:read",
+  "treasury:write",
+  "webhooks:read",
+  "webhooks:write",
+  "notifications:read",
+  "notifications:write",
+  "analytics:read",
+  "api-keys:read",
+  "api-keys:write",
+  "admin:read",
+  "admin:write",
+] as const;
+export const ApiKeyScopeSchema = z.enum(apiKeyScopes);
+export type ApiKeyScope = z.infer<typeof ApiKeyScopeSchema>;
+
+/** Least-privilege default granted to keys created without explicit scopes. */
+export const DEFAULT_API_KEY_SCOPES: readonly ApiKeyScope[] = [
+  "profile:read",
+  "merchants:read",
+  "payments:read",
+  "invoices:read",
+  "payment-links:read",
+  "escrows:read",
+  "refunds:read",
+  "subscriptions:read",
+  "settlements:read",
+  "treasury:read",
+  "webhooks:read",
+  "notifications:read",
+  "analytics:read",
+];
+
+export const IdempotencyKeySchema = z
+  .string()
+  .min(1, "Idempotency-Key must be 1-255 characters")
+  .max(255, "Idempotency-Key must be 1-255 characters")
+  .regex(/^[A-Za-z0-9._:-]+$/, "Idempotency-Key contains invalid characters");
+
 export const CreateApiKeySchema = z.object({
   name: z.string().min(1).max(60),
   merchantId: z.string().optional(),
+  scopes: z.array(ApiKeyScopeSchema).min(1).max(apiKeyScopes.length).optional(),
 });
 export type CreateApiKeyInput = z.infer<typeof CreateApiKeySchema>;
+
+/** Allow-all marker for a wildcard scope check; callers can never request it. */
+export const API_KEY_WILDCARD_SCOPE = "*";
 
 export interface MerchantRecord {
   id: string;
@@ -401,6 +806,7 @@ export interface PaymentRecord {
   amount: string;
   fee: string;
   net: string;
+  feeDrift: boolean;
   refunded: string;
   status: PaymentStatus;
   memo: string | null;
@@ -408,6 +814,11 @@ export interface PaymentRecord {
   contractPaymentId: string | null;
   createdAt: string;
   settledAt: string | null;
+}
+
+export interface EffectiveFeeRate {
+  feeBps: number;
+  source: "fee_manager" | "database_fallback";
 }
 
 export interface InvoiceRecord {

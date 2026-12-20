@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AmountSchema,
+  ChangePasswordSchema,
   CreateApiKeySchema,
   CreateEscrowSchema,
   CreateInvoiceSchema,
@@ -9,6 +10,9 @@ import {
   CreatePaymentSchema,
   CreatePlanSchema,
   CreateWebhookSchema,
+  ESCROW_MAX_RELEASE_HORIZON_DAYS,
+  ESCROW_MAX_RELEASE_HORIZON_MS,
+  escrowReleaseAtError,
   I128_MAX,
   MerchantStatusSchema,
   NotificationEventTypeSchema,
@@ -17,7 +21,12 @@ import {
   PayInvoiceIntentSchema,
   PositiveAmountSchema,
   RegisterSchema,
+  RequestEmailVerificationSchema,
+  RequestPasswordResetSchema,
+  ResetPasswordSchema,
   RequestRefundSchema,
+  SettlementBatchSchema,
+  SettlementLinkInputSchema,
   SETTLEMENT_MAX_ENTRIES,
   SETTLEMENT_MAX_PERIOD_SECS,
   StellarAddressSchema,
@@ -29,6 +38,7 @@ import {
   TxHashSchema,
   UpdateMerchantSchema,
   UpdatePaymentLinkSchema,
+  VerifyEmailSchema,
   WalletChallengeSchema,
   WebhookEventSchema,
 } from "./index";
@@ -92,6 +102,33 @@ describe("auth and merchant schemas", () => {
     ).toBe(false);
   });
 
+  it("validates account recovery tokens and distinct password changes", () => {
+    const token = "t".repeat(43);
+    expect(RequestPasswordResetSchema.parse({ email: "owner@example.com" }).email).toBe(
+      "owner@example.com",
+    );
+    expect(RequestEmailVerificationSchema.parse({ email: "owner@example.com" }).email).toBe(
+      "owner@example.com",
+    );
+    expect(VerifyEmailSchema.safeParse({ token }).success).toBe(true);
+    expect(VerifyEmailSchema.safeParse({ token: "short" }).success).toBe(false);
+    expect(ResetPasswordSchema.safeParse({ token, newPassword: "long-enough-password" }).success).toBe(
+      true,
+    );
+    expect(
+      ChangePasswordSchema.safeParse({
+        currentPassword: "old-correct-password",
+        newPassword: "new-correct-password",
+      }).success,
+    ).toBe(true);
+    expect(
+      ChangePasswordSchema.safeParse({
+        currentPassword: "same-correct-password",
+        newPassword: "same-correct-password",
+      }).success,
+    ).toBe(false);
+  });
+
   it("validates wallet auth messages", () => {
     expect(WalletChallengeSchema.parse({ address: address("G") }).address).toHaveLength(56);
     expect(WalletChallengeSchema.safeParse({ address: "invalid" }).success).toBe(false);
@@ -128,6 +165,14 @@ describe("payment, invoice and link schemas", () => {
         amount: "0",
       }).success,
     ).toBe(false);
+  });
+
+  it("rejects classic G... accounts as token contract addresses", () => {
+    const base = { merchantId: "merchant_1", amount: "100" };
+    expect(CreatePaymentSchema.safeParse({ ...base, token: address("G") }).success).toBe(false);
+    expect(CreatePaymentSchema.safeParse({ ...base, token: "CABC" }).success).toBe(false);
+    expect(CreatePaymentLinkSchema.safeParse({ ...base, token: address("G") }).success).toBe(false);
+    expect(CreatePaymentLinkSchema.safeParse({ ...base, token: address("C") }).success).toBe(true);
   });
 
   it("parses invoice due dates and payment intents", () => {
@@ -168,11 +213,113 @@ describe("escrow, refund, subscription and webhook schemas", () => {
       arbiterAddress: address("G"),
       token: address("C"),
       amount: "250",
-      releaseAt: "2027-01-01T00:00:00.000Z",
+      releaseAt: new Date(Date.now() + 60_000).toISOString(),
     });
     expect(parsed.releaseAt).toBeInstanceOf(Date);
     expect(
       CreateEscrowSchema.safeParse({ ...parsed, amount: "-1" }).success,
+    ).toBe(false);
+  });
+
+  it("bounds escrow releaseAt to the future and release horizon", () => {
+    const base = Date.parse("2026-12-18T00:00:00.000Z");
+    const valid = {
+      merchantId: "merchant_1",
+      payerAddress: address("G"),
+      payeeAddress: address("G"),
+      arbiterAddress: address("G"),
+      token: address("C"),
+      amount: "250",
+    };
+
+    // Helper boundary checks with a fixed clock.
+    expect(escrowReleaseAtError(new Date(0), base)).toBe("releaseAt must be in the future");
+    expect(escrowReleaseAtError(new Date(base - 1), base)).toBe(
+      "releaseAt must be in the future",
+    );
+    expect(escrowReleaseAtError(new Date(base), base)).toBe("releaseAt must be in the future");
+    expect(escrowReleaseAtError(new Date(base + 1), base)).toBeNull();
+    expect(escrowReleaseAtError(new Date(base + ESCROW_MAX_RELEASE_HORIZON_MS), base)).toBeNull();
+    expect(
+      escrowReleaseAtError(new Date(base + ESCROW_MAX_RELEASE_HORIZON_MS + 1), base),
+    ).toBe(`releaseAt must be no more than ${ESCROW_MAX_RELEASE_HORIZON_DAYS} days in the future`);
+
+    // Schema applies the same window to request payloads.
+    expect(
+      CreateEscrowSchema.safeParse({
+        ...valid,
+        releaseAt: new Date(Date.now() + 60_000).toISOString(),
+      }).success,
+    ).toBe(true);
+    const zero = CreateEscrowSchema.safeParse({ ...valid, releaseAt: new Date(0).toISOString() });
+    expect(zero.success).toBe(false);
+    expect(zero.error?.issues[0]).toMatchObject({
+      path: ["releaseAt"],
+      message: "releaseAt must be in the future",
+    });
+    expect(
+      CreateEscrowSchema.safeParse({ ...valid, releaseAt: new Date(Date.now()).toISOString() })
+        .success,
+    ).toBe(false);
+    const far = CreateEscrowSchema.safeParse({
+      ...valid,
+      releaseAt: new Date(Date.now() + ESCROW_MAX_RELEASE_HORIZON_MS + 60_000).toISOString(),
+    });
+    expect(far.success).toBe(false);
+    expect(far.error?.issues[0]?.message).toContain(`${ESCROW_MAX_RELEASE_HORIZON_DAYS} days`);
+  });
+
+  it("bounds settlement batches by period, unique payees, and i128 total", () => {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    const iso = (secs: number) => new Date(secs * 1000).toISOString();
+    const payeeA = address("G");
+    const payeeB = `G${"B".repeat(55)}`;
+    const valid = {
+      token: address("C"),
+      periodStart: iso(nowSecs - 3_600),
+      periodEnd: iso(nowSecs),
+      entries: [{ payee: payeeA, amount: "100" }],
+    };
+
+    expect(SettlementBatchSchema.safeParse(valid).success).toBe(true);
+    expect(
+      SettlementBatchSchema.safeParse({ ...valid, periodEnd: valid.periodStart }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({ ...valid, periodStart: iso(nowSecs + 60) }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({
+        ...valid,
+        periodStart: iso(nowSecs - SETTLEMENT_MAX_PERIOD_SECS - 60),
+      }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({
+        ...valid,
+        entries: [
+          { payee: payeeA, amount: "100" },
+          { payee: payeeA, amount: "200" },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      SettlementBatchSchema.safeParse({
+        ...valid,
+        entries: [
+          { payee: payeeA, amount: I128_MAX.toString() },
+          { payee: payeeB, amount: I128_MAX.toString() },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates settlement link window ids within u64", () => {
+    expect(SettlementLinkInputSchema.parse({ windowId: "1" }).windowId).toBe("1");
+    expect(SettlementLinkInputSchema.safeParse({ windowId: "0" }).success).toBe(false);
+    expect(SettlementLinkInputSchema.safeParse({ windowId: "01" }).success).toBe(false);
+    expect(
+      SettlementLinkInputSchema.safeParse({ windowId: "18446744073709551616" }).success,
     ).toBe(false);
   });
 

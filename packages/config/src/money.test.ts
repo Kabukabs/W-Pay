@@ -110,6 +110,10 @@ describe("stroop conversion invariants", () => {
     expect(toStroops("9007199254740993.1234567")).toBe(90071992547409931234567n);
     expect(toStroops("0.0000001")).toBe(1n);
     expect(fromStroops(1n)).toBe("0.0000001");
+    expect(fromStroops(-1n)).toBe("-0.0000001");
+    expect(fromStroops(-12_345_678n)).toBe("-1.2345678");
+    expect(fromStroops(12_345_678n)).toBe("1.2345678");
+    expect(fromStroops(2n * 10n ** 7n)).toBe("2");
   });
 
   it("rejects negative, malformed and over-precise input", () => {

@@ -57,6 +57,17 @@ export class LoginThrottle {
     };
   }
 
+  async recordAction(action: string, identifier: string): Promise<LoginThrottleResult> {
+    const key = `account-action:${action}:${createHash("sha256")
+      .update(identifier.toLowerCase())
+      .digest("hex")}`;
+    const decision: RateLimitDecision = await this.store.hit(key, this.windowMs);
+    return {
+      locked: decision.count > this.maxAttempts,
+      retryAfterSeconds: Math.max(1, Math.ceil((decision.resetAt - Date.now()) / 1000)),
+    };
+  }
+
   async reset(email: string): Promise<void> {
     await this.store.reset(this.key(email));
   }

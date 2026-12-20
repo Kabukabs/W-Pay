@@ -4,9 +4,9 @@
  * and local stub RPC.
  *
  * Each iteration creates a settlement batch over a unique period, links a
- * unique on-chain window id, prepares per-entry intents + close, marks the
- * fixture window CLOSED (the state an indexer would project), and requests the
- * execute intent. Latencies are measured per stage; thresholds gate CI.
+ * verified empty on-chain window, prepares the missing entry intents, mirrors
+ * the closed on-chain window (the state an indexer would project), and requests
+ * the execute intent. Latencies are measured per stage; thresholds gate CI.
  *
  * Usage:
  *   K6_ADMIN_TOKEN=... K6_TOKEN=... node loadtest/settlement-bench.cjs
@@ -25,6 +25,10 @@ const apiRequire = createRequire(path.join(repoRoot, "apps/api/package.json"));
 const { Keypair } = apiRequire("@stellar/stellar-sdk");
 
 const base = (process.env.K6_API_URL ?? "http://127.0.0.1:4000").replace(/\/$/, "");
+const stubBase = (process.env.K6_STUB_URL ?? process.env.STUB_URL ?? "http://127.0.0.1:4200").replace(
+  /\/$/,
+  "",
+);
 const tokenContract = process.env.K6_TOKEN ?? constants.ASSET_CONTRACT_ID;
 const iterations = Math.max(Number(process.env.BENCH_ITERATIONS ?? 20), 1);
 const entriesPerBatch = Math.min(Math.max(Number(process.env.BENCH_ENTRIES ?? 5), 1), 20);
@@ -51,6 +55,24 @@ const payees = Array.from({ length: entriesPerBatch }, (_, index) => {
     .digest();
   return Keypair.fromRawEd25519Seed(seed).publicKey();
 });
+const batchEntries = payees.map((payee, entryIndex) => ({
+  payee,
+  amount: String(1_000_000 + entryIndex),
+}));
+
+async function setStubSettlementWindow(input) {
+  const response = await fetch(`${stubBase}/__settlement-window`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(Number(process.env.BENCH_TIMEOUT_MS ?? 10_000)),
+  });
+  if (!response.ok) {
+    throw new Error(
+      `POST /__settlement-window -> ${response.status} ${await response.text()}`,
+    );
+  }
+}
 
 async function jsonRequest(method, apiPath, body, accessToken) {
   const started = performance.now();
@@ -149,10 +171,7 @@ function summarizeStage(samples, errors) {
         token: tokenContract,
         periodStart,
         periodEnd,
-        entries: payees.map((payee, entryIndex) => ({
-          payee,
-          amount: String(1_000_000 + entryIndex),
-        })),
+        entries: batchEntries,
       },
       adminToken,
     );
@@ -164,6 +183,27 @@ function summarizeStage(samples, errors) {
     }
     const windowIdDb = batch.payload.window.id;
     windowIds.push(windowIdDb);
+
+    const periodStartSecs = Math.floor(Date.parse(periodStart) / 1000);
+    const periodEndSecs = Math.floor(Date.parse(periodEnd) / 1000);
+    try {
+      await setStubSettlementWindow({
+        id: windowId,
+        token: tokenContract,
+        periodStart: periodStartSecs,
+        periodEnd: periodEndSecs,
+        entries: [],
+        status: "Open",
+      });
+    } catch (error) {
+      failedIterations += 1;
+      failures.push({
+        index,
+        stage: "link",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
 
     const link = await jsonRequest(
       "POST",
@@ -188,19 +228,37 @@ function summarizeStage(samples, errors) {
     if (
       intents.error ||
       !Array.isArray(intents.payload?.intents) ||
-      intents.payload.intents.length !== entriesPerBatch + 1 ||
+      intents.payload.intents.length !== entriesPerBatch ||
       intents.payload.intents.some((intent) => typeof intent?.xdr !== "string")
     ) {
       failedIterations += 1;
       failures.push({
         index,
         stage: "intents",
-        error: intents.error ?? `expected ${entriesPerBatch + 1} intents`,
+        error: intents.error ?? `expected ${entriesPerBatch} entry intents`,
       });
       return;
     }
 
-    // Simulate the indexer projecting the closed window state before execution.
+    // Simulate the indexer projecting the closed on-chain window before execution.
+    try {
+      await setStubSettlementWindow({
+        id: windowId,
+        token: tokenContract,
+        periodStart: periodStartSecs,
+        periodEnd: periodEndSecs,
+        entries: batchEntries,
+        status: "Closed",
+      });
+    } catch (error) {
+      failedIterations += 1;
+      failures.push({
+        index,
+        stage: "execute",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
     await prisma.settlementWindow.update({
       where: { id: windowIdDb },
       data: { status: "CLOSED" },

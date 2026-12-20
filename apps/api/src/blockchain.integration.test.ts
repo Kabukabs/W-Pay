@@ -24,10 +24,13 @@ const hasDatabase = Boolean(process.env.DATABASE_URL);
 const paymentRouter = StrKey.encodeContract(randomBytes(32));
 const refundManager = StrKey.encodeContract(randomBytes(32));
 const subscriptionManager = StrKey.encodeContract(randomBytes(32));
+const feeManager = StrKey.encodeContract(randomBytes(32));
 
 // Must be set before app.module/config.ts is imported (done dynamically below).
 process.env.CONTRACT_PAYMENT_ROUTER_ID = paymentRouter;
 process.env.CONTRACT_REFUND_MANAGER_ID = refundManager;
+process.env.CONTRACT_SUBSCRIPTION_MANAGER_ID = subscriptionManager;
+process.env.CONTRACT_FEE_MANAGER_ID = feeManager;
 if (!process.env.STELLAR_NETWORK) process.env.STELLAR_NETWORK = "testnet";
 
 const prisma = new PrismaClient();
@@ -119,7 +122,7 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
   let settlement = "";
   let walletToken = "";
   let walletAddress = "";
-  const token = address();
+  const token = StrKey.encodeContract(randomBytes(32));
 
   const getTransaction = vi.fn();
   const getEvents = vi.fn();
@@ -196,13 +199,20 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
         hasContract: (name: string) =>
           name === "paymentRouter" ||
           name === "refundManager" ||
-          name === "subscriptionManager",
+          name === "subscriptionManager" ||
+          name === "feeManager",
         contractId: (name: string) =>
           name === "paymentRouter"
             ? paymentRouter
             : name === "refundManager"
               ? refundManager
-              : subscriptionManager,
+              : name === "feeManager"
+                ? feeManager
+                : subscriptionManager,
+        read: vi.fn(async ({ contract }: { contract: string }) => {
+          if (contract === "feeManager") return 250n;
+          throw new Error(`unexpected gateway read for ${contract}`);
+        }),
         prepareInvocation: vi.fn(async () => ({ toXDR: () => "AAAA-prepared" })),
         awaitTransaction: vi.fn(async (hash: string) => ({
           status: "SUCCESS",
@@ -224,20 +234,23 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
     expect(registered.status).toBe(201);
     adminId = registered.body.user.id;
     created.users.push(adminId);
-    await prisma.user.update({ where: { id: adminId }, data: { role: "ADMIN" } });
+    settlement = address();
+    await prisma.user.update({
+      where: { id: adminId },
+      data: { role: "ADMIN", stellarAddress: settlement },
+    });
     const login = await json<{ accessToken: string }>(baseUrl, "/auth/login", {
       method: "POST",
       body: { email: adminEmail, password: "correct-horse-battery" },
     });
     adminToken = login.body.accessToken;
 
-    settlement = address();
     const merchant = await json<{ id: string }>(baseUrl, "/merchants", {
       method: "POST",
       token: adminToken,
       body: {
         name: `${run}-merchant`,
-        ownerAddress: address(),
+        ownerAddress: settlement,
         settlementAddress: settlement,
         feeBps: 250,
       },
@@ -257,14 +270,15 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
   }, 60_000);
 
   afterAll(async () => {
-    await prisma.subscription.deleteMany({ where: { id: { in: created.subscriptions } } });
-    await prisma.subscriptionPlan.deleteMany({ where: { id: { in: created.plans } } });
-    await prisma.refund.deleteMany({ where: { id: { in: created.refunds } } });
-    await prisma.payment.deleteMany({ where: { id: { in: created.payments } } });
-    await prisma.invoice.deleteMany({ where: { id: { in: created.invoices } } });
-    await prisma.auditLog.deleteMany({ where: { actorId: { in: created.users } } });
-    await prisma.merchant.deleteMany({ where: { id: { in: created.merchants } } });
-    await prisma.user.deleteMany({ where: { id: { in: created.users } } });
+    const ids = (values: string[]) => values.filter((value): value is string => Boolean(value));
+    await prisma.subscription.deleteMany({ where: { id: { in: ids(created.subscriptions) } } });
+    await prisma.subscriptionPlan.deleteMany({ where: { id: { in: ids(created.plans) } } });
+    await prisma.refund.deleteMany({ where: { id: { in: ids(created.refunds) } } });
+    await prisma.payment.deleteMany({ where: { id: { in: ids(created.payments) } } });
+    await prisma.invoice.deleteMany({ where: { id: { in: ids(created.invoices) } } });
+    await prisma.auditLog.deleteMany({ where: { actorId: { in: ids(created.users) } } });
+    await prisma.merchant.deleteMany({ where: { id: { in: ids(created.merchants) } } });
+    await prisma.user.deleteMany({ where: { id: { in: ids(created.users) } } });
     await prisma.$disconnect();
     if (app) await app.close();
   }, 60_000);
@@ -818,7 +832,7 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
       created.plans.push(plan.body.id);
       await prisma.subscriptionPlan.update({
         where: { id: plan.body.id },
-        data: { planIdOnChain: 77n },
+        data: { active: true, planIdOnChain: 77n },
       });
 
       const subscribed = await json<{
@@ -830,6 +844,7 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
         body: { planId: plan.body.id, subscriber: walletAddress, cycles: 2 },
       });
       expect(subscribed.status).toBe(201);
+      expect(subscribed.body.subscription.status).toBe("PENDING");
       expect(subscribed.body.transaction?.method).toBe("subscribe");
       const subscriptionId = subscribed.body.subscription.id;
       created.subscriptions.push(subscriptionId);
@@ -863,6 +878,10 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
         body: { merchantId, token, amount: "100", intervalSecs: 86_400 },
       });
       created.plans.push(plan.body.id);
+      await prisma.subscriptionPlan.update({
+        where: { id: plan.body.id },
+        data: { active: true, planIdOnChain: 78n },
+      });
       const subscribed = await json<{ subscription: { id: string } }>(
         baseUrl,
         "/subscriptions",
@@ -885,7 +904,7 @@ describe.skipIf(!hasDatabase)("API on-chain write path", () => {
         `/subscriptions/${subscribed.body.subscription.id}/cancel`,
         { method: "POST", token: stranger.token },
       );
-      expect(response.status).toBe(409);
+      expect(response.status).toBe(403);
       expect(response.body.message).toContain("only the subscriber");
     });
   });

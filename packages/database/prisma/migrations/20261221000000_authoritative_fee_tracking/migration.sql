@@ -1,0 +1,3 @@
+ALTER TABLE "Payment"
+ADD COLUMN "quotedFee" BIGINT,
+ADD COLUMN "feeDrift" BOOLEAN NOT NULL DEFAULT false;

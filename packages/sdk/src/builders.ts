@@ -34,7 +34,29 @@ export const calls = {
     };
   },
 
-  /** InvoiceManager.create(owner, merchant_id, token, amount, due_at, memo) */
+  /** FeeManager.set_default_fee(caller, bps) */
+  setDefaultFee(caller: string, bps: number): ContractCall {
+    return {
+      contract: "feeManager",
+      method: "set_default_fee",
+      args: [scv.address(caller), scv.u32(bps)],
+    };
+  },
+
+  /** FeeManager.set_merchant_fee(caller, merchant, Some(bps) | None) */
+  setMerchantFee(caller: string, merchant: string, bps: number | null): ContractCall {
+    return {
+      contract: "feeManager",
+      method: "set_merchant_fee",
+      args: [scv.address(caller), scv.address(merchant), scv.optionU32(bps)],
+    };
+  },
+
+  /**
+   * InvoiceManager.create(owner, merchant_id, token, amount, due_at, memo)
+   * @deprecated The API settles invoices through PaymentRouter memos; see
+   * docs/ARCHITECTURE.md "Invoice lifecycle".
+   */
   createInvoice(input: {
     owner: string;
     merchantId: bigint | number;
@@ -57,7 +79,11 @@ export const calls = {
     };
   },
 
-  /** InvoiceManager.pay(payer, invoice_id) */
+  /**
+   * InvoiceManager.pay(payer, invoice_id)
+   * @deprecated The API settles invoices through PaymentRouter memos; see
+   * docs/ARCHITECTURE.md "Invoice lifecycle".
+   */
   payInvoice(input: { payer: string; invoiceId: bigint | number }): ContractCall {
     return {
       contract: "invoiceManager",
@@ -213,6 +239,25 @@ export const calls = {
       contract: "subscriptionManager",
       method: "top_up",
       args: [scv.address(subscriber), scv.u64(subscriptionId), scv.u32(cycles)],
+    };
+  },
+
+  /** MerchantRegistry.register(owner, settlement, name, fee_bps) — signed by the owner wallet. */
+  registerMerchant(input: {
+    owner: string;
+    settlement: string;
+    name: string;
+    feeBps: number;
+  }): ContractCall {
+    return {
+      contract: "merchantRegistry",
+      method: "register",
+      args: [
+        scv.address(input.owner),
+        scv.address(input.settlement),
+        scv.string(input.name),
+        scv.u32(input.feeBps),
+      ],
     };
   },
 

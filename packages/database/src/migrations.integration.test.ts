@@ -38,6 +38,14 @@ const MIGRATIONS = [
   "0010_refresh_token_rotated_at",
   "0011_settlement_terminal_at",
   "20261218000000_settlement_terminal_and_indexer_gap",
+  "20261219000000_webhook_delivery_deduplication",
+  "20261219000000_webhook_secret_encryption",
+  "20261220000000_data_retention_archives",
+  "20261221000000_authoritative_fee_tracking",
+  "20261222000000_account_lifecycle",
+  "20261223000000_api_key_scopes_and_pending_states",
+  "20261224000000_indexer_failure_resolution",
+  "20261224000100_user_token_version",
 ] as const;
 
 const ID = {
@@ -1753,6 +1761,258 @@ describe.skipIf(!connectionString)("PostgreSQL migration regression", () => {
       assert.equal(resolved[0]?.resolvedAt.toISOString(), T);
       assert.equal(resolved[0]?.resolvedBy, "operator");
       assert.equal(resolved[0]?.resolutionNote, "replayed");
+    });
+  });
+
+  it("20261219000000_webhook_delivery_deduplication adds unique dedupe keys", async () => {
+    const stage = "20261219000000_webhook_delivery_deduplication";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("dedupe key column and unique index exist", async () => {
+      await assertColumn("WebhookDelivery", "dedupeKey", { dataType: "text", nullable: true });
+      await assertIndexes("WebhookDelivery", "WebhookDelivery_dedupeKey_key");
+    });
+  });
+
+  it("20261219000000_webhook_secret_encryption adds encrypted secret storage", async () => {
+    const stage = "20261219000000_webhook_secret_encryption";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("encrypted secret columns and soft delete exist", async () => {
+      await assertColumn("WebhookEndpoint", "secret", { dataType: "text", nullable: true });
+      for (const column of [
+        "secretCiphertext",
+        "secretIv",
+        "secretTag",
+        "secretKeyVersion",
+        "previousSecretCiphertext",
+        "previousSecretIv",
+        "previousSecretTag",
+        "previousSecretKeyVersion",
+      ]) {
+        await assertColumn("WebhookEndpoint", column, { dataType: "text", nullable: true });
+      }
+      await assertColumn("WebhookEndpoint", "previousSecretExpiresAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      await assertColumn("WebhookEndpoint", "deletedAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      await assertIndexes("WebhookEndpoint", "WebhookEndpoint_deletedAt_idx");
+    });
+  });
+
+  it("20261220000000_data_retention_archives adds archive storage and cleanup indexes", async () => {
+    const stage = "20261220000000_data_retention_archives";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("archive table, columns, and indexes exist", async () => {
+      await assertColumn("IndexedEventArchive", "id", { dataType: "text", nullable: false });
+      await assertColumn("IndexedEventArchive", "contractId", { dataType: "text", nullable: false });
+      await assertColumn("IndexedEventArchive", "ledger", { dataType: "integer", nullable: false });
+      await assertColumn("IndexedEventArchive", "txHash", { dataType: "text", nullable: false });
+      await assertColumn("IndexedEventArchive", "eventIndex", { dataType: "text", nullable: false });
+      await assertColumn("IndexedEventArchive", "kind", { dataType: "text", nullable: false });
+      await assertColumn("IndexedEventArchive", "payload", { dataType: "jsonb", nullable: false });
+      await assertColumn("IndexedEventArchive", "processedAt", {
+        dataType: "timestamp without time zone",
+        nullable: false,
+      });
+      await assertColumn("IndexedEventArchive", "archivedAt", {
+        dataType: "timestamp without time zone",
+        nullable: false,
+        defaultIncludes: "CURRENT_TIMESTAMP",
+      });
+      await assertIndexes(
+        "IndexedEventArchive",
+        "IndexedEventArchive_contractId_txHash_eventIndex_key",
+        "IndexedEventArchive_contractId_ledger_idx",
+        "IndexedEventArchive_archivedAt_idx",
+      );
+      await assertIndexes("RefreshToken", "RefreshToken_familyId_expiresAt_idx");
+      await assertIndexes("WebhookDelivery", "WebhookDelivery_status_deliveredAt_idx");
+      await assertIndexes("IndexedEvent", "IndexedEvent_processedAt_idx");
+      await assertIndexes("Notification", "Notification_readAt_idx");
+      await assertIndexes("WalletNonce", "WalletNonce_expiresAt_idx");
+    });
+  });
+
+  it("20261221000000_authoritative_fee_tracking records quoted fees and drift flags", async () => {
+    const stage = "20261221000000_authoritative_fee_tracking";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("payment fee tracking columns exist with safe defaults", async () => {
+      await assertColumn("Payment", "quotedFee", { dataType: "bigint", nullable: true });
+      await assertColumn("Payment", "feeDrift", {
+        dataType: "boolean",
+        nullable: false,
+        defaultIncludes: "false",
+      });
+      const existing = await rows<{ feeDrift: boolean; quotedFee: unknown }>(
+        `SELECT "feeDrift", "quotedFee" FROM "Payment" WHERE "id" = $1`,
+        ID.payment,
+      );
+      assert.equal(existing[0]?.feeDrift, false);
+      assert.equal(existing[0]?.quotedFee, null);
+    });
+  });
+
+  it("20261222000000_account_lifecycle backfills verification and adds account tokens", async () => {
+    const stage = "20261222000000_account_lifecycle";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("AccountToken schema, enum, and verification backfill exist", async () => {
+      await assertColumn("User", "emailVerifiedAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      const user = await rows<{ emailVerifiedAt: Date | null }>(
+        `SELECT "emailVerifiedAt" FROM "User" WHERE "id" = $1`,
+        ID.user,
+      );
+      assert.equal(user[0]?.emailVerifiedAt?.toISOString(), T);
+
+      await assertColumn("AccountToken", "id", { dataType: "text", nullable: false });
+      await assertColumn("AccountToken", "userId", { dataType: "text", nullable: false });
+      await assertColumn("AccountToken", "type", {
+        dataType: "USER-DEFINED",
+        nullable: false,
+      });
+      await assertColumn("AccountToken", "tokenHash", { dataType: "text", nullable: false });
+      await assertColumn("AccountToken", "expiresAt", {
+        dataType: "timestamp without time zone",
+        nullable: false,
+      });
+      await assertColumn("AccountToken", "consumedAt", {
+        dataType: "timestamp without time zone",
+        nullable: true,
+      });
+      await assertColumn("AccountToken", "createdAt", {
+        dataType: "timestamp without time zone",
+        nullable: false,
+        defaultIncludes: "CURRENT_TIMESTAMP",
+      });
+      await assertIndexes(
+        "AccountToken",
+        "AccountToken_tokenHash_key",
+        "AccountToken_userId_type_createdAt_idx",
+        "AccountToken_expiresAt_idx",
+      );
+      await assertForeignKey("AccountToken", "AccountToken_userId_fkey");
+      const tokenTypes = await rows<{ enumlabel: string }>(
+        `SELECT e.enumlabel
+           FROM pg_enum e
+           JOIN pg_type t ON t.oid = e.enumtypid
+          WHERE t.typname = 'AccountTokenType'
+          ORDER BY e.enumlabel`,
+      );
+      assert.deepEqual(
+        tokenTypes.map((entry) => entry.enumlabel),
+        ["EMAIL_VERIFICATION", "PASSWORD_RESET"],
+      );
+    });
+  });
+
+  it("20261223000000_api_key_scopes_and_pending_states backfills read-only scopes", async () => {
+    const stage = "20261223000000_api_key_scopes_and_pending_states";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("existing API keys receive least-privilege scopes", async () => {
+      const keys = await rows<{ scopes: string[] }>(
+        `SELECT "scopes" FROM "ApiKey" WHERE "id" = $1`,
+        ID.apiKey,
+      );
+      assert.equal(keys[0]?.scopes.length, 13);
+      assert.ok(keys[0]?.scopes.includes("profile:read"));
+      assert.ok(keys[0]?.scopes.every((scope) => scope.endsWith(":read")));
+      const pending = await rows<{ typname: string; enumlabel: string }>(
+        `SELECT t.typname, e.enumlabel
+           FROM pg_enum e
+           JOIN pg_type t ON t.oid = e.enumtypid
+          WHERE t.typname IN ('SubscriptionStatus', 'SettlementStatus')
+            AND e.enumlabel = 'PENDING'
+          ORDER BY t.typname`,
+      );
+      assert.deepEqual(
+        pending.map((entry) => entry.typname),
+        ["SettlementStatus", "SubscriptionStatus"],
+      );
+    });
+  });
+
+  it("20261224000000_indexer_failure_resolution keeps the original failure reason", async () => {
+    const stage = "20261224000000_indexer_failure_resolution";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("resolution metadata columns exist and preserve the reason", async () => {
+      await assertColumn("IndexerFailure", "resolvedBy", { dataType: "text", nullable: true });
+      await assertColumn("IndexerFailure", "resolutionNote", { dataType: "text", nullable: true });
+      await insertRow("IndexerFailure", {
+        id: "temp_failure_resolution",
+        contractId: "CSEEDCONTRACT",
+        eventIndex: "seed-event-1",
+        txHash: "seed-failure-tx",
+        ledger: 12345,
+        kind: "projection",
+        reason: "original projection failure",
+        createdAt: T,
+        updatedAt: T,
+      });
+      await prisma.$executeRawUnsafe(
+        `UPDATE "IndexerFailure"
+            SET "resolvedAt" = $1::timestamp(3), "resolvedBy" = 'operator', "resolutionNote" = 'replayed'
+          WHERE "id" = 'temp_failure_resolution'`,
+        T,
+      );
+      const resolved = await rows<{
+        reason: string;
+        resolvedBy: string;
+        resolutionNote: string;
+      }>(
+        `SELECT "reason", "resolvedBy", "resolutionNote"
+           FROM "IndexerFailure"
+          WHERE "id" = 'temp_failure_resolution'`,
+      );
+      assert.equal(resolved[0]?.reason, "original projection failure");
+      assert.equal(resolved[0]?.resolvedBy, "operator");
+      assert.equal(resolved[0]?.resolutionNote, "replayed");
+    });
+  });
+
+  it("20261224000100_user_token_version defaults existing users to zero", async () => {
+    const stage = "20261224000100_user_token_version";
+    const check = <T>(assertion: string, fn: () => Promise<T> | T) => step(stage, assertion, fn);
+    await check("prisma migrate deploy", () => applyMigration(stage));
+    await check("baseline rows preserved", () => assertBaselinePreserved(stage));
+    await check("existing users receive token version zero and can be incremented", async () => {
+      await assertColumn("User", "tokenVersion", {
+        dataType: "integer",
+        nullable: false,
+        defaultIncludes: "0",
+      });
+      const existing = await rows<{ tokenVersion: number }>(
+        `SELECT "tokenVersion" FROM "User" WHERE "id" = $1`,
+        ID.user,
+      );
+      assert.equal(existing[0]?.tokenVersion, 0);
+      await prisma.$executeRawUnsafe(
+        `UPDATE "User" SET "tokenVersion" = "tokenVersion" + 1 WHERE "id" = $1`,
+        ID.user,
+      );
+      const bumped = await rows<{ tokenVersion: number }>(
+        `SELECT "tokenVersion" FROM "User" WHERE "id" = $1`,
+        ID.user,
+      );
+      assert.equal(bumped[0]?.tokenVersion, 1);
     });
   });
 
