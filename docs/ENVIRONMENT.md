@@ -34,7 +34,7 @@ this page explains semantics and defaults. Never commit real values.
 | `APP_VERSION` | package version | Build version reported by `/v1/health`; falls back to `GIT_SHA`, then the package version |
 | `METRICS_TOKEN` | empty | When set, `/v1/health/metrics` requires `Authorization: Bearer <token>` (configure the Prometheus scrape with it). `/v1/health` and `/v1/health/ready` stay public for probes |
 | `METRICS_PUBLIC` | `0` | In production without `METRICS_TOKEN`, `/v1/health/metrics` returns 403 unless this is `1` (use only behind a network allowlist) |
-| `ADMIN_ADDRESSES` | empty | Comma-separated 56-character `G...` Stellar account addresses granted admin on login |
+| `ADMIN_ADDRESSES` | empty | Comma-separated 56-character `G...` Stellar account addresses that hold admin while listed. Wallet-created accounts (`wallet_...@wpay.local`) lose admin everywhere (wallet login, refresh, JWT and API key requests) once the address is removed and the API restarted; email accounts, including the seeded admin, keep their stored role. Provision production admins by listing their address, revoke by removing it |
 | `SOROBAN_SOURCE_SECRET` | empty | 56-character `S...` Stellar secret seed for automated flows; validated at boot without echoing the value; never commit |
 | `SOROBAN_TX_WAIT_MS` | `25000` | How long a request waits for a submitted transaction to be final (`1000`-`25000`, clamped). Keep it under the function limit in `apps/api/vercel.json` (30s); on timeout the API answers `pending` with the hash |
 

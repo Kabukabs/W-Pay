@@ -53,6 +53,7 @@ import { LoginThrottle } from "../login-throttle";
 import {
   CurrentUser,
   Public,
+  resolveEffectiveRole,
   ZodPipe,
   type AuthUser,
 } from "../common";
@@ -205,7 +206,7 @@ export class AuthService {
     return {
       id: user.id,
       email: user.email,
-      role: user.role,
+      role: resolveEffectiveRole(user, this.config.adminAddresses),
       stellarAddress: user.stellarAddress,
       displayName: user.displayName,
       emailVerified: user.emailVerifiedAt !== null,
@@ -723,10 +724,13 @@ export class AuthService {
     }
     if (!valid) return rejected("invalid wallet signature");
 
-    await this.prisma.walletNonce.update({
-      where: { id: record.id },
+    // Claim the challenge atomically: only one concurrent request can flip
+    // usedAt from null, so a challenge can mint at most one session.
+    const claimed = await this.prisma.walletNonce.updateMany({
+      where: { id: record.id, usedAt: null, expiresAt: { gt: new Date() } },
       data: { usedAt: new Date() },
     });
+    if (claimed.count === 0) return rejected("challenge already used");
 
     const existing = await this.prisma.user.findUnique({
       where: { stellarAddress: input.address },
@@ -762,6 +766,14 @@ export class AuthService {
       await this.prisma.user.update({ where: { id: user.id }, data: { role: "ADMIN" } });
       user.role = "ADMIN";
       await this.securityEvent("auth.admin_promoted", user, { source: "ADMIN_ADDRESSES" });
+    } else if (
+      user.role === "ADMIN" &&
+      resolveEffectiveRole(user, this.config.adminAddresses) !== "ADMIN"
+    ) {
+      // The address left ADMIN_ADDRESSES, so drop the promotion it was given.
+      await this.prisma.user.update({ where: { id: user.id }, data: { role: "USER" } });
+      user.role = "USER";
+      await this.securityEvent("auth.admin_demoted", user, { source: "ADMIN_ADDRESSES" });
     }
     await this.securityEvent("auth.wallet.success", user);
     return this.session(user);

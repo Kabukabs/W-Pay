@@ -25,6 +25,15 @@ cargo test --manifest-path packages/contracts/Cargo.toml -- --nocapture \
   payment_resource_usage settlement_resource_usage
 ```
 
+Randomized invariant tests cover the fee split (`fee + net == amount`, the 10%
+cap, monotonic rates and i128 boundaries). They use a seeded generator, so a
+failure prints the seed. Run them, or replay one seed, with:
+
+```bash
+cargo test --manifest-path packages/contracts/Cargo.toml -p wpay-fee-manager prop_test
+WPAY_PROP_SEED=7 cargo test --manifest-path packages/contracts/Cargo.toml -p wpay-fee-manager prop_test
+```
+
 Known pitfall: `mock_all_auths()` does not satisfy nested auth when a
 non-root contract authorizes the outer call. Refund tests therefore authorize
 with the merchant settlement address explicitly.

@@ -161,4 +161,6 @@ fn split(amount: i128, bps: u32) -> Result<FeeSplit, Error> {
 }
 
 #[cfg(test)]
+mod prop_test;
+#[cfg(test)]
 mod test;
