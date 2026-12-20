@@ -15,6 +15,7 @@ import {
   Spinner,
   Stat,
   Tabs,
+  TransactionHash,
 } from "@wpay/ui";
 import { useSession } from "@wpay/hooks/session";
 import { clearPanelState } from "@wpay/hooks/tabs";
@@ -60,12 +61,16 @@ export default function AdminDashboard(): React.ReactElement {
   const [tab, setTab] = useState<Tab>("merchants");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<{ description: string; hash: string } | null>(
+    null,
+  );
   const [pending, setPending] = useState<PendingIntent | null>(null);
   const [changingPassword, setChangingPassword] = useState(false);
 
   const capabilities = adminCapabilities(session.user?.role);
   const isStaff = capabilities.staff;
   const badge = roleBadge(session.user?.role);
+  const network = health?.networkPassphrase ?? health?.network ?? null;
 
   const load = useCallback(async () => {
     if (!session.token || !isStaff) return;
@@ -254,6 +259,12 @@ export default function AdminDashboard(): React.ReactElement {
 
         {error ? <Alert tone="error">{error}</Alert> : null}
         {notice ? <Alert tone="success">{notice}</Alert> : null}
+        {confirmation ? (
+          <Alert tone="success">
+            {confirmation.description} confirmed on chain:{" "}
+            <TransactionHash hash={confirmation.hash} network={network} />
+          </Alert>
+        ) : null}
 
         <div className="wp-grid" style={{ marginBottom: 20 }}>
           <Stat
@@ -278,7 +289,8 @@ export default function AdminDashboard(): React.ReactElement {
                 intent={pending.intent}
                 description={pending.description}
                 onSigned={(hash) => {
-                  setNotice(`${pending.description} confirmed on chain: ${hash}`);
+                  setNotice(null);
+                  setConfirmation({ description: pending.description, hash });
                   setPending(null);
                   void pending.after?.();
                 }}
@@ -312,11 +324,12 @@ export default function AdminDashboard(): React.ReactElement {
           ) : null}
           {tab === "audit" ? (
             <LazyPanel>
-              <AuditLogsPanel api={session.api} />
+              <AuditLogsPanel api={session.api} network={network} />
             </LazyPanel>
           ) : null}
           {tab === "indexer" ? (
             <LazyPanel>
+              <IndexerPanel api={session.api} network={network} />
               <IndexerPanel
                 api={session.api}
                 role={session.user?.role}
@@ -340,6 +353,7 @@ export default function AdminDashboard(): React.ReactElement {
               <SettlementsPanel
                 api={session.api}
                 role={session.user?.role}
+                network={network}
                 onIntent={(intent, description, after) => queueIntent(intent, description, after)}
               />
             </LazyPanel>

@@ -140,6 +140,8 @@ export class HealthController {
       soroban,
       redis,
       indexer,
+      network: this.config.network?.name ?? null,
+      networkPassphrase: this.config.network?.networkPassphrase ?? null,
       contracts,
     };
   }
@@ -447,6 +449,7 @@ export class PlatformService {
       periodEnd: row.periodEnd.toISOString(),
       status: row.status,
       total: row.total.toString(),
+      txHash: row.txHash,
     }));
     return {
       items,
